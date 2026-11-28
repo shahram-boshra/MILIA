@@ -1061,12 +1061,13 @@ def _apply_structural_features_if_available(
     try:
         from rdkit import Chem
 
-        # Try SMILES first (most common)
-        if hasattr(data, "smiles") and data.smiles:
+        # Try SMILES first (most common); a label that is not a SMILES (a molecule processed
+        # without an identifier) parses to None, and the InChI is tried next
+        if getattr(data, "smiles", None):
             mol = Chem.MolFromSmiles(data.smiles)
             mol_source = "smiles"
         # Try InChI second
-        elif hasattr(data, "inchi") and data.inchi:
+        if mol is None and getattr(data, "inchi", None):
             from rdkit.Chem.inchi import MolFromInchi
 
             mol = MolFromInchi(data.inchi)

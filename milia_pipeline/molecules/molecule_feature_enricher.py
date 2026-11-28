@@ -79,6 +79,15 @@ _registry_get = None
 _registry_is_registered = None
 
 
+def _molecule_label(pyg_data: Any) -> str:
+    """A molecule's name for messages: its SMILES, else its InChI, else its index."""
+    return (
+        getattr(pyg_data, "smiles", "")
+        or getattr(pyg_data, "inchi", "")
+        or f"molecule {getattr(pyg_data, 'original_mol_idx', 'N/A')}"
+    )
+
+
 def _init_registry() -> bool:
     """
     Lazily initialize registry imports to avoid circular import at module load time.
@@ -785,7 +794,7 @@ def get_structural_feature_summary(pyg_data: Data, handler: DatasetHandler) -> d
 
     except Exception as e:
         mol_idx = getattr(pyg_data, "original_mol_idx", "N/A")
-        mol_id = getattr(pyg_data, "smiles", getattr(pyg_data, "inchi", "N/A"))
+        mol_id = _molecule_label(pyg_data)
 
         raise StructuralFeatureError(
             message="Failed to generate structural feature summary",
@@ -923,7 +932,7 @@ def get_feature_extraction_diagnostics(pyg_data: Data, handler: DatasetHandler) 
 
     except Exception as e:
         mol_idx = getattr(pyg_data, "original_mol_idx", "N/A")
-        mol_id = getattr(pyg_data, "smiles", getattr(pyg_data, "inchi", "N/A"))
+        mol_id = _molecule_label(pyg_data)
 
         raise StructuralFeatureError(
             message="Failed to generate feature extraction diagnostics",
@@ -1435,7 +1444,7 @@ def create_molecular_fingerprint(pyg_data: Data) -> dict[str, Any]:
 
     except Exception as e:
         mol_idx = getattr(pyg_data, "original_mol_idx", "N/A")
-        mol_id = getattr(pyg_data, "smiles", getattr(pyg_data, "inchi", "N/A"))
+        mol_id = _molecule_label(pyg_data)
 
         raise StructuralFeatureError(
             message="Failed to create molecular fingerprint",

@@ -50,15 +50,17 @@ def config_sha256(config: Any) -> str:
 def example_smiles(graphs: Iterable[Any], limit: int = MAX_INPUT_EXAMPLES) -> list[str]:
     """Up to ``limit`` SMILES of the given molecules (their ``smiles``, else their ``inchi``).
 
-    An InChI is converted with RDKit; a molecule RDKit cannot read is skipped. At most
-    50 molecules are read.
+    A ``smiles`` is taken only when RDKit parses it: a molecule built without an identifier has
+    none (``""``), and a dataset processed before identifiers were stored by type may hold a label
+    there (``molecule_<i>``), which is not a SMILES. An InChI is converted with RDKit; a molecule
+    RDKit cannot read is skipped. At most 50 molecules are read.
     """
     found: list[str] = []
     for graph in itertools.islice(graphs, _MAX_SCANNED):
         if len(found) >= limit:
             break
         smiles = getattr(graph, "smiles", None)
-        if not (isinstance(smiles, str) and smiles and smiles != "N/A"):
+        if not _is_smiles(smiles):
             smiles = _smiles_from_inchi(getattr(graph, "inchi", None))
         if smiles:
             found.append(smiles)
@@ -106,7 +108,7 @@ def example_structures(
             inchi, smiles = getattr(graph, "inchi", None), getattr(graph, "smiles", None)
             if isinstance(inchi, str) and inchi.startswith("InChI="):
                 identifier, kind = inchi, "inchi"
-            elif isinstance(smiles, str) and smiles:
+            elif _is_smiles(smiles):
                 identifier, kind = smiles, "smiles"
             else:
                 continue
@@ -121,6 +123,22 @@ def example_structures(
             ).to_dict()
         )
     return found
+
+
+def _is_smiles(value: Any) -> bool:
+    """Whether ``value`` is a SMILES RDKit parses (a label or ``""`` is not)."""
+    if not (isinstance(value, str) and value and value != "N/A"):
+        return False
+    try:
+        from rdkit import Chem, RDLogger
+
+        RDLogger.DisableLog("rdApp.*")
+        try:
+            return Chem.MolFromSmiles(value) is not None
+        finally:
+            RDLogger.EnableLog("rdApp.*")
+    except Exception:
+        return False
 
 
 def _smiles_from_inchi(inchi: Any) -> str | None:

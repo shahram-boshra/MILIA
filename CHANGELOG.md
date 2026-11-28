@@ -394,6 +394,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A molecule built without an identifier (every coordinate-based dataset: ANI-1ccx, ANI-1x, ANI-2x, QDPi, QM40,
+  rMD17, Wavefunction, XXMD, and any molecule whose entry lacks one) no longer stores its index label `molecule_<i>`
+  as its SMILES. The label became the run's input example, packaging could not parse it ("Invalid SMILES:
+  molecule_0"), and deployment after training failed for these datasets. An identifier is now stored under its
+  type (`inchi` or `smiles`), a molecule without one stores neither and is identified by `original_mol_idx`; both
+  attributes are strings on every molecule (`""` when absent), so molecules with and without an identifier collate
+  into one dataset. A run's example SMILES are only ones RDKit parses, which also covers datasets processed before
+  this release: no reprocessing is needed.
 - A graph-level regression with one target is trained on each graph's own target. Its targets were batched as
   `[batch]` against the model's `[batch, 1]` output, so the loss broadcast to `[batch, batch]` (every prediction
   compared with every target of its batch, which pulls each prediction to the batch mean) and validation failed

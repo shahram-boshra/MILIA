@@ -2823,15 +2823,17 @@ class MoleculeDataConverter:
     def _attach_identifiers_original_logic(
         self, pyg_data: Data, current_mol_identifier: str, mol_id_type: str, current_mol_index: int
     ) -> None:
-        """Attach identifier and original_mol_idx with original logic"""
-        # Store the primary identifier in 'inchi' if it was InChI, otherwise in 'smiles'
-        if mol_id_type == "inchi":
-            pyg_data.inchi = current_mol_identifier
-            pyg_data.smiles = None  # Clear smiles if it was an InChI
-        else:  # mol_id_type is 'smiles'
-            pyg_data.smiles = current_mol_identifier
-            pyg_data.inchi = None  # Clear inchi if it was a SMILES
+        """Attach the molecule's identifier under its type, and ``original_mol_idx``.
 
+        An InChI is stored in ``inchi``, a SMILES in ``smiles``; a molecule without an identifier
+        (``mol_id_type`` ``index`` or ``unknown``: its placeholder is a label such as
+        ``molecule_<i>``, not a SMILES) stores neither, and is identified by ``original_mol_idx``.
+        Both attributes are always strings, ``""`` when absent: PyG drops an attribute set to
+        ``None``, and molecules whose attributes differ cannot be collated into one dataset.
+        """
+        identifier = current_mol_identifier if isinstance(current_mol_identifier, str) else ""
+        pyg_data.inchi = identifier if mol_id_type == "inchi" else ""
+        pyg_data.smiles = identifier if mol_id_type == "smiles" else ""
         pyg_data.original_mol_idx = current_mol_index
 
     def _validate_final_pyg_data(
