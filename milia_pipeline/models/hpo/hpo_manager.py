@@ -61,10 +61,8 @@ except ImportError:
     get_factory = None
 
 from milia_pipeline.models.capabilities import output_level
-from milia_pipeline.models.factory.target_selection_config import (
-    refuse_input_attribute_as_target,
-)
 from milia_pipeline.models.readout import configured_readout, with_readout
+from milia_pipeline.models.training.data_preparation import TaskDataPreparer, discretize_settings
 
 # Import TargetSelectionConfig for node/edge level task support
 try:
@@ -123,6 +121,7 @@ except ImportError:
 import contextlib
 
 from milia_pipeline.exceptions import (
+    DataCompatibilityError,
     HPOConfigurationError,
     HPOError,
     StudyNotFoundError,
@@ -161,568 +160,41 @@ def _prepare_data_for_task_hpo(
     discretize_config: dict[str, Any] | None = None,
     target_selection_config: TargetSelectionConfig | None = None,
 ) -> tuple[Any, Any, int | None]:
-    """
-    Prepare split data for specific task types in HPO context.
+    """Prepare the training and validation splits of an HPO trial or fold for ``task_type``.
 
-    DYNAMIC: Uses target_selection_config for automatic level/source inference
-    PRODUCTION-READY: Handles all task types with clear error messages
-    FUTURE-PROOF: Extensible for new task types
-
-    This is the HPO-specific version that handles train/val only (no test).
+    Delegates to :meth:`TaskDataPreparer.prepare_for_task`, the data preparation of standard
+    training: targets resolved by the task's level, the target selection applied, float targets
+    of a classification discretized with bins fitted on ``train_data``.
 
     Args:
-        train_data: Training subset from DataSplitter
-        val_data: Validation subset from DataSplitter
+        train_data: Training subset (the discretization is fitted on it)
+        val_data: Validation subset
         task_type: Task type string
-        discretize_config: Optional config for DiscretizeTargets transform
-            Keys: n_bins, target_column, strategy, attrs
-        target_selection_config: Resolved target selection config (NEW)
+        discretize_config: ``n_bins`` and ``strategy`` (``data_preparation.discretize_settings``)
+        target_selection_config: The target selection (resolved here when not yet resolved)
 
     Returns:
-        Tuple of (train_data, val_data, num_classes)
-        - num_classes is None for regression, int for classification with discretization
+        Tuple of (train_data, val_data, num_classes); ``num_classes`` is ``None`` for
+        regression and link prediction.
 
     Raises:
         HPOError: If data is incompatible with task_type
     """
-    task_lower = task_type.lower()
-    num_classes = None  # Default: no class count override
-
-    # =========================================================================
-    # Resolve target selection config if provided
-    # =========================================================================
-    if target_selection_config is not None and _TARGET_SELECTION_AVAILABLE:
-        # Get sample data for shape validation
-        sample = (
-            train_data[0] if hasattr(train_data, "__getitem__") and len(train_data) > 0 else None
-        )
-        target_selection_config.resolve_for_task(task_type, sample)
-
-    # Graph-level tasks
-    if task_lower == "graph_regression":
-        logger.debug(f"Task '{task_type}' uses standard graph-level data (no transform needed)")
-        return train_data, val_data, None
-
-    if task_lower == "graph_classification":
-        # Check if discretization is needed (float targets)
-        # Pass target_level='graph' to avoid ambiguity when y.shape[0] == num_nodes
-        train_data, val_data, num_classes = _prepare_classification_data_hpo(
-            train_data, val_data, task_type, discretize_config, target_level="graph"
-        )
-        return train_data, val_data, num_classes
-
-    # Link prediction: requires edge_label attribute
-    if task_lower == "link_prediction":
-        train_data, val_data = _prepare_link_prediction_data_hpo(train_data, val_data)
-        return train_data, val_data, None
-
-    # Edge regression: may need extraction from edge_attr
-    if task_lower == "edge_regression":
-        train_data, val_data = _prepare_edge_regression_data_hpo(
-            train_data, val_data, target_selection_config
-        )
-        return train_data, val_data, None
-
-    # Node-level tasks: may need extraction from x
-    if task_lower == "node_regression":
-        train_data, val_data = _prepare_node_level_data_hpo(
-            train_data, val_data, task_type, target_selection_config
-        )
-        return train_data, val_data, None
-
-    if task_lower == "node_classification":
-        train_data, val_data = _prepare_node_level_data_hpo(
-            train_data, val_data, task_type, target_selection_config
-        )
-        # Check if discretization is needed (float targets)
-        # Pass target_level='node' to ensure correct handling
-        train_data, val_data, num_classes = _prepare_classification_data_hpo(
-            train_data, val_data, task_type, discretize_config, target_level="node"
-        )
-        return train_data, val_data, num_classes
-
-    # Unknown task type: log warning and return unchanged
-    logger.warning(f"Unknown task type '{task_type}'. No data preparation applied.")
-    return train_data, val_data, None
-
-
-def _prepare_classification_data_hpo(
-    train_data,
-    val_data,
-    task_type: str,
-    discretize_config: dict[str, Any] | None = None,
-    target_level: str = "auto",
-) -> tuple[Any, Any, int | None]:
-    """
-    Prepare data for classification task, handling float targets with discretization.
-
-    Args:
-        train_data: Training data subset
-        val_data: Validation data subset
-        task_type: Task type (graph_classification, node_classification, etc.)
-        discretize_config: Configuration for DiscretizeTargets
-        target_level: Explicit target level for DiscretizeTargets ('auto', 'graph', 'node', 'edge')
-
-    Returns:
-        Tuple of (train_data, val_data, num_classes)
-        - num_classes is the number of discretization bins if applied, else None
-    """
-    import torch
-
-    # Check if targets are already integer (no discretization needed)
-    sample = train_data[0] if hasattr(train_data, "__getitem__") and len(train_data) > 0 else None
-
-    if sample is None or not hasattr(sample, "y") or sample.y is None:
-        logger.warning(f"{task_type}: No target 'y' found in sample data")
-        return train_data, val_data, None
-
-    y = sample.y
-
-    # If already integer type, no discretization needed
-    if y.dtype in [torch.int, torch.int32, torch.int64, torch.long]:
-        # Count unique classes from training data for num_classes
-        all_y = []
-        for data in train_data:
-            if hasattr(data, "y") and data.y is not None:
-                all_y.append(data.y)
-        if all_y:
-            combined_y = torch.cat(
-                [yi.flatten() if yi.dim() > 0 else yi.unsqueeze(0) for yi in all_y]
-            )
-            num_classes = int(combined_y.max().item()) + 1
-            logger.info(f"{task_type}: Integer targets detected, {num_classes} classes")
-        else:
-            num_classes = None
-        return train_data, val_data, num_classes
-
-    # Float targets - need discretization
-    if y.dtype in [torch.float, torch.float32, torch.float64]:
-        logger.info(
-            f"{task_type}: Float targets detected (dtype={y.dtype}), discretization required"
-        )
-
-        if not _DISCRETIZE_AVAILABLE or DiscretizeTargets is None:
-            raise HPOError(
-                f"{task_type}: Float targets require DiscretizeTargets transform, but it's not available",
-                details="Ensure milia_pipeline.transformations.custom_transforms is importable",
-            )
-
-        # Get discretization parameters
-        if discretize_config is None:
-            discretize_config = {}
-
-        n_bins = discretize_config.get("n_bins", 10)
-        target_column = discretize_config.get("target_column", 0)
-        strategy = discretize_config.get("strategy", "quantile")
-        attrs = discretize_config.get("attrs", ["y"])
-
-        logger.info(
-            f"{task_type}: Applying DiscretizeTargets (n_bins={n_bins}, "
-            f"target_column={target_column}, strategy={strategy})"
-        )
-
-        # Create and fit transform on training data
-        discretize_transform = DiscretizeTargets(
-            n_bins=n_bins,
-            target_column=target_column,
-            strategy=strategy,
-            attrs=attrs,
-            target_level=target_level,
-        )
-
-        # Fit on training data
-        # Use try/except for iteration - handles both __iter__ and __getitem__ protocols
-        # (torch.utils.data.Subset implements __getitem__ but not __iter__)
-        try:
-            train_list = list(train_data)
-        except TypeError:
-            train_list = [train_data]
-        discretize_transform.fit(train_list)
-
-        # Transform training data
-        transformed_train = []
-        for data in train_list:
-            transformed = discretize_transform(data)
-            transformed_train.append(transformed)
-
-        # Transform validation data (using same fitted bin edges)
-        try:
-            val_list = list(val_data)
-        except TypeError:
-            val_list = [val_data]
-        transformed_val = []
-        for data in val_list:
-            transformed = discretize_transform(data)
-            transformed_val.append(transformed)
-
-        logger.info(
-            f"{task_type}: Discretized {len(transformed_train)} train and "
-            f"{len(transformed_val)} val samples into {n_bins} classes"
-        )
-
-        return transformed_train, transformed_val, n_bins
-
-    # Unknown dtype - return unchanged with warning
-    logger.warning(f"{task_type}: Unexpected target dtype {y.dtype}, no transformation applied")
-    return train_data, val_data, None
-
-
-def _prepare_link_prediction_data_hpo(train_data, val_data):
-    """Prepare data for link prediction task in HPO context."""
-    from torch_geometric.transforms import RandomLinkSplit
-
-    sample = train_data[0] if hasattr(train_data, "__getitem__") and len(train_data) > 0 else None
-
-    if sample is not None and hasattr(sample, "edge_label") and sample.edge_label is not None:
-        logger.debug("link_prediction: edge_label already exists in data")
-        return train_data, val_data
-
-    logger.info("link_prediction: Applying RandomLinkSplit transform")
-
-    link_split_transform = RandomLinkSplit(
-        num_val=0.0,
-        num_test=0.0,
-        is_undirected=True,
-        add_negative_train_samples=True,
-        neg_sampling_ratio=1.0,
-    )
-
-    train_data = _apply_transform_to_subset_hpo(train_data, link_split_transform, "train")
-    val_data = _apply_transform_to_subset_hpo(val_data, link_split_transform, "val")
-
-    return train_data, val_data
-
-
-def _prepare_edge_regression_data_hpo(
-    train_data,
-    val_data,
-    target_selection_config: TargetSelectionConfig | None = None,
-) -> tuple[Any, Any]:
-    """
-    Prepare data for edge regression task in HPO context.
-
-    DYNAMIC: Auto-extracts targets from configured source attribute
-    PRODUCTION-READY: Validates shapes, provides clear errors
-    FUTURE-PROOF: Works with any source attribute (edge_attr, edge_y, custom)
-
-    Logic:
-    1. Check if edge_y or edge_value already exists -> use as-is
-    2. If not, check configured source (edge_attr by default for edge tasks)
-    3. Extract targets from source and assign to edge_y
-
-    Args:
-        train_data: Training data subset
-        val_data: Validation data subset
-        target_selection_config: Resolved target selection config (optional)
-
-    Returns:
-        Tuple of (train_data, val_data) with edge_y properly set
-
-    Raises:
-        HPOError: If no valid target source found
-    """
-    sample = train_data[0] if hasattr(train_data, "__getitem__") and len(train_data) > 0 else None
-
-    if sample is None:
-        raise HPOError(
-            "edge_regression: Cannot validate data - empty dataset",
-            details="Provide non-empty dataset",
-        )
-
-    # =========================================================================
-    # CASE 1: edge_y or edge_value already exists
-    # =========================================================================
-    has_edge_value = hasattr(sample, "edge_value") and sample.edge_value is not None
-    has_edge_y = hasattr(sample, "edge_y") and sample.edge_y is not None
-
-    if has_edge_value or has_edge_y:
-        attr_name = "edge_value" if has_edge_value else "edge_y"
-        logger.info(f"edge_regression: Using existing '{attr_name}' attribute")
-        return train_data, val_data
-
-    # =========================================================================
-    # CASE 2: Extract from configured source (edge_y by default; model inputs refused)
-    # =========================================================================
-    # Determine source attribute from target_selection_config
-    if (
-        target_selection_config is not None
-        and _TARGET_SELECTION_AVAILABLE
-        and hasattr(target_selection_config, "resolved_source_attr")
-        and target_selection_config.resolved_source_attr is not None
-    ):
-        source_attr = target_selection_config.resolved_source_attr
-    else:
-        # Default for edge-level: edge targets (edge_y)
-        source_attr = "edge_y"
-    refuse_input_attribute_as_target(source_attr)
-
-    # Determine which indices to extract
-    indices = None
-    if target_selection_config is not None:
-        if (
-            hasattr(target_selection_config, "resolved_indices")
-            and target_selection_config.resolved_indices is not None
-        ):
-            indices = target_selection_config.resolved_indices
-        elif (
-            hasattr(target_selection_config, "indices")
-            and target_selection_config.indices is not None
-        ):
-            indices = target_selection_config.indices
-
-    # Check if source exists
-    if not hasattr(sample, source_attr) or getattr(sample, source_attr) is None:
-        raise HPOError(
-            "edge_regression task requires edge-level targets",
-            details=(
-                f"Neither 'edge_y' nor 'edge_value' found, and source '{source_attr}' is not available. "
-                f"Configure target_selection.target_source to specify which attribute contains targets, "
-                f"or add edge_value during data processing."
-            ),
-        )
-
-    source_tensor = getattr(sample, source_attr)
-
-    # Get number of edges for validation
-    num_edges = (
-        sample.edge_index.size(1)
-        if hasattr(sample, "edge_index") and sample.edge_index is not None
-        else None
-    )
-
-    if num_edges is not None and source_tensor.size(0) != num_edges:
-        raise HPOError(
-            f"edge_regression: Source '{source_attr}' has shape {list(source_tensor.shape)}, "
-            f"expected first dim = {num_edges} (number of edges)",
-            details="Source attribute must have edge-level shape [num_edges, ...]",
-        )
-
-    # =========================================================================
-    # Extract targets from source and assign to edge_y
-    # =========================================================================
-    logger.info(
-        f"edge_regression: Extracting edge-level targets from '{source_attr}' (indices={indices})"
-    )
-
-    train_data = _extract_targets_from_source(train_data, source_attr, indices, "edge_y", "train")
-    val_data = _extract_targets_from_source(val_data, source_attr, indices, "edge_y", "val")
-
-    return train_data, val_data
-
-
-def _prepare_node_level_data_hpo(
-    train_data,
-    val_data,
-    task_type: str,
-    target_selection_config: TargetSelectionConfig | None = None,
-) -> tuple[Any, Any]:
-    """
-    Prepare data for node-level tasks in HPO context.
-
-    DYNAMIC: Auto-extracts targets from inferred source attribute
-    PRODUCTION-READY: Validates shapes, provides clear errors
-    FUTURE-PROOF: Works with any source attribute
-
-    Logic:
-    1. Check if y already has correct shape (num_nodes) -> use as-is
-    2. If not, check inferred source (x by default for node tasks)
-    3. Extract targets from source and assign to y
-
-    Args:
-        train_data: Training data subset
-        val_data: Validation data subset
-        task_type: Task type string
-        target_selection_config: Resolved target selection config (optional)
-
-    Returns:
-        Tuple of (train_data, val_data) with y properly set
-
-    Raises:
-        HPOError: If no valid target source found
-    """
-    sample = train_data[0] if hasattr(train_data, "__getitem__") and len(train_data) > 0 else None
-
-    if sample is None:
-        raise HPOError(
-            f"{task_type}: Cannot validate data - empty dataset",
-            details="Provide non-empty dataset",
-        )
-
-    num_nodes = sample.num_nodes if hasattr(sample, "num_nodes") else None
-    if num_nodes is None and hasattr(sample, "x") and sample.x is not None:
-        num_nodes = sample.x.size(0)
-
-    if num_nodes is None:
-        raise HPOError(
-            f"{task_type}: Cannot determine number of nodes",
-            details="Data must have 'num_nodes' attribute or 'x' with shape [num_nodes, ...]",
-        )
-
-    # =========================================================================
-    # CASE 1: y already has correct node-level shape
-    # =========================================================================
-    if hasattr(sample, "y") and sample.y is not None:
-        y = sample.y
-        if y.dim() >= 1 and y.size(0) == num_nodes:
-            logger.debug(
-                f"{task_type}: y already has node-level shape {list(y.shape)}, "
-                f"num_nodes={num_nodes}. Using as-is."
-            )
-            return train_data, val_data
-
-    # =========================================================================
-    # CASE 2: y is graph-level or missing - extract from source
-    # =========================================================================
-    # Determine source attribute
-    if (
-        target_selection_config is not None
-        and _TARGET_SELECTION_AVAILABLE
-        and target_selection_config.resolved_source_attr is not None
-    ):
-        source_attr = target_selection_config.resolved_source_attr
-    else:
-        # Default for node-level: the per-atom targets (node_targets_to_include)
-        source_attr = "node_y"
-    refuse_input_attribute_as_target(source_attr)
-
-    # Determine which indices to extract
-    if target_selection_config is not None and target_selection_config.resolved_indices is not None:
-        indices = target_selection_config.resolved_indices
-    elif target_selection_config is not None and target_selection_config.indices is not None:
-        indices = target_selection_config.indices
-    else:
-        # Default: no specific indices (will use all or last column)
-        indices = None
-
-    # Check if source exists
-    if not hasattr(sample, source_attr) or getattr(sample, source_attr) is None:
-        raise HPOError(
-            f"{task_type} task requires node-level targets",
-            details=(
-                f"y.shape={list(sample.y.shape) if hasattr(sample, 'y') and sample.y is not None else 'None'} "
-                f"is not node-level (expected first dim = {num_nodes}). "
-                f"Source '{source_attr}' also not available. "
-                f"Declare per-atom targets in data_config.property_selection.<dataset>."
-                f"node_targets_to_include (stored in node_y) and re-process the dataset."
-            ),
-        )
-
-    source_tensor = getattr(sample, source_attr)
-
-    # Validate source has correct first dimension
-    if source_tensor.size(0) != num_nodes:
-        raise HPOError(
-            f"{task_type}: Source '{source_attr}' has shape {list(source_tensor.shape)}, "
-            f"expected first dim = {num_nodes}",
-            details="Source attribute must have node-level shape [num_nodes, ...]",
-        )
-
-    # =========================================================================
-    # Extract targets from source and assign to y
-    # =========================================================================
-    logger.info(
-        f"{task_type}: Extracting node-level targets from '{source_attr}' (indices={indices})"
-    )
-
-    train_data = _extract_targets_from_source(train_data, source_attr, indices, "y", "train")
-    val_data = _extract_targets_from_source(val_data, source_attr, indices, "y", "val")
-
-    return train_data, val_data
-
-
-def _extract_targets_from_source(
-    data_subset,
-    source_attr: str,
-    indices: list[int] | None,
-    target_attr: str,
-    split_name: str,
-) -> list:
-    """
-    Extract targets from source attribute and assign to target attribute.
-
-    DYNAMIC: Works with any source/target attribute combination
-    PRODUCTION-READY: Handles all tensor shapes, logs clearly
-    FUTURE-PROOF: Generic extraction pattern
-
-    Args:
-        data_subset: List of PyG Data objects (or Subset)
-        source_attr: Source attribute name (e.g., 'x', 'edge_attr')
-        indices: Column indices to extract (None = all)
-        target_attr: Target attribute name (e.g., 'y', 'edge_y')
-        split_name: Name for logging ('train', 'val', 'test')
-
-    Returns:
-        Modified data_subset with targets extracted
-    """
-    import torch
-
-    modified_data = []
-
-    # Handle Subset objects by iterating
+    # The one data preparation of every job (standard training, HPO trials, the HPO final
+    # model): the same targets, selection, classes and refusals for every task type
     try:
-        data_iter = list(data_subset)
-    except TypeError:
-        # If not iterable, try indexing
-        data_iter = [data_subset[i] for i in range(len(data_subset))]
-
-    for i, data in enumerate(data_iter):
-        # Get source tensor
-        source = getattr(data, source_attr, None)
-
-        if source is None:
-            logger.warning(f"{split_name}[{i}]: Source '{source_attr}' is None, skipping")
-            modified_data.append(data)
-            continue
-
-        # Extract specified indices
-        if indices is not None and len(indices) > 0:
-            if source.dim() == 1:
-                # 1D tensor - select elements
-                target = source[indices]
-            else:
-                # 2D+ tensor - select columns
-                target = source[:, indices]
-                # Squeeze if single column
-                if target.dim() > 1 and target.size(-1) == 1:
-                    target = target.squeeze(-1)
-        else:
-            # No indices specified - use entire source (clone to avoid modifying original)
-            target = source.clone()
-
-        # Ensure target is float for regression tasks
-        if target.dtype in [torch.int, torch.int32, torch.int64, torch.long]:
-            target = target.float()
-
-        # Assign to target attribute
-        setattr(data, target_attr, target)
-
-        if i == 0:
-            logger.debug(
-                f"{split_name}[0]: Extracted {target_attr} from {source_attr}, "
-                f"shape: {list(source.shape)} -> {list(target.shape)}"
-            )
-
-        modified_data.append(data)
-
-    return modified_data
-
-
-def _apply_transform_to_subset_hpo(subset, transform, split_name: str):
-    """Apply transform to each Data object in a subset for HPO."""
-    transformed = []
-
-    for i, data in enumerate(subset):
-        try:
-            result = transform(data)
-            if isinstance(result, tuple):
-                transformed.append(result[0])
-            else:
-                transformed.append(result)
-        except Exception as e:
-            logger.warning(f"Transform failed for graph {i} in {split_name}: {e}")
-            transformed.append(data)
-
-    return transformed
+        train_data, val_data, _, num_classes = TaskDataPreparer.prepare_for_task(
+            train_data,
+            val_data,
+            [],
+            task_type,
+            logger,
+            target_selection_config,
+            discretize_config,
+        )
+    except DataCompatibilityError as exc:
+        raise HPOError(f"Data incompatible with task '{task_type}': {exc}") from exc
+    return train_data, val_data, num_classes
 
 
 def infer_task_type(
@@ -1516,17 +988,9 @@ class HPOManager:
                 else:
                     target_selection_config = None
 
-                # ============================================================
-                # CLASSIFICATION FIX: Get discretize config for float targets
-                # ============================================================
-                discretize_config = models_config.get("transforms", {}).get(
-                    "DiscretizeTargets", None
-                )
-                if discretize_config is None:
-                    # Fallback: check under preprocessing
-                    discretize_config = models_config.get("preprocessing", {}).get(
-                        "discretize", None
-                    )
+                # How float targets become classes: one reader for standard training,
+                # every trial and the final model (the same classes everywhere)
+                discretize_config = discretize_settings(models_config)
 
                 # ============================================================
                 # CRITICAL: Prepare data BEFORE model creation to get num_classes
@@ -2387,12 +1851,8 @@ class HPOManager:
         # =================================================================
         # 3. APPLY TASK-SPECIFIC DATA PREPARATION
         # =================================================================
-        # Get discretize config from training_config or use defaults
-        discretize_config = training_config.get("discretize", None)
-        if discretize_config is None:
-            discretize_config = config_dict.get("transforms", {}).get("DiscretizeTargets", None)
-        if discretize_config is None:
-            discretize_config = config_dict.get("preprocessing", {}).get("discretize", None)
+        # How float targets become classes (as in standard training and every trial)
+        discretize_config = discretize_settings({**config_dict, "training": training_config})
 
         # Parse target selection config
         target_selection_raw = config_dict.get("selection", {}).get("target_selection", {})
@@ -2401,17 +1861,22 @@ class HPOManager:
         else:
             target_selection_config = None
 
-        # Use HPO version for train/val, but we also need test data
-        train_data, val_data, num_classes_override = _prepare_data_for_task_hpo(
-            train_data, val_data, task_type, discretize_config, target_selection_config
-        )
-
-        # Apply same preparation to test data if it exists
-        if len(test_data) > 0:
-            # For test data, we use the same discretize_config for consistency
-            _, test_data, _ = _prepare_data_for_task_hpo(
-                test_data, test_data, task_type, discretize_config, target_selection_config
+        # The three splits prepared together: a classification's bins are fitted on the
+        # training split and applied to the validation and test splits alike
+        try:
+            train_data, val_data, test_data, num_classes_override = (
+                TaskDataPreparer.prepare_for_task(
+                    train_data,
+                    val_data,
+                    test_data,
+                    task_type,
+                    logger,
+                    target_selection_config,
+                    discretize_config,
+                )
             )
+        except DataCompatibilityError as exc:
+            raise HPOError(f"Data incompatible with task '{task_type}': {exc}") from exc
 
         # =================================================================
         # 4. CREATE DATALOADERS

@@ -3608,6 +3608,7 @@ class TestPrepareDataForTask(unittest.TestCase):
             task_type="graph_regression",
             logger=self.mock_logger,
             target_selection_config=None,
+            discretize_config=None,
         )
         self.assertEqual(len(result), 4)
 

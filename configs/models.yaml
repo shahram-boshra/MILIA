@@ -78,7 +78,10 @@ models:
       target_level: "auto"
 
       # Target source: Which data attribute contains the targets
-      # - "auto": Try y first (PyG convention), fallback to node_y/edge_y if shape mismatch
+      # - "auto": by the task's level and what the data declares, never by a shape that
+      #           happens to match: graph -> y; node -> node_y; edge -> edge_y (else edge_value);
+      #           link prediction -> edge_label. y serves a node or edge task only when the data
+      #           declares no graph targets (no y_property_names; PyG's node labels in y)
       # - "y": Standard target attribute
       # - "node_y": Per-atom targets (data_config.property_selection.<dataset>.
       #             node_targets_to_include; column names in node_y_property_names)
@@ -98,6 +101,11 @@ models:
       # COLUMN/PROPERTY SELECTION
       # ─────────────────────────────────────────────────────────
       # Select which column(s) from the source to use as targets
+      # - regression (graph, node, edge): any number of columns
+      # - classification (graph, node, edge): exactly one column (several are refused); float
+      #   values become classes (models.training.discretize: n_bins, strategy; default 10
+      #   quantile bins fitted on the training split)
+      # - link_prediction: no selection (the target is whether a bond exists)
       #
       # MODE 1: By property name(s) - RECOMMENDED when names available
       # properties: ["gap"]              # Single property

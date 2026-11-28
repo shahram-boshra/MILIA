@@ -689,8 +689,7 @@ class TestResolveForTask:
     def test_idempotent_multiple_calls(self, caplog):
         """Test resolve_for_task is idempotent - multiple calls don't re-resolve.
 
-        This is critical for train_final_model where the same config is passed
-        to _prepare_data_for_task_hpo for both train/val and test data.
+        The same config is passed to every split and fold of a run.
         """
         import logging
 
@@ -702,7 +701,7 @@ class TestResolveForTask:
 
         _first_call_info_count = len([r for r in caplog.records if r.levelno == logging.INFO])
         assert config.resolved_level == TargetLevel.NODE
-        assert config.resolved_source == TargetSource.Y
+        assert config.resolved_source == TargetSource.NODE_Y  # no sample: the level's own attribute
 
         # Clear log
         caplog.clear()
@@ -716,7 +715,7 @@ class TestResolveForTask:
 
         # Values should be unchanged
         assert config.resolved_level == TargetLevel.NODE
-        assert config.resolved_source == TargetSource.Y
+        assert config.resolved_source == TargetSource.NODE_Y
 
     def test_explicit_source_edge_label(self):
         """Test explicit source 'edge_label' (line 409 source_map)."""
@@ -748,11 +747,14 @@ class TestResolveForTask:
 class TestResolveSourceAuto:
     """Test TargetSelectionConfig._resolve_source_auto() method."""
 
-    def test_no_data_sample_returns_y(self):
-        """Test no data sample returns Y (PyG convention)."""
+    def test_no_data_sample_returns_the_level_attribute(self):
+        """Without a data sample, the level's own attribute (node_y for node targets)."""
         config = TargetSelectionConfig()
         result = config._resolve_source_auto(TargetLevel.NODE, "node_regression", None)
-        assert result == TargetSource.Y
+        assert result == TargetSource.NODE_Y
+        assert config._resolve_source_auto(TargetLevel.GRAPH, "graph_regression", None) == (
+            TargetSource.Y
+        )
 
     def test_graph_level_returns_y(self):
         """Test GRAPH level always returns Y."""
@@ -766,80 +768,44 @@ class TestResolveSourceAuto:
         assert result == TargetSource.Y
 
     def test_node_level_y_correct_shape_returns_y(self):
-        """Test NODE level with correct y shape returns Y."""
+        """NODE level: Y when the data has no node_y and declares no graph targets (Cora)."""
         import torch
+        from torch_geometric.data import Data
 
-        mock_data = MagicMock()
-        mock_data.y = torch.tensor([1.0, 2.0, 3.0])
-        mock_data.num_nodes = 3
-
+        data = Data(x=torch.randn(3, 4), y=torch.tensor([1.0, 2.0, 3.0]))
         config = TargetSelectionConfig()
-        result = config._resolve_source_auto(TargetLevel.NODE, "node_regression", mock_data)
+        result = config._resolve_source_auto(TargetLevel.NODE, "node_regression", data)
         assert result == TargetSource.Y
 
-    def test_node_level_y_wrong_shape_returns_node_y(self):
-        """Test NODE level with wrong y shape returns NODE_Y."""
+    def test_node_level_graph_targets_of_matching_length_are_not_node_targets(self):
+        """NODE level: graph targets in Y (declared by y_property_names) are never read as
+        per-atom targets, even when there are as many as atoms."""
         import torch
+        from torch_geometric.data import Data
 
-        mock_data = MagicMock()
-        mock_data.y = torch.tensor([1.0])  # Graph-level
-        mock_data.num_nodes = 5
-
+        data = Data(
+            x=torch.randn(3, 4),
+            y=torch.tensor([1.0, 2.0, 3.0]),
+            y_property_names=["a", "b", "c"],
+            node_y=torch.randn(3, 2),
+        )
         config = TargetSelectionConfig()
-        result = config._resolve_source_auto(TargetLevel.NODE, "node_regression", mock_data)
-        assert result == TargetSource.NODE_Y
-
-    def test_edge_level_y_correct_shape_returns_y(self):
-        """Test EDGE level with correct y shape returns Y."""
-        import torch
-
-        mock_data = MagicMock()
-        mock_data.y = torch.tensor([1.0, 2.0, 3.0, 4.0])
-        mock_data.edge_index = torch.tensor([[0, 1, 2, 3], [1, 2, 3, 0]])  # 4 edges
-
-        config = TargetSelectionConfig()
-        result = config._resolve_source_auto(TargetLevel.EDGE, "edge_regression", mock_data)
-        # Note: edge_regression is a special case
-        assert result == TargetSource.EDGE_Y
-
-    def test_link_prediction_returns_edge_label(self):
-        """Test link_prediction returns EDGE_LABEL."""
-        config = TargetSelectionConfig()
-        result = config._resolve_source_auto(TargetLevel.EDGE, "link_prediction", None)
-        assert result == TargetSource.EDGE_LABEL
-
-    def test_y_none_uses_fallback(self):
-        """Test y=None uses level-based fallback."""
-        mock_data = MagicMock()
-        mock_data.y = None
-
-        config = TargetSelectionConfig()
-        result = config._resolve_source_auto(TargetLevel.NODE, "node_regression", mock_data)
-        assert result == TargetSource.NODE_Y
-
-    def test_edge_level_y_wrong_shape_returns_edge_y(self):
-        """Test EDGE level with y shape mismatch falls back to EDGE_Y (lines 491-502)."""
-        import torch
-
-        mock_data = MagicMock()
-        mock_data.y = torch.tensor([1.0])  # Graph-level shape, not edge-level
-        mock_data.edge_index = torch.tensor([[0, 1, 2], [1, 2, 0]])  # 3 edges
-
-        config = TargetSelectionConfig()
-        result = config._resolve_source_auto(TargetLevel.EDGE, "edge_classification", mock_data)
-        assert result == TargetSource.EDGE_Y
+        assert config._resolve_source_auto(TargetLevel.NODE, "node_regression", data) == (
+            TargetSource.NODE_Y
+        )
+        del data.node_y
+        assert config._resolve_source_auto(TargetLevel.NODE, "node_regression", data) == (
+            TargetSource.NODE_Y  # the preparer refuses the missing per-atom targets
+        )
 
     def test_node_level_infers_num_nodes_from_x(self):
-        """Test NODE level infers num_nodes from x when num_nodes is None (lines 478-479)."""
+        """NODE level: Y is node-shaped by x when num_nodes is not stored (Cora)."""
         import torch
+        from torch_geometric.data import Data
 
-        mock_data = MagicMock()
-        mock_data.y = torch.tensor([1.0, 2.0, 3.0])
-        mock_data.num_nodes = None
-        mock_data.x = torch.randn(3, 10)  # 3 nodes, 10 features
-
+        data = Data(x=torch.randn(3, 10), y=torch.tensor([1.0, 2.0, 3.0]))
         config = TargetSelectionConfig()
-        result = config._resolve_source_auto(TargetLevel.NODE, "node_regression", mock_data)
+        result = config._resolve_source_auto(TargetLevel.NODE, "node_regression", data)
         assert result == TargetSource.Y
 
     def test_no_y_attribute_uses_fallback(self):

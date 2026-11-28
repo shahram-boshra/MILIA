@@ -3868,806 +3868,123 @@ class TestCreateSchedulerFromRegistry:
 
 
 class TestPrepareDataForTaskHpo:
-    """Test _prepare_data_for_task_hpo() function.
+    """``_prepare_data_for_task_hpo`` delegates to ``TaskDataPreparer.prepare_for_task``.
 
-    Tests include:
-    - Graph-level tasks (unchanged data)
-    - Node-level tasks with target_selection_config
-    - Unknown task type handling
-    - target_selection_config parameter
+    HPO trials, cross-validation folds and the final model prepare their data as standard
+    training does (one preparation for every job; the preparation itself is tested in
+    test_data_preparation_unit.py). Incompatible data raises ``HPOError``.
     """
 
-    def test_graph_regression_returns_unchanged(self):
-        """Test graph_regression returns data unchanged."""
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_data_for_task_hpo
+    @staticmethod
+    def _molecules(n=6, **targets):
+        import torch
+        from torch_geometric.data import Data
 
-        train_data = MagicMock()
-        val_data = MagicMock()
-
-        result_train, result_val, num_classes = _prepare_data_for_task_hpo(
-            train_data, val_data, "graph_regression"
+        ring = torch.arange(4)
+        edge_index = torch.cat(
+            [torch.stack([ring, (ring + 1) % 4]), torch.stack([(ring + 1) % 4, ring])], 1
         )
+        return [
+            Data(
+                x=torch.randn(4, 3), edge_index=edge_index, **{k: v(i) for k, v in targets.items()}
+            )
+            for i in range(n)
+        ]
 
-        assert result_train is train_data
-        assert result_val is val_data
-        assert num_classes is None
+    def test_it_prepares_what_standard_training_prepares(self):
+        import copy
 
-    def test_graph_classification_returns_data(self):
-        """Test graph_classification returns data (may apply discretization)."""
+        import torch
+
         from milia_pipeline.models.hpo.hpo_manager import _prepare_data_for_task_hpo
+        from milia_pipeline.models.training.data_preparation import TaskDataPreparer
 
-        train_data = MagicMock()
-        val_data = MagicMock()
-
-        result_train, result_val, num_classes = _prepare_data_for_task_hpo(
-            train_data, val_data, "graph_classification"
+        data = self._molecules(
+            y=lambda i: torch.tensor([float(i), 2.0 * i]),
+            y_property_names=lambda i: ["a", "b"],
+            node_y=lambda i: torch.full((4, 2), float(i)),
         )
+        for task in ("graph_regression", "node_regression", "graph_classification"):
+            selection = {"properties": ["b"]} if task == "graph_classification" else None
+            from milia_pipeline.models.factory.target_selection_config import (
+                TargetSelectionConfig,
+            )
 
-        # Should return train and val data (may be modified by classification prep)
-        assert result_train is not None
-        assert result_val is not None
+            hpo = _prepare_data_for_task_hpo(
+                copy.deepcopy(data),
+                copy.deepcopy(data[:2]),
+                task,
+                None,
+                TargetSelectionConfig.from_config(selection),
+            )
+            standard = TaskDataPreparer.prepare_for_task(
+                copy.deepcopy(data),
+                copy.deepcopy(data[:2]),
+                [],
+                task,
+                None,
+                TargetSelectionConfig.from_config(selection),
+            )
+            assert hpo[2] == standard[3], task
+            assert [torch.equal(a.y, b.y) for a, b in zip(hpo[0], standard[0], strict=True)] == [
+                True
+            ] * len(data), task
 
     def test_unknown_task_returns_unchanged_with_warning(self, caplog):
-        """Test unknown task type logs warning and returns unchanged."""
         import logging
 
         from milia_pipeline.models.hpo.hpo_manager import _prepare_data_for_task_hpo
 
-        train_data = MagicMock()
-        val_data = MagicMock()
-
+        train_data, val_data = MagicMock(), MagicMock()
         with caplog.at_level(logging.WARNING):
             result_train, result_val, num_classes = _prepare_data_for_task_hpo(
                 train_data, val_data, "unknown_task_type"
             )
+        assert result_train is train_data and result_val is val_data and num_classes is None
+        assert "Unknown task type" in caplog.text
 
-        assert result_train is train_data
-        assert result_val is val_data
-        assert num_classes is None
-        assert "Unknown task type" in caplog.text or len(caplog.records) > 0
-
-    def test_accepts_target_selection_config_parameter(self):
-        """Test accepts target_selection_config parameter."""
+    def test_incompatible_data_raises_hpo_error(self):
         import torch
 
+        from milia_pipeline.exceptions import HPOError
         from milia_pipeline.models.hpo.hpo_manager import _prepare_data_for_task_hpo
 
-        mock_sample = MagicMock()
-        mock_sample.y = torch.tensor([1.0, 2.0, 3.0])
-        mock_sample.num_nodes = 3
-        train_data = [mock_sample]
-        val_data = []
+        data = self._molecules(y=lambda i: torch.tensor([1.0]), y_property_names=lambda i: ["a"])
+        with pytest.raises(HPOError, match="node_y"):  # graph targets only: no per-atom ones
+            _prepare_data_for_task_hpo(data, data[:2], "node_regression")
 
-        # Should not raise with target_selection_config
-        result_train, result_val, num_classes = _prepare_data_for_task_hpo(
-            train_data,
-            val_data,
-            "node_regression",
-            None,
-            None,  # discretize_config, target_selection_config
-        )
-
-        assert result_train is not None
-
-    def test_with_target_selection_config_object(self):
-        """Test with actual TargetSelectionConfig object."""
-        import torch
-
+    def test_a_link_prediction_refuses_a_target_selection(self):
+        from milia_pipeline.exceptions import HPOError
+        from milia_pipeline.models.factory.target_selection_config import TargetSelectionConfig
         from milia_pipeline.models.hpo.hpo_manager import _prepare_data_for_task_hpo
 
-        mock_sample = MagicMock()
-        mock_sample.y = torch.tensor([1.0, 2.0, 3.0])
-        mock_sample.num_nodes = 3
-        train_data = [mock_sample]
-        val_data = []
-
-        try:
-            from milia_pipeline.models.factory.target_selection_config import TargetSelectionConfig
-
-            config = TargetSelectionConfig.from_config(
-                {"target_level": "auto", "target_source": "auto", "strict": True}
+        data = self._molecules()
+        with pytest.raises(HPOError, match="takes no target_selection"):
+            _prepare_data_for_task_hpo(
+                data,
+                data[:2],
+                "link_prediction",
+                None,
+                TargetSelectionConfig.from_config({"indices": [0]}),
             )
-
-            result_train, result_val, num_classes = _prepare_data_for_task_hpo(
-                train_data, val_data, "node_regression", None, config
-            )
-
-            assert result_train is not None
-        except ImportError:
-            pytest.skip("TargetSelectionConfig not available")
 
     def test_resolves_target_selection_config_for_task(self):
-        """Test resolves target_selection_config for the task type."""
         import torch
 
+        from milia_pipeline.models.factory.target_selection_config import (
+            TargetLevel,
+            TargetSelectionConfig,
+            TargetSource,
+        )
         from milia_pipeline.models.hpo.hpo_manager import _prepare_data_for_task_hpo
 
-        mock_sample = MagicMock()
-        mock_sample.y = torch.tensor([1.0, 2.0, 3.0])
-        mock_sample.x = torch.tensor([[0.1], [0.2], [0.3]])
-        mock_sample.num_nodes = 3
-        train_data = [mock_sample]
-        val_data = []
-
-        try:
-            from milia_pipeline.models.factory.target_selection_config import (
-                TargetLevel,
-                TargetSelectionConfig,
-            )
-
-            config = TargetSelectionConfig.from_config(
-                {"target_level": "auto", "target_source": "auto", "strict": True}
-            )
-
-            result_train, result_val, num_classes = _prepare_data_for_task_hpo(
-                train_data, val_data, "node_regression", None, config
-            )
-
-            # Config should have been resolved
-            assert config.resolved_level == TargetLevel.NODE
-        except ImportError:
-            pytest.skip("TargetSelectionConfig not available")
-
-
-class TestPrepareClassificationDataHpo:
-    """Test _prepare_classification_data_hpo() function.
-
-    Tests classification data preparation including:
-    - Integer targets (no discretization needed)
-    - Float targets requiring discretization
-    - Missing target handling
-    - Custom discretize_config
-    - target_level parameter
-    """
-
-    def test_integer_targets_return_unchanged_with_num_classes(self):
-        """Test integer targets return unchanged data with num_classes computed."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_classification_data_hpo
-
-        mock_sample = MagicMock()
-        mock_sample.y = torch.tensor([0, 1, 2, 1, 0], dtype=torch.long)
-        train_data = [mock_sample]
-        val_data = []
-
-        result_train, result_val, num_classes = _prepare_classification_data_hpo(
-            train_data, val_data, "graph_classification"
+        data = self._molecules(node_y=lambda i: torch.randn(4, 1))
+        config = TargetSelectionConfig.from_config(
+            {"target_level": "auto", "target_source": "auto"}
         )
-
-        # Should return same data objects
-        assert result_train is train_data
-        assert result_val is val_data
-        # Should compute num_classes from max label + 1
-        assert num_classes == 3  # Labels 0, 1, 2 -> 3 classes
-
-    def test_missing_y_returns_none_num_classes(self):
-        """Test missing y attribute returns None for num_classes."""
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_classification_data_hpo
-
-        mock_sample = MagicMock()
-        mock_sample.y = None
-        train_data = [mock_sample]
-        val_data = []
-
-        result_train, result_val, num_classes = _prepare_classification_data_hpo(
-            train_data, val_data, "graph_classification"
-        )
-
-        assert num_classes is None
-
-    def test_empty_dataset_returns_none_num_classes(self):
-        """Test empty dataset returns None for num_classes."""
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_classification_data_hpo
-
-        train_data = []
-        val_data = []
-
-        result_train, result_val, num_classes = _prepare_classification_data_hpo(
-            train_data, val_data, "graph_classification"
-        )
-
-        assert num_classes is None
-
-    def test_target_level_parameter_accepted(self):
-        """Test target_level parameter is accepted."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_classification_data_hpo
-
-        mock_sample = MagicMock()
-        mock_sample.y = torch.tensor([0, 1], dtype=torch.long)
-        train_data = [mock_sample]
-        val_data = []
-
-        # Should not raise with target_level parameter
-        result_train, result_val, num_classes = _prepare_classification_data_hpo(
-            train_data, val_data, "node_classification", discretize_config=None, target_level="node"
-        )
-
-        assert result_train is not None
-
-    def test_int32_dtype_recognized_as_integer(self):
-        """Test int32 dtype is recognized as integer type."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_classification_data_hpo
-
-        mock_sample = MagicMock()
-        mock_sample.y = torch.tensor([0, 1, 0], dtype=torch.int32)
-        train_data = [mock_sample]
-        val_data = []
-
-        result_train, result_val, num_classes = _prepare_classification_data_hpo(
-            train_data, val_data, "graph_classification"
-        )
-
-        assert num_classes == 2  # Labels 0, 1 -> 2 classes
-
-    def test_float_targets_require_discretization(self):
-        """Test float targets trigger discretization path."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_classification_data_hpo
-
-        mock_sample = MagicMock()
-        mock_sample.y = torch.tensor([0.5, 1.2, 2.8, 0.1], dtype=torch.float32)
-        train_data = [mock_sample]
-        val_data = []
-
-        # Without DiscretizeTargets available, this should raise or handle gracefully
-        with (
-            patch("milia_pipeline.models.hpo.hpo_manager._DISCRETIZE_AVAILABLE", False),
-            patch("milia_pipeline.models.hpo.hpo_manager.DiscretizeTargets", None),
-        ):
-            # Re-import to pick up patched values
-
-            from milia_pipeline.exceptions import HPOError
-
-            # Should raise HPOError when discretization is needed but unavailable
-            # Note: Need to test with actual float tensor
-            try:
-                _result = _prepare_classification_data_hpo(
-                    train_data, val_data, "graph_classification"
-                )
-            except HPOError as e:
-                assert "discretize" in str(e).lower()
-            except Exception:
-                pass  # Some other error is also acceptable in test context
-
-    def test_discretize_config_default_values(self):
-        """Test discretization uses default config values."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_classification_data_hpo
-
-        mock_sample = MagicMock()
-        mock_sample.y = torch.tensor([0.5, 1.2], dtype=torch.float32)
-        train_data = [mock_sample]
-        val_data = []
-
-        # Test that default discretize_config is applied
-        # The function should not fail with None discretize_config
-        with contextlib.suppress(Exception):
-            # May fail without DiscretizeTargets but should try
-            result_train, result_val, num_classes = _prepare_classification_data_hpo(
-                train_data,
-                val_data,
-                "graph_classification",
-                discretize_config=None,  # Should use defaults
-            )
-
-    def test_multiple_samples_compute_combined_num_classes(self):
-        """Test num_classes is computed from all samples combined."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_classification_data_hpo
-
-        mock_sample1 = MagicMock()
-        mock_sample1.y = torch.tensor([0, 1], dtype=torch.long)
-        mock_sample2 = MagicMock()
-        mock_sample2.y = torch.tensor([2, 3], dtype=torch.long)
-        mock_sample3 = MagicMock()
-        mock_sample3.y = torch.tensor([4], dtype=torch.long)
-
-        train_data = [mock_sample1, mock_sample2, mock_sample3]
-        val_data = []
-
-        result_train, result_val, num_classes = _prepare_classification_data_hpo(
-            train_data, val_data, "graph_classification"
-        )
-
-        # max label is 4, so num_classes should be 5 (0,1,2,3,4)
-        assert num_classes == 5
-
-    def test_handles_scalar_y(self):
-        """Test handles scalar (0-dim) y tensor."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_classification_data_hpo
-
-        mock_sample = MagicMock()
-        mock_sample.y = torch.tensor(2, dtype=torch.long)  # Scalar
-        train_data = [mock_sample]
-        val_data = []
-
-        result_train, result_val, num_classes = _prepare_classification_data_hpo(
-            train_data, val_data, "graph_classification"
-        )
-
-        # Should handle scalar y (0-dim tensor)
-        assert num_classes == 3  # Label 2 -> 3 classes (0,1,2)
-
-
-class TestPrepareLinkPredictionDataHpo:
-    """Test _prepare_link_prediction_data_hpo() function.
-
-    Tests link prediction data preparation including:
-    - Data with existing edge_label (returns unchanged)
-    - Data without edge_label (applies RandomLinkSplit)
-    """
-
-    def test_returns_unchanged_when_edge_label_exists(self):
-        """Test returns unchanged data when edge_label already exists."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_link_prediction_data_hpo
-
-        mock_sample = MagicMock()
-        mock_sample.edge_label = torch.tensor([0, 1, 1, 0])
-        train_data = [mock_sample]
-        val_data = []
-
-        result_train, result_val = _prepare_link_prediction_data_hpo(train_data, val_data)
-
-        # Should return same data objects unchanged
-        assert result_train is train_data
-        assert result_val is val_data
-
-    def test_handles_empty_train_data(self):
-        """Test handles empty train data gracefully."""
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_link_prediction_data_hpo
-
-        train_data = []
-        val_data = []
-
-        # Should not raise, just return data
-        result_train, result_val = _prepare_link_prediction_data_hpo(train_data, val_data)
-
-        assert result_train is not None
-        assert result_val is not None
-
-    def test_applies_transform_when_no_edge_label(self):
-        """Test applies RandomLinkSplit when edge_label doesn't exist."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_link_prediction_data_hpo
-
-        mock_sample = MagicMock()
-        # No edge_label attribute
-        del mock_sample.edge_label
-        mock_sample.edge_index = torch.tensor([[0, 1], [1, 0]])
-        train_data = [mock_sample]
-        val_data = []
-
-        # This will attempt to apply transform (may fail without full PyG setup)
-        # Just verify the function is callable
-        result_train, result_val = _prepare_link_prediction_data_hpo(train_data, val_data)
-
-        assert result_train is not None
-
-    def test_handles_none_edge_label_attribute(self):
-        """Test handles sample with edge_label set to None."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_link_prediction_data_hpo
-
-        mock_sample = MagicMock()
-        mock_sample.edge_label = None  # Explicitly None
-        mock_sample.edge_index = torch.tensor([[0, 1], [1, 0]])
-        train_data = [mock_sample]
-        val_data = []
-
-        # Should detect edge_label is None and apply transform
-        result_train, result_val = _prepare_link_prediction_data_hpo(train_data, val_data)
-
-        assert result_train is not None
-
-    def test_processes_multiple_samples(self):
-        """Test processes multiple samples in train and val data."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_link_prediction_data_hpo
-
-        mock_sample1 = MagicMock()
-        mock_sample1.edge_label = torch.tensor([0, 1])
-        mock_sample2 = MagicMock()
-        mock_sample2.edge_label = torch.tensor([1, 0])
-
-        train_data = [mock_sample1, mock_sample2]
-        val_data = [mock_sample1]
-
-        result_train, result_val = _prepare_link_prediction_data_hpo(train_data, val_data)
-
-        assert result_train is train_data
-        assert result_val is val_data
-
-
-class TestPrepareEdgeRegressionDataHpo:
-    """Test _prepare_edge_regression_data_hpo() function."""
-
-    def test_raises_on_empty_dataset(self):
-        """Test raises HPOError on empty dataset."""
-        from milia_pipeline.exceptions import HPOError
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_edge_regression_data_hpo
-
-        # Empty dataset
-        train_data = []
-        val_data = []
-
-        with pytest.raises(HPOError) as exc_info:
-            _prepare_edge_regression_data_hpo(train_data, val_data)
-
-        assert "empty dataset" in str(exc_info.value).lower()
-
-    def test_returns_unchanged_if_edge_value_exists(self):
-        """Test returns unchanged if edge_value attribute exists."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_edge_regression_data_hpo
-
-        mock_sample = MagicMock()
-        mock_sample.edge_value = torch.tensor([1.0, 2.0, 3.0])
-        train_data = [mock_sample]
-        val_data = [MagicMock()]
-
-        result_train, result_val = _prepare_edge_regression_data_hpo(train_data, val_data)
-
-        assert result_train is train_data
-        assert result_val is val_data
-
-    def test_returns_unchanged_if_edge_y_exists(self):
-        """Test returns unchanged if edge_y attribute exists."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_edge_regression_data_hpo
-
-        mock_sample = MagicMock()
-        mock_sample.edge_value = None
-        mock_sample.edge_y = torch.tensor([1.0, 2.0])
-        train_data = [mock_sample]
-        val_data = [MagicMock()]
-
-        result_train, result_val = _prepare_edge_regression_data_hpo(train_data, val_data)
-
-        assert result_train is train_data
-        assert result_val is val_data
-
-    def test_raises_if_no_edge_attributes(self):
-        """Test raises HPOError if no valid edge source available."""
-        from milia_pipeline.exceptions import HPOError
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_edge_regression_data_hpo
-
-        mock_sample = MagicMock()
-        mock_sample.edge_value = None
-        mock_sample.edge_y = None
-        # Also need to set edge_attr to None to trigger the error path
-        mock_sample.edge_attr = None
-        train_data = [mock_sample]
-        val_data = [MagicMock()]
-
-        with pytest.raises(HPOError) as exc_info:
-            _prepare_edge_regression_data_hpo(train_data, val_data)
-
-        # Error should mention edge_regression task or edge-level targets
-        error_str = str(exc_info.value)
-        assert "edge_regression" in error_str or "edge" in error_str.lower()
-
-
-class TestPrepareNodeLevelDataHpo:
-    """Test _prepare_node_level_data_hpo() function.
-
-    Tests include:
-    - Empty dataset handling
-    - Valid y with correct node-level shape
-    - Extraction from x when y shape mismatches
-    - target_selection_config parameter usage
-    - Custom source attributes
-    """
-
-    def test_raises_on_empty_dataset(self):
-        """Test raises HPOError on empty dataset."""
-        from milia_pipeline.exceptions import HPOError
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_node_level_data_hpo
-
-        train_data = []
-        val_data = []
-
-        with pytest.raises(HPOError) as exc_info:
-            _prepare_node_level_data_hpo(train_data, val_data, "node_classification")
-
-        assert "empty dataset" in str(exc_info.value).lower()
-
-    def test_returns_unchanged_if_y_has_correct_shape(self):
-        """Test returns unchanged if y shape matches num_nodes (PyG convention)."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_node_level_data_hpo
-
-        mock_sample = MagicMock()
-        mock_sample.y = torch.tensor([1.0, 2.0, 3.0, 4.0, 5.0])
-        mock_sample.num_nodes = 5
-        train_data = [mock_sample]
-        val_data = [MagicMock()]
-
-        result_train, result_val = _prepare_node_level_data_hpo(
-            train_data, val_data, "node_regression"
-        )
-
-        assert result_train is train_data
-        assert result_val is val_data
-
-    def test_extracts_from_node_y_when_y_shape_mismatch(self):
-        """Takes per-atom targets from node_y when y's shape does not match num_nodes."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_node_level_data_hpo
-
-        # Create data where y is graph-level (1 element) but x has node features
-        mock_sample = MagicMock()
-        mock_sample.y = torch.tensor([1.0])  # Graph-level (1 element)
-        mock_sample.x = torch.tensor([[0.1, 0.2], [0.4, 0.5], [0.7, 0.8]])
-        mock_sample.node_y = torch.tensor([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6], [0.7, 0.8, 0.9]])
-        mock_sample.num_nodes = 3
-
-        train_data = [mock_sample]
-        val_data = []
-
-        # With target_selection_config specifying source as x
-        try:
-            from milia_pipeline.models.factory.target_selection_config import TargetSelectionConfig
-
-            config = TargetSelectionConfig.from_config(
-                {
-                    "target_level": "auto",
-                    "target_source": "node_y",
-                    "indices": [0, 1],
-                    "strict": True,
-                }
-            )
-            config.resolved_source_attr = "node_y"
-            config.resolved_indices = [0, 1]
-
-            result_train, result_val = _prepare_node_level_data_hpo(
-                train_data, val_data, "node_regression", config
-            )
-
-            # Should have extracted targets from node_y
-            assert len(result_train) == 1
-            assert hasattr(result_train[0], "y")
-        except ImportError:
-            pytest.skip("TargetSelectionConfig not available")
-
-    def test_with_target_selection_config_none(self):
-        """Test works with target_selection_config=None for backward compatibility."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_node_level_data_hpo
-
-        mock_sample = MagicMock()
-        mock_sample.y = torch.tensor([1.0, 2.0, 3.0])
-        mock_sample.num_nodes = 3
-        train_data = [mock_sample]
-        val_data = []
-
-        # Should not raise with None config
-        result_train, result_val = _prepare_node_level_data_hpo(
-            train_data, val_data, "node_regression", None
-        )
-
-        assert result_train is train_data
-
-    def test_infers_num_nodes_from_x_if_not_available(self):
-        """Test infers num_nodes from x.size(0) if num_nodes attribute missing."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_node_level_data_hpo
-
-        mock_sample = MagicMock(spec=["y", "x"])  # No num_nodes attribute
-        mock_sample.y = torch.tensor([1.0, 2.0, 3.0])
-        mock_sample.x = torch.tensor([[0.1], [0.2], [0.3]])  # 3 nodes
-        del mock_sample.num_nodes  # Ensure it doesn't exist
-
-        train_data = [mock_sample]
-        val_data = []
-
-        result_train, result_val = _prepare_node_level_data_hpo(
-            train_data, val_data, "node_regression"
-        )
-
-        assert result_train is train_data
-
-    def test_raises_if_cannot_determine_num_nodes(self):
-        """Test raises HPOError if num_nodes cannot be determined."""
-        from milia_pipeline.exceptions import HPOError
-        from milia_pipeline.models.hpo.hpo_manager import _prepare_node_level_data_hpo
-
-        mock_sample = MagicMock(spec=["y"])  # No num_nodes, no x
-        mock_sample.y = None
-        mock_sample.x = None
-        del mock_sample.num_nodes
-
-        train_data = [mock_sample]
-        val_data = []
-
-        with pytest.raises(HPOError) as exc_info:
-            _prepare_node_level_data_hpo(train_data, val_data, "node_classification")
-
-        assert "num" in str(exc_info.value).lower() or "node" in str(exc_info.value).lower()
-
-
-class TestExtractTargetsFromSource:
-    """Test _extract_targets_from_source() function.
-
-    This function extracts targets from any source attribute and assigns to target attribute.
-    """
-
-    def test_extracts_specified_indices(self):
-        """Test extracts specified column indices from source."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _extract_targets_from_source
-
-        mock_data = MagicMock()
-        mock_data.x = torch.tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
-        data_subset = [mock_data]
-
-        result = _extract_targets_from_source(data_subset, "x", [0, 1], "y", "train")
-
-        assert len(result) == 1
-        # Should have set y attribute
-        assert hasattr(result[0], "y")
-        # Should have extracted columns 0 and 1
-        assert result[0].y.shape == torch.Size([2, 2])
-
-    def test_extracts_all_when_indices_none(self):
-        """Test extracts all columns when indices is None."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _extract_targets_from_source
-
-        mock_data = MagicMock()
-        mock_data.x = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
-        data_subset = [mock_data]
-
-        result = _extract_targets_from_source(data_subset, "x", None, "y", "train")
-
-        assert len(result) == 1
-        assert hasattr(result[0], "y")
-
-    def test_handles_1d_tensor(self):
-        """Test handles 1D source tensor correctly."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _extract_targets_from_source
-
-        mock_data = MagicMock()
-        mock_data.custom_attr = torch.tensor([1.0, 2.0, 3.0])
-        data_subset = [mock_data]
-
-        result = _extract_targets_from_source(data_subset, "custom_attr", [0, 2], "y", "train")
-
-        assert len(result) == 1
-        assert hasattr(result[0], "y")
-
-    def test_converts_int_to_float(self):
-        """Test converts integer tensors to float."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _extract_targets_from_source
-
-        mock_data = MagicMock()
-        mock_data.x = torch.tensor([[1, 2, 3], [4, 5, 6]], dtype=torch.int64)
-        data_subset = [mock_data]
-
-        result = _extract_targets_from_source(data_subset, "x", [0], "y", "train")
-
-        # Should be converted to float
-        assert result[0].y.dtype == torch.float32
-
-    def test_handles_none_source(self):
-        """Test handles None source gracefully."""
-        from milia_pipeline.models.hpo.hpo_manager import _extract_targets_from_source
-
-        mock_data = MagicMock()
-        mock_data.x = None
-        data_subset = [mock_data]
-
-        # Should not raise, just skip
-        result = _extract_targets_from_source(data_subset, "x", [0], "y", "train")
-
-        assert len(result) == 1
-
-    def test_processes_multiple_data_objects(self):
-        """Test processes all data objects in subset."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _extract_targets_from_source
-
-        mock_data1 = MagicMock()
-        mock_data1.x = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
-        mock_data2 = MagicMock()
-        mock_data2.x = torch.tensor([[5.0, 6.0], [7.0, 8.0]])
-        data_subset = [mock_data1, mock_data2]
-
-        result = _extract_targets_from_source(data_subset, "x", [0], "y", "train")
-
-        assert len(result) == 2
-        assert hasattr(result[0], "y")
-        assert hasattr(result[1], "y")
-
-    def test_squeezes_single_column(self):
-        """Test squeezes single column result."""
-        import torch
-
-        from milia_pipeline.models.hpo.hpo_manager import _extract_targets_from_source
-
-        mock_data = MagicMock()
-        mock_data.x = torch.tensor([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
-        data_subset = [mock_data]
-
-        result = _extract_targets_from_source(data_subset, "x", [0], "y", "train")
-
-        # Single column should be squeezed to 1D
-        assert result[0].y.dim() == 1
-        assert result[0].y.shape == torch.Size([3])
-
-
-class TestApplyTransformToSubsetHpo:
-    """Test _apply_transform_to_subset_hpo() function."""
-
-    def test_applies_transform_to_all_items(self):
-        """Test transform is applied to all items in subset."""
-        from milia_pipeline.models.hpo.hpo_manager import _apply_transform_to_subset_hpo
-
-        mock_data1 = MagicMock()
-        mock_data2 = MagicMock()
-        subset = [mock_data1, mock_data2]
-
-        mock_transform = MagicMock(side_effect=lambda x: f"transformed_{x}")
-
-        result = _apply_transform_to_subset_hpo(subset, mock_transform, "train")
-
-        assert len(result) == 2
-        assert mock_transform.call_count == 2
-
-    def test_handles_tuple_result_from_transform(self):
-        """Test handles transform that returns tuple (takes first element)."""
-        from milia_pipeline.models.hpo.hpo_manager import _apply_transform_to_subset_hpo
-
-        mock_data = MagicMock()
-        subset = [mock_data]
-
-        mock_transform = MagicMock(return_value=("first", "second", "third"))
-
-        result = _apply_transform_to_subset_hpo(subset, mock_transform, "train")
-
-        assert result[0] == "first"
-
-    def test_handles_transform_exception_gracefully(self):
-        """Test gracefully handles transform exceptions."""
-        from milia_pipeline.models.hpo.hpo_manager import _apply_transform_to_subset_hpo
-
-        mock_data = MagicMock()
-        subset = [mock_data]
-
-        mock_transform = MagicMock(side_effect=Exception("Transform failed"))
-
-        # Should not raise, just log warning and return original
-        result = _apply_transform_to_subset_hpo(subset, mock_transform, "train")
-
-        assert len(result) == 1
-        assert result[0] is mock_data  # Original data returned on failure
+        _prepare_data_for_task_hpo(data, data[:2], "node_regression", None, config)
+        assert config.resolved_level == TargetLevel.NODE
+        assert config.resolved_source == TargetSource.NODE_Y
 
 
 # =============================================================================

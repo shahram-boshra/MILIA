@@ -40,7 +40,11 @@ from torch_geometric.data import Batch, Data
 
 from milia_pipeline.exceptions import CheckpointError, TrainingError
 from milia_pipeline.models._batch_input import consumes_batch
-from milia_pipeline.models.capabilities import output_level
+from milia_pipeline.models.capabilities import (
+    CLASSIFICATION_TASKS,
+    REGRESSION_TASKS,
+    output_level,
+)
 from milia_pipeline.models.checkpoint_io import load_checkpoint_file
 from milia_pipeline.models.post_training.conformal import (
     DEFAULT_ALPHA,
@@ -634,9 +638,9 @@ class Trainer:
                     with self._train_autocast():
                         out = self._forward_pass(batch)
                         # Get appropriate target based on task type
-                        target = self._get_target(batch)
+                        target = self._target_like(out, self._get_target(batch))
                         # Standardized targets (training split statistics) when configured
-                        loss = self.loss_fn(out, scale_targets(target, self.target_scaler))
+                        loss = self._loss(out, scale_targets(target, self.target_scaler))
 
                     # Scale loss for gradient accumulation
                     loss = loss / self.accumulate_grad_batches
@@ -726,11 +730,11 @@ class Trainer:
                 batch = batch.to(self.device)
                 raw = self._forward_pass(batch)
                 # Get appropriate target based on task type
-                target = self._get_target(batch)
+                target = self._target_like(raw, self._get_target(batch))
                 # val_loss is the training objective: on standardized targets when target scaling
                 # is on (every target weighs alike in early stopping, best.pt and the deploy
                 # gate). The other metrics are in the targets' own units (target_scaling.py).
-                loss = self.loss_fn(raw, scale_targets(target, self.target_scaler))
+                loss = self._loss(raw, scale_targets(target, self.target_scaler))
                 loss_sum.add(loss)
                 out = unscale_outputs(raw, self.target_scaler)
 
@@ -1013,8 +1017,8 @@ class Trainer:
                 # Evaluated in the targets' own units (outputs unscaled, target_scaling.py)
                 out = unscale_outputs(self._forward_pass(batch), self.target_scaler)
                 # Get appropriate target based on task type
-                target = self._get_target(batch)
-                loss = self.loss_fn(out, target)
+                target = self._target_like(out, self._get_target(batch))
+                loss = self._loss(out, target)
                 loss_sum.add(loss)
 
                 # Collect predictions and targets for metrics
@@ -1117,6 +1121,16 @@ class Trainer:
             # Get forward method signature
             sig = inspect.signature(inner_model.forward)
             params = [name for name in sig.parameters if name != "self"]
+            # The module called is the wrapper: its own named inputs are passed too (an
+            # edge-level wrapper decodes edge_label_index, the pairs a link prediction is
+            # scored on; without it, it would decode the message-passing edges)
+            if inner_model is not model:
+                for name, parameter in inspect.signature(model.forward).parameters.items():
+                    if name not in params and parameter.kind not in (
+                        inspect.Parameter.VAR_POSITIONAL,
+                        inspect.Parameter.VAR_KEYWORD,
+                    ):
+                        params.append(name)
 
             # Cache the result
             self._forward_params = params
@@ -1732,6 +1746,72 @@ class Trainer:
         # Future-proof: any task starting with 'graph_'
         return task_lower.startswith("graph_")
 
+    @staticmethod
+    def _target_like(output: Any, target: Any) -> Any:
+        """``target`` with ``output``'s shape when it holds one value per output row.
+
+        One value per row stored as ``[rows]`` against a ``[rows, 1]`` output (one target, any
+        level, a task type recorded or not) becomes ``[rows, 1]``: the same values in the same
+        order. Any other shape is left for ``_loss`` to check against the task's kind.
+        """
+        if (
+            isinstance(output, torch.Tensor)
+            and isinstance(target, torch.Tensor)
+            and target.is_floating_point()
+            and output.dim() == target.dim() + 1
+            and output.size(-1) == 1
+            and output.shape[:-1] == target.shape
+        ):
+            return target.unsqueeze(-1)
+        return target
+
+    def _loss(self, output: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        """The loss of ``output`` against ``target``, whose shapes must fit the task's kind.
+
+        - regression (graph, node, edge) and link prediction: equal shapes. PyTorch's
+          element-wise losses broadcast operands of different shapes (with a warning), which
+          for ``[batch, 1]`` against ``[batch]`` compares every output with every target.
+        - classification (graph, node, edge): ``[rows, classes]`` scores and ``[rows]`` integer
+          class indices (``CrossEntropyLoss``), with as many classes as the data preparation
+          made (``model_info["num_classes_override"]``).
+
+        Anything else is refused, naming the task and both shapes, before the loss is computed.
+        """
+        task = (self._task_type or "").lower()
+        if isinstance(output, torch.Tensor) and isinstance(target, torch.Tensor):
+            problem = None
+            if task in REGRESSION_TASKS or task == "link_prediction":
+                if output.shape != target.shape:
+                    problem = "they are compared element by element"
+            elif not task:
+                # No task type recorded (a Trainer built without model_info): the kind follows
+                # from the target, float values compared element by element, integer class
+                # indices against [rows, classes] scores
+                if target.is_floating_point():
+                    if output.shape != target.shape:
+                        problem = "they are compared element by element"
+                elif output.dim() != target.dim() + 1 or output.size(0) != target.size(0):
+                    problem = "class indices take [rows, classes] scores"
+            elif task in CLASSIFICATION_TASKS:
+                classes = self.model_info.get("num_classes_override")
+                if (
+                    output.dim() != 2
+                    or target.dim() != 1
+                    or output.size(0) != target.size(0)
+                    or target.is_floating_point()
+                ):
+                    problem = (
+                        "a classification takes [rows, classes] scores and [rows] class indices"
+                    )
+                elif classes is not None and output.size(1) != classes:
+                    problem = f"the data has {classes} classes"
+            if problem is not None:
+                raise TrainingError(
+                    f"{self._task_type}: the model output has shape {list(output.shape)} and "
+                    f"the target {list(target.shape)} ({target.dtype}); {problem}"
+                )
+        return self.loss_fn(output, target)
+
     def _get_target(self, batch: Data | Batch) -> torch.Tensor:
         """
         Get appropriate target tensor based on task type.
@@ -1792,18 +1872,23 @@ class Trainer:
             #
             # NOTE: After target selection, num_targets = len(selected_indices)
             #
-            # SAFETY CONDITIONS (ALL must be true to reshape):
+            # One rule for every number of targets T >= 1, one target included: the model
+            # outputs [batch, T], so the target is [batch, T]. A [batch] target against a
+            # [batch, 1] output would broadcast in the loss to [batch, batch] (every prediction
+            # compared with every target of its batch).
+            #
+            # CONDITIONS (ALL must be true to reshape):
             # 1. Task is graph-level (not node-level or edge-level)
             # 2. NOT a classification task (classification targets are already [batch])
-            # 3. out_channels > 1 (multi-target, not single-target)
+            # 3. out_channels >= 1 is known
             # 4. target exists and is 1D (flattened by PyG batching)
             # 5. batch.num_graphs is available (batched data)
-            # 6. target size matches expected size (num_graphs * num_targets)
+            # A size other than num_graphs * num_targets is refused (a data/config mismatch).
             if (
                 self._is_graph_level_task()
                 and not self._is_classification_task  # Don't reshape classification targets
                 and self._out_channels is not None
-                and self._out_channels > 1
+                and self._out_channels >= 1
                 and target is not None
                 and target.dim() == 1
                 and hasattr(batch, "num_graphs")
@@ -1813,21 +1898,17 @@ class Trainer:
                 num_targets = self._out_channels  # This is now the SELECTED count
                 expected_size = num_graphs * num_targets
 
-                # Only reshape if sizes match exactly (safety check)
-                if target.size(0) == expected_size:
-                    target = target.view(num_graphs, num_targets)
-                    logger.debug(
-                        f"Reshaped graph-level multi-target: [{expected_size}] -> "
-                        f"[{num_graphs}, {num_targets}]"
+                if target.size(0) != expected_size:
+                    raise TrainingError(
+                        f"The batch holds {target.size(0)} graph-level target values for "
+                        f"{num_graphs} graphs and {num_targets} target(s) per graph (expected "
+                        f"{expected_size}): the data and the model's out_channels disagree"
                     )
-                else:
-                    # Size mismatch - don't reshape, log warning for debugging
-                    logger.warning(
-                        f"Graph-level multi-target reshape skipped: "
-                        f"target.size(0)={target.size(0)} != expected {expected_size} "
-                        f"(num_graphs={num_graphs}, out_channels={num_targets}). "
-                        f"This may indicate a data/config mismatch."
-                    )
+                target = target.view(num_graphs, num_targets)
+                logger.debug(
+                    f"Reshaped graph-level targets: [{expected_size}] -> "
+                    f"[{num_graphs}, {num_targets}]"
+                )
 
             # For classification: target should already be [batch_size] with class indices
             # Log for debugging if classification task detected
@@ -1857,11 +1938,12 @@ class Trainer:
                 return batch.y
 
         elif task_lower == "edge_regression":
-            # Edge regression uses edge_value or edge_y
-            if hasattr(batch, "edge_value") and batch.edge_value is not None:
-                return batch.edge_value
-            elif hasattr(batch, "edge_y") and batch.edge_y is not None:
+            # Edge regression: edge_y, which data preparation writes from the selected columns
+            # of the edge targets (an edge_value the data may also carry is not selected)
+            if hasattr(batch, "edge_y") and batch.edge_y is not None:
                 return batch.edge_y
+            elif hasattr(batch, "edge_value") and batch.edge_value is not None:
+                return batch.edge_value
             else:
                 logger.warning(
                     "edge_regression task but batch.edge_value/edge_y not found. "

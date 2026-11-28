@@ -30,12 +30,14 @@ def _data(**edge_fields) -> Data:
 @pytest.mark.parametrize(
     ("fields", "width"),
     [
-        ({"edge_value": torch.randn(NUM_EDGES, 2), "edge_y": torch.randn(NUM_EDGES, 1)}, 2),
+        # edge_y first: data preparation writes the selected edge targets there
+        ({"edge_value": torch.randn(NUM_EDGES, 2), "edge_y": torch.randn(NUM_EDGES, 1)}, 1),
+        ({"edge_value": torch.randn(NUM_EDGES, 2)}, 2),
         ({"edge_y": torch.randn(NUM_EDGES, 1)}, 1),
         ({"edge_y": torch.randn(NUM_EDGES)}, 1),
-        ({}, 3),  # not prepared for the task: edge_attr
+        ({}, None),  # an input (edge_attr) is never a target: no width
     ],
-    ids=["edge_value-first", "edge_y", "edge_y-1d", "edge_attr-fallback"],
+    ids=["edge_y-first", "edge_value", "edge_y", "edge_y-1d", "no-edge-target"],
 )
 def test_edge_regression_width_follows_the_trainer_target(fields, width):
     assert _edge_regression_target_width(_data(**fields)) == width

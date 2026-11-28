@@ -4879,10 +4879,8 @@ class TestGraphLevelMultiTargetReshape:
         target = trainer._get_target(batch)
         assert target.shape == (4, 3)
 
-    def test_get_target_no_reshape_single_target(
-        self, mock_model, mock_train_loader, mock_optimizer
-    ):
-        """Test that single-target graphs are NOT reshaped."""
+    def test_get_target_reshapes_single_target(self, mock_model, mock_train_loader, mock_optimizer):
+        """One target per graph is shaped [batch, 1], as the model outputs it (no broadcast)."""
         model_info = {
             "task_type": "graph_regression",
             "is_classification": False,
@@ -4899,8 +4897,7 @@ class TestGraphLevelMultiTargetReshape:
         batch.y = torch.randn(4)  # 4 graphs, 1 target each
         batch.num_graphs = 4
         target = trainer._get_target(batch)
-        # out_channels=1, reshape condition is out_channels > 1, so no reshape
-        assert target.dim() == 1
+        assert target.shape == (4, 1)
 
     def test_get_target_no_reshape_classification(
         self, mock_model, mock_train_loader, mock_optimizer, mock_model_info_graph_classification
@@ -4920,10 +4917,10 @@ class TestGraphLevelMultiTargetReshape:
         assert target.dim() == 1
         assert target.shape == (4,)
 
-    def test_get_target_size_mismatch_no_reshape(
+    def test_get_target_size_mismatch_is_refused(
         self, mock_model, mock_train_loader, mock_optimizer
     ):
-        """Test that size mismatch prevents reshape and logs warning."""
+        """A target count that disagrees with out_channels is refused, not passed on."""
         model_info = {
             "task_type": "graph_regression",
             "is_classification": False,
@@ -4940,10 +4937,8 @@ class TestGraphLevelMultiTargetReshape:
         # Size mismatch: 10 values != 4*3=12
         batch.y = torch.randn(10)
         batch.num_graphs = 4
-        target = trainer._get_target(batch)
-        # Should not reshape, return as-is
-        assert target.dim() == 1
-        assert target.shape == (10,)
+        with pytest.raises(TrainingError, match="10 graph-level target values for 4 graphs"):
+            trainer._get_target(batch)
 
     def test_get_target_2d_no_reshape_needed(self, mock_model, mock_train_loader, mock_optimizer):
         """Test that 2D targets don't trigger reshape (already correct shape)."""

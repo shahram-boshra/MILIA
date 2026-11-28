@@ -312,6 +312,13 @@ addopts = [
 #      and not actionable from MILIA. Filter scope is narrow (exact message
 #      prefix + UserWarning category + torch.optim.lr_scheduler module).
 #
+#   6. Make ONE PyTorch UserWarning an error: "Using a target size (...) that
+#      is different to the input size (...)", which torch.nn.modules.loss emits
+#      when an element-wise loss broadcasts a target of another shape (for
+#      [batch, 1] against [batch], every output compared with every target of
+#      its batch). Training refuses such shapes (Trainer._loss); this keeps any
+#      test, of any task type or job, from passing on a broadcast loss.
+#
 # References:
 #   - https://docs.pytest.org/en/stable/how-to/capture-warnings.html
 #   - https://pytorch-geometric.readthedocs.io/en/latest/_modules/torch_geometric/data/data.html
@@ -324,6 +331,7 @@ filterwarnings = [
     "ignore:The epoch parameter in `scheduler.step\\(\\)` was not necessary and is being deprecated:UserWarning:torch.optim.lr_scheduler",
     "error::DeprecationWarning:milia_pipeline",
     "error::PendingDeprecationWarning:milia_pipeline",
+    "error:Using a target size:UserWarning:torch.nn.modules.loss",
 ]
 markers = [
     "smoke: Smoke tests — fast, first gate in CI/CD pipeline",

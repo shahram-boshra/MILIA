@@ -685,6 +685,7 @@ def prepare_data_for_task(
     task_type: str,
     logger: logging.Logger,
     target_selection_config: Any | None = None,
+    discretize_config: Any | None = None,
 ) -> tuple[Any, Any, Any, int | None]:
     """
     Prepare split data for specific task types using TaskDataPreparer.
@@ -705,6 +706,8 @@ def prepare_data_for_task(
         logger: Logger instance
         target_selection_config: Optional TargetSelectionConfig for specifying
             target source (x, y, edge_attr) and indices
+        discretize_config: How float targets become classes (``n_bins``, ``strategy``;
+            ``data_preparation.discretize_settings``); ``None``: the defaults
 
     Returns:
         Tuple of (train_data, val_data, test_data, num_classes) where:
@@ -729,6 +732,7 @@ def prepare_data_for_task(
         task_type=task_type,
         logger=logger,
         target_selection_config=target_selection_config,
+        discretize_config=discretize_config,
     )
 
 
@@ -3830,8 +3834,17 @@ def _run_standard_training(
         # Returns num_classes for classification tasks (from discretization n_bins or counted)
         num_classes_override = None
         try:
+            # Float targets become classes as in every HPO trial and the HPO final model
+            from milia_pipeline.models.training.data_preparation import discretize_settings
+
             train_data, val_data, test_data, num_classes_override = prepare_data_for_task(
-                train_data, val_data, test_data, task_type, logger, target_selection_config
+                train_data,
+                val_data,
+                test_data,
+                task_type,
+                logger,
+                target_selection_config,
+                discretize_settings(models_config),
             )
             if num_classes_override is not None:
                 logger.info(

@@ -484,9 +484,9 @@ def _edge_regression_target_width(sample_data: Data | None) -> int | None:
     """
     The number of edge regression targets in ``sample_data``: one output per target.
 
-    Mirrors the trainer's target selection (``Trainer._get_target``: ``edge_value``,
-    else ``edge_y``, which ``prepare_data_for_task`` creates, possibly from a subset of
-    ``edge_attr`` columns). Data with neither falls back to ``edge_attr``.
+    Mirrors the trainer (``Trainer._get_target``: ``edge_y``, which ``prepare_data_for_task``
+    creates from the selected columns of the edge targets, else ``edge_value``). An input
+    (``edge_attr``) is never a target, so its width is never the output width.
 
     Returns:
         The last dimension of the target (``1`` for a 1-D target), or ``None`` if
@@ -494,11 +494,25 @@ def _edge_regression_target_width(sample_data: Data | None) -> int | None:
     """
     if sample_data is None:
         return None
-    for attribute in ("edge_value", "edge_y", "edge_attr"):
+    for attribute in ("edge_y", "edge_value"):
         target = getattr(sample_data, attribute, None)
         if isinstance(target, torch.Tensor):
             return int(target.size(-1)) if target.dim() >= 2 else 1
     return None
+
+
+def _class_count(hyperparameters: dict[str, Any], task_type: str) -> int | None:
+    """The width of a classification output: the number of classes.
+
+    Node and graph classification models output class logits themselves, so their
+    ``out_channels`` is the class count (``create_model_with_info`` injects the data
+    preparation's count there). An edge classification model outputs node embeddings that the
+    edge decoder turns into class logits: its ``out_channels`` is the embedding width, and the
+    class count is ``num_classes`` only.
+    """
+    if task_type.lower() == "edge_classification":
+        return hyperparameters.get("num_classes")
+    return hyperparameters.get("out_channels") or hyperparameters.get("num_classes")
 
 
 class EdgeLevelModelWrapper(torch.nn.Module):
@@ -1329,9 +1343,7 @@ class ModelFactory:
             # For node/graph classification: uses 'out_channels' (models output class logits)
             # For edge_classification: uses 'num_classes' (models output embeddings,
             #                          wrapper decoder outputs num_classes)
-            num_classes_override = hyperparameters.get("out_channels") or hyperparameters.get(
-                "num_classes"
-            )
+            num_classes_override = _class_count(hyperparameters, task_type)
 
             return self._create_ensemble_model(
                 hyperparameters,
@@ -1532,8 +1544,9 @@ class ModelFactory:
                         f"Inferred edge_out_channels={edge_out_channels} from the edge target"
                     )
 
-                # Use MLP decoder for multi-dimensional edge regression
-                if edge_out_channels is not None and edge_out_channels > 1:
+                # An MLP decoder for every edge regression: [edges, targets] for any number of
+                # targets, one included (a dot product of embeddings is a link score)
+                if edge_out_channels is not None:
                     decoder_method = processed_params.get("decoder_method", "hadamard_mlp")
                     logger.info(
                         f"Using {decoder_method} decoder for edge_regression with {edge_out_channels} output channels"
@@ -1541,13 +1554,10 @@ class ModelFactory:
 
             # For edge_classification, use MLP decoder with num_classes output channels
             elif task_type.lower() == "edge_classification":
-                # The class count is the caller's out_channels or num_classes (set by
-                # main.py after DiscretizeTargets; create_model_with_info injects
-                # num_classes_override as out_channels). processed_params' out_channels
-                # is the embedding width the model was built with.
-                edge_out_channels = hyperparameters.get("out_channels") or hyperparameters.get(
-                    "num_classes"
-                )
+                # The class count is num_classes (create_model_with_info injects the data
+                # preparation's class count there for edge classification); out_channels is
+                # the width of the node embeddings the decoder reads, never the class count.
+                edge_out_channels = _class_count(hyperparameters, task_type)
                 if edge_out_channels is None:
                     # Default to 10 classes if not specified (DiscretizeTargets default)
                     edge_out_channels = 10
@@ -2628,7 +2638,7 @@ class ModelFactory:
             elif task_type.lower() == "edge_regression":
                 # One output per column of the edge target
                 edge_out_channels = _edge_regression_target_width(sample_data)
-                if edge_out_channels is not None and edge_out_channels > 1:
+                if edge_out_channels is not None:  # [edges, targets], one target included
                     decoder_method = "hadamard_mlp"
                 logger.info(f"Wrapping ensemble for edge_regression with {decoder_method} decoder")
 

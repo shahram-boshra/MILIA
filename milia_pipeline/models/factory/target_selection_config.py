@@ -92,14 +92,15 @@ class TargetSource(Enum):
     PRODUCTION-READY: Standard PyG attributes plus custom support
     FUTURE-PROOF: Pattern allows extension for any attribute
 
-    Default inference rules (from TargetLevel):
+    Default inference rules (from TargetLevel), by what the data declares, never by a shape
+    that happens to match (``TargetSelectionConfig._resolve_source_auto``):
     - GRAPH -> Y (standard target attribute)
-    - NODE -> Y first, fallback to NODE_Y if shape mismatch
-    - EDGE -> Y first, fallback to EDGE_Y if shape mismatch
+    - NODE -> NODE_Y; Y only when the data has no NODE_Y and declares no graph targets
+    - EDGE -> EDGE_Y (else EDGE_VALUE); Y only when the data has neither and declares no
+      graph targets
 
     Special cases:
     - link_prediction -> EDGE_LABEL
-    - edge_regression -> EDGE_Y
 
     A target is never read from an attribute the model takes as input
     (:data:`MODEL_INPUT_ATTRIBUTES`): the model would read its own target.
@@ -109,6 +110,7 @@ class TargetSource(Enum):
     NODE_Y = "node_y"  # Per-atom targets (property_selection.<dataset>.node_targets_to_include)
     EDGE_LABEL = "edge_label"  # Binary edge labels (link prediction)
     EDGE_Y = "edge_y"  # Edge targets (edge regression)
+    EDGE_VALUE = "edge_value"  # Edge targets under their other name (edge_y is read first)
     CUSTOM = "custom"  # Placeholder for custom attribute names
 
 
@@ -442,6 +444,7 @@ class TargetSelectionConfig(BaseModel):
                 "node_y": TargetSource.NODE_Y,
                 "edge_label": TargetSource.EDGE_LABEL,
                 "edge_y": TargetSource.EDGE_Y,
+                "edge_value": TargetSource.EDGE_VALUE,
             }
             if self.config_source in source_map:
                 self.resolved_source = source_map[self.config_source]
@@ -476,9 +479,11 @@ class TargetSelectionConfig(BaseModel):
         Auto-resolve source attribute following PyG convention.
 
         Logic:
-        1. Try Y first (standard PyG convention)
-        2. If Y exists and has correct shape for level → use Y
-        3. If Y doesn't exist or shape mismatch → use level-based fallback
+        1. Graph level: Y. Link prediction: EDGE_LABEL.
+        2. Node level: NODE_Y; edge level: EDGE_Y, else EDGE_VALUE, when the data has it, or
+           when the data declares graph targets in Y (``y_property_names``)
+        3. Otherwise (no declared node or edge targets, no graph targets): Y when it has one row
+           per node (edge), PyG's convention for node labels in Y; else the level's attribute
 
         Args:
             level: Resolved TargetLevel
@@ -492,13 +497,27 @@ class TargetSelectionConfig(BaseModel):
         task_lower = task_type.lower() if task_type else ""
         if task_lower == "link_prediction":
             return TargetSource.EDGE_LABEL
-        elif task_lower == "edge_regression":
-            return TargetSource.EDGE_Y
 
-        # If no data sample, use Y as default (PyG convention)
+        # Node and edge targets come from the attribute the data declares for them, never from
+        # a shape that happens to match: a molecule with as many atoms (or bonds) as it has
+        # graph targets would otherwise have its graph targets read as per-atom (per-bond)
+        # targets. `y` serves a node or edge task only when the data declares no graph targets
+        # (no `y_property_names`: PyG's convention for node labels in `y`, e.g. Cora).
+        if data_sample is not None and level in (TargetLevel.NODE, TargetLevel.EDGE):
+            declared = (
+                (TargetSource.NODE_Y,)
+                if level == TargetLevel.NODE
+                else (TargetSource.EDGE_Y, TargetSource.EDGE_VALUE)
+            )
+            for source in declared:
+                if getattr(data_sample, source.value, None) is not None:
+                    return source
+            if getattr(data_sample, "y_property_names", None):
+                return declared[0]  # y holds graph targets; the preparer refuses a missing source
+
+        # No data sample: the level's own attribute (y for graph targets)
         if data_sample is None:
-            logger.debug("No data sample provided, defaulting to Y (PyG convention)")
-            return TargetSource.Y
+            return self.infer_source_from_level(level, task_type)
 
         # Check if Y exists and has correct shape
         if hasattr(data_sample, "y") and data_sample.y is not None:

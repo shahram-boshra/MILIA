@@ -51,6 +51,10 @@ CapabilityProvider = Callable[[Mapping[str, Any]], "ModelCapabilities"]
 NODE_TASKS = ("node_classification", "node_regression")
 GRAPH_TASKS = ("graph_classification", "graph_regression")
 EDGE_TASKS = ("link_prediction", "edge_regression", "edge_classification")
+# Tasks whose loss compares outputs with targets element by element (one value per output)
+REGRESSION_TASKS = ("node_regression", "graph_regression", "edge_regression")
+# Single-label classification: class scores per row against one class index per row
+CLASSIFICATION_TASKS = ("node_classification", "graph_classification", "edge_classification")
 
 # (level, kind) of the primary output -> the tasks it can serve.
 # - node features: a representation per node; MILIA heads turn it into node predictions, pool it

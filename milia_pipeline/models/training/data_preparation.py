@@ -17,9 +17,8 @@ Version: 1.1.0
 
 import copy
 import logging
+from collections.abc import Mapping
 from typing import Any
-
-import torch
 
 # =============================================================================
 # CONDITIONAL IMPORTS WITH FALLBACK
@@ -27,6 +26,7 @@ import torch
 # Import DataCompatibilityError
 from milia_pipeline.exceptions import DataCompatibilityError
 from milia_pipeline.models.factory.target_selection_config import (
+    SelectionMode,
     refuse_input_attribute_as_target,
 )
 
@@ -95,6 +95,54 @@ def _get_discretize_targets_class(task_type: str):
     )
 
 
+# How float targets become classes; the target itself is chosen by target_selection
+DISCRETIZE_DEFAULTS: dict[str, Any] = {"n_bins": 10, "strategy": "quantile"}
+# Where a models configuration may set them, read in this order (the first present applies)
+DISCRETIZE_LOCATIONS = (
+    ("training", "discretize"),
+    ("transforms", "DiscretizeTargets"),
+    ("preprocessing", "discretize"),
+)
+
+
+def validated_discretize_config(config: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The discretization settings (``n_bins``, ``strategy``) with defaults; another key refused.
+
+    The target classified is chosen by ``models.selection.target_selection`` for every task, so
+    a column or attribute here (``target_column``, ``attrs``) would be a second, conflicting
+    choice: refused, naming the setting to use.
+
+    Raises:
+        DataCompatibilityError: An unknown key, or a key that chooses the target.
+    """
+    config = dict(config or {})
+    chooses_target = sorted(set(config) & {"target_column", "attrs"})
+    if chooses_target:
+        raise DataCompatibilityError(
+            f"Discretization settings {chooses_target} choose the target; the target classified "
+            "is chosen by models.selection.target_selection (properties or indices)"
+        )
+    unknown = sorted(set(config) - set(DISCRETIZE_DEFAULTS))
+    if unknown:
+        raise DataCompatibilityError(
+            f"Unknown discretization settings {unknown}; known: {sorted(DISCRETIZE_DEFAULTS)}"
+        )
+    return {**DISCRETIZE_DEFAULTS, **config}
+
+
+def discretize_settings(models_config: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The discretization configured in a models configuration (``DISCRETIZE_LOCATIONS``).
+
+    One reader for standard training, every HPO trial and the HPO final model, so all of them
+    turn float targets into the same classes. ``None``: not configured (the defaults apply).
+    """
+    for section, key in DISCRETIZE_LOCATIONS:
+        value = ((models_config or {}).get(section) or {}).get(key)
+        if value is not None:
+            return dict(value)
+    return None
+
+
 # =============================================================================
 # TASK DATA PREPARER CLASS
 # =============================================================================
@@ -153,6 +201,7 @@ class TaskDataPreparer:
         task_type: str,
         logger: logging.Logger | None = None,
         target_selection_config: Any | None = None,
+        discretize_config: Mapping[str, Any] | None = None,
     ) -> tuple[Any, Any, Any, int | None]:
         """
         Prepare split data for specific task types by applying appropriate transforms.
@@ -212,6 +261,15 @@ class TaskDataPreparer:
         if task_lower in cls._task_handlers:
             handler_name = cls._task_handlers[task_lower]
             handler = getattr(cls, handler_name)
+            if "classification" in task_lower:
+                return handler(
+                    train_data,
+                    val_data,
+                    test_data,
+                    log,
+                    target_selection_config,
+                    discretize_config=discretize_config,
+                )
             return handler(train_data, val_data, test_data, log, target_selection_config)
 
         # Unknown task type: log warning and return unchanged
@@ -274,6 +332,7 @@ class TaskDataPreparer:
         test_data,
         logger: logging.Logger,
         target_selection_config: Any | None = None,
+        discretize_config: Mapping[str, Any] | None = None,
     ) -> tuple[Any, Any, Any, int | None]:
         """
         Prepare data for graph classification task.
@@ -300,107 +359,17 @@ class TaskDataPreparer:
             - num_classes: Number of classes (from discretization n_bins or counted from int targets),
                            or None if data validation fails
         """
-        # Get sample to check target dtype
-        sample = (
-            train_data[0] if hasattr(train_data, "__getitem__") and len(train_data) > 0 else None
+        return cls._class_targets(
+            train_data,
+            val_data,
+            test_data,
+            "y",
+            "graph",
+            "graph_classification",
+            target_selection_config,
+            logger,
+            discretize_config,
         )
-
-        if sample is None:
-            logger.warning("graph_classification: Cannot validate data - empty dataset")
-            return train_data, val_data, test_data, None
-
-        # Check if y attribute exists
-        if not hasattr(sample, "y") or sample.y is None:
-            logger.warning(
-                "graph_classification: No 'y' attribute found in data. "
-                "Model will not have targets for training."
-            )
-            return train_data, val_data, test_data, None
-
-        target = sample.y
-
-        # Check if targets are already integer (classification-ready)
-        if target.dtype in [
-            torch.int,
-            torch.int8,
-            torch.int16,
-            torch.int32,
-            torch.int64,
-            torch.long,
-        ]:
-            # Count unique classes from training data
-            all_classes = set()
-            for data in train_data:
-                if hasattr(data, "y") and data.y is not None:
-                    if data.y.dim() == 0:
-                        all_classes.add(data.y.item())
-                    else:
-                        all_classes.update(data.y.flatten().tolist())
-            num_classes = len(all_classes) if all_classes else None
-            logger.info(
-                f"graph_classification: Targets are already integer class indices (num_classes={num_classes})"
-            )
-            return train_data, val_data, test_data, num_classes
-
-        # Check if data was already discretized (metadata flag)
-        if hasattr(sample, "targets_discretized") and sample.targets_discretized:
-            logger.info(
-                "graph_classification: Data already marked as discretized (no transform needed)"
-            )
-            return train_data, val_data, test_data, None
-
-        # Float targets detected - need to apply DiscretizeTargets
-        logger.info(
-            f"graph_classification: Float targets detected (dtype={target.dtype}). "
-            f"Applying DiscretizeTargets transform to convert to class indices."
-        )
-
-        # Get DiscretizeTargets class (with fallback)
-        DiscretizeTargets = _get_discretize_targets_class("graph_classification")
-
-        # Create DiscretizeTargets transform with default settings
-        # Uses quantile strategy for balanced class distribution
-        n_bins = 10  # Default: 10 classes
-        discretize_transform = DiscretizeTargets(
-            attrs=["y"],
-            n_bins=n_bins,
-            strategy="quantile",  # Balanced class distribution
-            target_level="graph",  # CRITICAL: Explicit graph-level to prevent misclassification
-            # when y.size(0) == num_nodes by coincidence.
-            # Without this, auto-detection heuristic may incorrectly treat
-            # graph-level targets as node-level, causing batch size mismatch:
-            # "Expected input batch_size (8) to match target batch_size (29)"
-        )
-
-        # Fit on training data to learn bin edges (CRITICAL for consistency)
-        logger.info("graph_classification: Fitting DiscretizeTargets on training data...")
-        discretize_transform.fit(train_data)
-
-        if not discretize_transform.is_fitted():
-            logger.error("graph_classification: Failed to fit DiscretizeTargets")
-            raise DataCompatibilityError(
-                "Failed to fit DiscretizeTargets on training data.",
-                task_type="graph_classification",
-            )
-
-        logger.info(
-            "graph_classification: DiscretizeTargets fitted with global bin edges. "
-            "All splits will use consistent discretization."
-        )
-
-        # Apply transform to all splits using the fitted bin edges
-        train_data = cls._apply_discretize_to_subset(
-            train_data, discretize_transform, logger, "train"
-        )
-        val_data = cls._apply_discretize_to_subset(val_data, discretize_transform, logger, "val")
-        test_data = cls._apply_discretize_to_subset(test_data, discretize_transform, logger, "test")
-
-        # Log class distribution info
-        logger.info(
-            f"graph_classification: Data discretized into {n_bins} classes (num_classes={n_bins})"
-        )
-
-        return train_data, val_data, test_data, n_bins
 
     @classmethod
     def _prepare_node_regression(
@@ -439,6 +408,7 @@ class TaskDataPreparer:
         test_data,
         logger: logging.Logger,
         target_selection_config: Any | None = None,
+        discretize_config: Mapping[str, Any] | None = None,
     ) -> tuple[Any, Any, Any, int | None]:
         """
         Prepare data for node classification task.
@@ -470,101 +440,17 @@ class TaskDataPreparer:
             train_data, val_data, test_data, "node_classification", logger, target_selection_config
         )
 
-        # Get sample to check target dtype
-        sample = (
-            train_data[0] if hasattr(train_data, "__getitem__") and len(train_data) > 0 else None
+        return cls._class_targets(
+            train_data,
+            val_data,
+            test_data,
+            "y",
+            "node",
+            "node_classification",
+            None,
+            logger,
+            discretize_config,
         )
-
-        if sample is None:
-            logger.warning("node_classification: Cannot validate data - empty dataset")
-            return train_data, val_data, test_data, None
-
-        # Check if y attribute exists
-        if not hasattr(sample, "y") or sample.y is None:
-            logger.warning(
-                "node_classification: No 'y' attribute found in data. "
-                "Model will not have targets for training."
-            )
-            return train_data, val_data, test_data, None
-
-        target = sample.y
-
-        # Check if targets are already integer (classification-ready)
-        if target.dtype in [
-            torch.int,
-            torch.int8,
-            torch.int16,
-            torch.int32,
-            torch.int64,
-            torch.long,
-        ]:
-            # Count unique classes from training data
-            all_classes = set()
-            for data in train_data:
-                if hasattr(data, "y") and data.y is not None:
-                    all_classes.update(data.y.flatten().tolist())
-            num_classes = len(all_classes) if all_classes else None
-            logger.info(
-                f"node_classification: Targets are already integer class indices (num_classes={num_classes})"
-            )
-            return train_data, val_data, test_data, num_classes
-
-        # Check if data was already discretized (metadata flag)
-        if hasattr(sample, "y_discretized") and sample.y_discretized:
-            logger.info(
-                "node_classification: Data already marked as discretized (no transform needed)"
-            )
-            return train_data, val_data, test_data, None
-
-        # Float targets detected - need to apply DiscretizeTargets
-        logger.info(
-            f"node_classification: Float targets detected (dtype={target.dtype}). "
-            f"Applying DiscretizeTargets transform to convert to class indices."
-        )
-
-        # Get DiscretizeTargets class (with fallback)
-        DiscretizeTargets = _get_discretize_targets_class("node_classification")
-
-        # Create DiscretizeTargets transform with explicit node-level target
-        # Uses quantile strategy for balanced class distribution
-        n_bins = 10  # Default: 10 classes
-        discretize_transform = DiscretizeTargets(
-            attrs=["y"],
-            n_bins=n_bins,
-            strategy="quantile",  # Balanced class distribution
-            target_level="node",  # CRITICAL: Explicit node-level to prevent misclassification
-            # This ensures proper handling regardless of tensor dimensions.
-        )
-
-        # Fit on training data to learn bin edges (CRITICAL for consistency)
-        logger.info("node_classification: Fitting DiscretizeTargets on training data...")
-        discretize_transform.fit(train_data)
-
-        if not discretize_transform.is_fitted():
-            logger.error("node_classification: Failed to fit DiscretizeTargets")
-            raise DataCompatibilityError(
-                "Failed to fit DiscretizeTargets on training data.",
-                task_type="node_classification",
-            )
-
-        logger.info(
-            "node_classification: DiscretizeTargets fitted with global bin edges. "
-            "All splits will use consistent discretization."
-        )
-
-        # Apply transform to all splits using the fitted bin edges
-        train_data = cls._apply_discretize_to_subset(
-            train_data, discretize_transform, logger, "train"
-        )
-        val_data = cls._apply_discretize_to_subset(val_data, discretize_transform, logger, "val")
-        test_data = cls._apply_discretize_to_subset(test_data, discretize_transform, logger, "test")
-
-        # Log class distribution info
-        logger.info(
-            f"node_classification: Data discretized into {n_bins} classes (num_classes={n_bins})"
-        )
-
-        return train_data, val_data, test_data, n_bins
 
     @classmethod
     def _prepare_edge_regression(
@@ -611,31 +497,13 @@ class TaskDataPreparer:
                 task_type="edge_regression",
             )
 
-        # =========================================================================
-        # CASE 1: edge_y or edge_value already exists
-        # =========================================================================
-        has_edge_value = hasattr(sample, "edge_value") and sample.edge_value is not None
-        has_edge_y = hasattr(sample, "edge_y") and sample.edge_y is not None
-
-        if has_edge_value or has_edge_y:
-            attr_name = "edge_value" if has_edge_value else "edge_y"
-            logger.info(f"edge_regression: Using existing '{attr_name}' attribute")
-            return train_data, val_data, test_data, None
-
-        # =========================================================================
-        # CASE 2: Extract from configured source (edge_attr by default)
-        # =========================================================================
-        # Determine source attribute from target_selection_config
-        if (
-            target_selection_config is not None
-            and TARGET_SELECTION_AVAILABLE
-            and hasattr(target_selection_config, "resolved_source_attr")
-            and target_selection_config.resolved_source_attr is not None
-        ):
-            source_attr = target_selection_config.resolved_source_attr
-        else:
-            # Default for edge-level: edge targets (edge_y)
-            source_attr = "edge_y"
+        # The source is the one the target selection resolved from what the data declares
+        # (edge_y; y only when the data declares no graph targets), so the selection applies to
+        # edge targets as it does to node targets. Without a configured selection, the default.
+        target_selection_config = cls._resolved_selection(
+            "edge_regression", sample, target_selection_config
+        )
+        source_attr = target_selection_config.resolved_source_attr or "edge_y"
         refuse_input_attribute_as_target(source_attr)
 
         # Check if source exists
@@ -674,30 +542,7 @@ class TaskDataPreparer:
         # 2. resolved_indices is populated for model_factory to skip re-resolution
         # The total_count should be the source tensor's column count, not edge_y's
         # =========================================================================
-        indices = None
-        if target_selection_config is not None:
-            if (
-                hasattr(target_selection_config, "resolved_indices")
-                and target_selection_config.resolved_indices is not None
-            ):
-                # Already resolved - use existing indices
-                indices = target_selection_config.resolved_indices
-            elif (
-                hasattr(target_selection_config, "indices")
-                and target_selection_config.indices is not None
-            ):
-                # Not yet resolved - resolve against source tensor dimensions
-                source_total_count = (
-                    source_tensor.size(-1) if source_tensor.dim() > 1 else source_tensor.size(0)
-                )
-                target_selection_config.resolve(
-                    available_names=None, total_count=source_total_count
-                )
-                indices = target_selection_config.resolved_indices
-                logger.debug(
-                    f"edge_regression: Resolved target indices against source '{source_attr}' "
-                    f"(total_count={source_total_count}): {indices}"
-                )
+        indices = cls._selected_columns(target_selection_config, sample, source_attr)
 
         # =========================================================================
         # Extract targets from source and assign to edge_y
@@ -727,6 +572,7 @@ class TaskDataPreparer:
         test_data,
         logger: logging.Logger,
         target_selection_config: Any | None = None,
+        discretize_config: Mapping[str, Any] | None = None,
     ) -> tuple[Any, Any, Any, int | None]:
         """
         Prepare data for edge classification task.
@@ -758,114 +604,17 @@ class TaskDataPreparer:
             train_data, val_data, test_data, logger, target_selection_config
         )
 
-        # Get sample to check target dtype
-        sample = (
-            train_data[0] if hasattr(train_data, "__getitem__") and len(train_data) > 0 else None
+        return cls._class_targets(
+            train_data,
+            val_data,
+            test_data,
+            "edge_y",
+            "edge",
+            "edge_classification",
+            None,
+            logger,
+            discretize_config,
         )
-
-        if sample is None:
-            logger.warning("edge_classification: Cannot validate data - empty dataset")
-            return train_data, val_data, test_data, None
-
-        # Determine which edge target attribute exists (edge_y, edge_value, or edge_label)
-        target = None
-        target_attr = None
-        for attr in ["edge_y", "edge_value", "edge_label"]:
-            if hasattr(sample, attr) and getattr(sample, attr) is not None:
-                target = getattr(sample, attr)
-                target_attr = attr
-                break
-
-        if target is None:
-            logger.warning(
-                "edge_classification: No edge target attribute found (edge_y, edge_value, edge_label). "
-                "Model will not have targets for training."
-            )
-            return train_data, val_data, test_data, None
-
-        # Check if targets are already integer (classification-ready)
-        if target.dtype in [
-            torch.int,
-            torch.int8,
-            torch.int16,
-            torch.int32,
-            torch.int64,
-            torch.long,
-        ]:
-            # Count unique classes from training data
-            all_classes = set()
-            for data in train_data:
-                edge_target = None
-                for attr in ["edge_y", "edge_value", "edge_label"]:
-                    if hasattr(data, attr) and getattr(data, attr) is not None:
-                        edge_target = getattr(data, attr)
-                        break
-                if edge_target is not None:
-                    all_classes.update(edge_target.flatten().tolist())
-            num_classes = len(all_classes) if all_classes else None
-            logger.info(
-                f"edge_classification: Targets are already integer class indices (num_classes={num_classes})"
-            )
-            return train_data, val_data, test_data, num_classes
-
-        # Check if data was already discretized (metadata flag)
-        if hasattr(sample, f"{target_attr}_discretized") and getattr(
-            sample, f"{target_attr}_discretized"
-        ):
-            logger.info(
-                "edge_classification: Data already marked as discretized (no transform needed)"
-            )
-            return train_data, val_data, test_data, None
-
-        # Float targets detected - need to apply DiscretizeTargets
-        logger.info(
-            f"edge_classification: Float targets detected in '{target_attr}' (dtype={target.dtype}). "
-            f"Applying DiscretizeTargets transform to convert to class indices."
-        )
-
-        # Get DiscretizeTargets class (with fallback)
-        DiscretizeTargets = _get_discretize_targets_class("edge_classification")
-
-        # Create DiscretizeTargets transform with explicit edge-level target
-        # Uses quantile strategy for balanced class distribution
-        n_bins = 10  # Default: 10 classes
-        discretize_transform = DiscretizeTargets(
-            attrs=[target_attr],  # Use the detected edge target attribute
-            n_bins=n_bins,
-            strategy="quantile",  # Balanced class distribution
-            target_level="edge",  # CRITICAL: Explicit edge-level to prevent misclassification
-            # This ensures proper handling regardless of tensor dimensions.
-        )
-
-        # Fit on training data to learn bin edges (CRITICAL for consistency)
-        logger.info("edge_classification: Fitting DiscretizeTargets on training data...")
-        discretize_transform.fit(train_data)
-
-        if not discretize_transform.is_fitted():
-            logger.error("edge_classification: Failed to fit DiscretizeTargets")
-            raise DataCompatibilityError(
-                "Failed to fit DiscretizeTargets on training data.",
-                task_type="edge_classification",
-            )
-
-        logger.info(
-            "edge_classification: DiscretizeTargets fitted with global bin edges. "
-            "All splits will use consistent discretization."
-        )
-
-        # Apply transform to all splits using the fitted bin edges
-        train_data = cls._apply_discretize_to_subset(
-            train_data, discretize_transform, logger, "train"
-        )
-        val_data = cls._apply_discretize_to_subset(val_data, discretize_transform, logger, "val")
-        test_data = cls._apply_discretize_to_subset(test_data, discretize_transform, logger, "test")
-
-        # Log class distribution info
-        logger.info(
-            f"edge_classification: Data discretized into {n_bins} classes (num_classes={n_bins})"
-        )
-
-        return train_data, val_data, test_data, n_bins
 
     @classmethod
     def _prepare_link_prediction(
@@ -895,8 +644,22 @@ class TaskDataPreparer:
 
         Returns:
             Tuple of (train_data, val_data, test_data, None)
+
+        Raises:
+            DataCompatibilityError: A target selection is configured: the target of link
+                prediction is whether a bond exists (``edge_label``), not a property column.
         """
         from torch_geometric.transforms import RandomLinkSplit
+
+        if (
+            target_selection_config is not None
+            and target_selection_config.mode != SelectionMode.ALL
+        ):
+            raise DataCompatibilityError(
+                "link_prediction predicts whether a bond exists (edge_label); it takes no "
+                "target_selection (properties, indices or range): remove it",
+                task_type="link_prediction",
+            )
 
         # Check if edge_label already exists in sample
         sample = (
@@ -997,31 +760,14 @@ class TaskDataPreparer:
             )
 
         # =========================================================================
-        # CASE 1: y already has correct node-level shape
-        # =========================================================================
-        if hasattr(sample, "y") and sample.y is not None:
-            y = sample.y
-            if y.dim() >= 1 and y.size(0) == num_nodes:
-                logger.info(
-                    f"{task_type}: y already has node-level shape {list(y.shape)}, "
-                    f"num_nodes={num_nodes}. Using as-is."
-                )
-                return train_data, val_data, test_data
-
-        # =========================================================================
-        # CASE 2: y is graph-level or missing - extract from configured source
-        # =========================================================================
-        # Determine source attribute from target_selection_config
-        if (
-            target_selection_config is not None
-            and TARGET_SELECTION_AVAILABLE
-            and hasattr(target_selection_config, "resolved_source_attr")
-            and target_selection_config.resolved_source_attr is not None
-        ):
-            source_attr = target_selection_config.resolved_source_attr
-        else:
-            # Default for node-level: the per-atom targets (node_targets_to_include)
-            source_attr = "node_y"
+        # The source is the one the target selection resolved from what the data declares
+        # (node_y; y only when the data declares no graph targets), never a shape that happens
+        # to match: a molecule with as many atoms as graph targets would have its graph targets
+        # read as per-atom targets. Without a configured selection, the default one.
+        target_selection_config = cls._resolved_selection(
+            task_type, sample, target_selection_config
+        )
+        source_attr = target_selection_config.resolved_source_attr or "node_y"
         refuse_input_attribute_as_target(source_attr)
 
         # Check if source exists
@@ -1054,31 +800,7 @@ class TaskDataPreparer:
         # 2. resolved_indices is populated for model_factory to skip re-resolution
         # The total_count should be the source tensor's column count, not y's
         # =========================================================================
-        indices = None
-        if target_selection_config is not None:
-            if (
-                hasattr(target_selection_config, "resolved_indices")
-                and target_selection_config.resolved_indices is not None
-            ):
-                # Already resolved - use existing indices
-                indices = target_selection_config.resolved_indices
-            elif (
-                hasattr(target_selection_config, "indices")
-                and target_selection_config.indices is not None
-            ):
-                # Not yet resolved - resolve against source tensor dimensions
-                source_total_count = (
-                    source_tensor.size(-1) if source_tensor.dim() > 1 else source_tensor.size(0)
-                )
-                target_selection_config.resolve(
-                    available_names=cls._column_names(sample, source_attr),
-                    total_count=source_total_count,
-                )
-                indices = target_selection_config.resolved_indices
-                logger.debug(
-                    f"{task_type}: Resolved target indices against source '{source_attr}' "
-                    f"(total_count={source_total_count}): {indices}"
-                )
+        indices = cls._selected_columns(target_selection_config, sample, source_attr)
 
         # =========================================================================
         # Extract targets from source and assign to y
@@ -1098,6 +820,157 @@ class TaskDataPreparer:
         )
 
         return train_data, val_data, test_data
+
+    @classmethod
+    def _class_targets(
+        cls,
+        train_data,
+        val_data,
+        test_data,
+        attr: str,
+        level: str,
+        task_type: str,
+        target_selection_config: Any | None,
+        logger: logging.Logger,
+        discretize_config: Mapping[str, Any] | None = None,
+    ) -> tuple[list, list, list, int]:
+        """Single-label classification targets of any level: one column, class indices [0, C).
+
+        The column is the one the target selection names (graph targets: resolved here against
+        ``y_property_names``; node and edge targets: already extracted by their level's
+        preparation); a selection of another width, or several columns and no selection, is
+        refused, naming the columns. Integer targets are the classes (``C`` = largest + 1, the
+        range ``CrossEntropyLoss`` takes); float targets are discretized into bins (``discretize_settings``:
+        10 quantile bins unless configured) fitted on the training split and applied to every split. A molecule that cannot be
+        discretized is refused, never kept with its float values.
+
+        Returns:
+            The three splits (lists) and the number of classes, which the model's output width
+            and the metrics both take.
+        """
+        splits = [
+            list(subset) if subset is not None else []
+            for subset in (train_data, val_data, test_data)
+        ]
+        if not splits[0]:
+            raise DataCompatibilityError(
+                f"{task_type}: the training split is empty", task_type=task_type
+            )
+        sample = splits[0][0]
+        target = getattr(sample, attr, None)
+        if target is None:
+            raise DataCompatibilityError(
+                f"{task_type}: the molecules have no '{attr}', the targets of this task",
+                task_type=task_type,
+            )
+
+        if level == "graph":
+            names = cls._column_names(sample, attr)
+            total = target.numel()
+            selection = cls._resolved_selection(task_type, sample, target_selection_config)
+            if selection.mode != SelectionMode.ALL:
+                selection.resolve(available_names=names, total_count=total)
+                chosen = selection.resolved_indices
+            else:
+                chosen = list(range(total))
+            if len(chosen) != 1:
+                raise DataCompatibilityError(
+                    f"{task_type} classifies one target; '{attr}' holds {total}"
+                    + (f" ({', '.join(names)})" if names else "")
+                    + f" and the selection names {len(chosen)}: select one with "
+                    "models.selection.target_selection (properties or indices)",
+                    task_type=task_type,
+                )
+            (column,) = chosen
+            if total != 1:
+                for subset in splits:
+                    for i, data in enumerate(subset):
+                        data = copy.copy(data)
+                        setattr(data, attr, getattr(data, attr).reshape(-1)[column : column + 1])
+                        subset[i] = data
+            logger.info(
+                f"{task_type}: classifying target column {column}"
+                + (f" ({names[column]})" if names else "")
+            )
+        else:
+            width = target.size(-1) if target.dim() > 1 else 1
+            if width != 1:
+                raise DataCompatibilityError(
+                    f"{task_type} classifies one target per {level}; '{attr}' has {width} columns: "
+                    "select one with models.selection.target_selection (properties or indices)",
+                    task_type=task_type,
+                )
+            for subset in splits:
+                for i, data in enumerate(subset):
+                    value = getattr(data, attr)
+                    if value.dim() > 1:
+                        data = copy.copy(data)
+                        setattr(data, attr, value.squeeze(-1))
+                        subset[i] = data
+
+        if not target.is_floating_point():
+            labels = [getattr(data, attr) for subset in splits for data in subset]
+            smallest = min(int(label.min()) for label in labels if label.numel())
+            if smallest < 0:
+                raise DataCompatibilityError(
+                    f"{task_type}: integer targets are class indices, and {smallest} is negative",
+                    task_type=task_type,
+                )
+            num_classes = max(int(label.max()) for label in labels if label.numel()) + 1
+            logger.info(f"{task_type}: integer targets are the classes (num_classes={num_classes})")
+            return splits[0], splits[1], splits[2], num_classes
+
+        DiscretizeTargets = _get_discretize_targets_class(task_type)
+        settings = validated_discretize_config(discretize_config)
+        n_bins = settings["n_bins"]
+        discretize = DiscretizeTargets(
+            attrs=[attr], n_bins=n_bins, strategy=settings["strategy"], target_level=level
+        )
+        discretize.fit(splits[0])
+        if not discretize.is_fitted():
+            raise DataCompatibilityError(
+                f"{task_type}: DiscretizeTargets could not be fitted on the training split",
+                task_type=task_type,
+            )
+        splits = [
+            cls._apply_discretize_to_subset(subset, discretize, logger, name)
+            for subset, name in zip(splits, ("train", "val", "test"), strict=True)
+        ]
+        logger.info(
+            f"{task_type}: '{attr}' discretized into {n_bins} classes fitted on the "
+            f"training split ({settings['strategy']})"
+        )
+        return splits[0], splits[1], splits[2], n_bins
+
+    @classmethod
+    def _selected_columns(
+        cls, target_selection_config: Any, sample: Any, source_attr: str
+    ) -> list[int] | None:
+        """The source columns the target selection names (``None``: all of them).
+
+        Resolved against the source's own columns and their names
+        (``<source_attr>_property_names``), by properties, indices or range alike; a 1-D source
+        (one value per atom or bond) is one column.
+        """
+        if target_selection_config.mode == SelectionMode.ALL:
+            return None
+        if target_selection_config.resolved_indices is None:
+            source = getattr(sample, source_attr)
+            target_selection_config.resolve(
+                available_names=cls._column_names(sample, source_attr),
+                total_count=source.size(-1) if source.dim() > 1 else 1,
+            )
+        return target_selection_config.resolved_indices
+
+    @staticmethod
+    def _resolved_selection(
+        task_type: str, sample: Any, target_selection_config: Any | None
+    ) -> "TargetSelectionConfig":
+        """The target selection resolved for ``task_type`` (the default one if none is given)."""
+        if target_selection_config is None:
+            target_selection_config = TargetSelectionConfig.from_config(None)
+        target_selection_config.resolve_for_task(task_type, sample)  # resolves in place
+        return target_selection_config
 
     @staticmethod
     def _column_names(sample: Any, source_attr: str) -> list[str] | None:
@@ -1132,8 +1005,15 @@ class TaskDataPreparer:
 
         Returns:
             List of modified Data objects with target attribute set
+
+        Raises:
+            DataCompatibilityError: A molecule lacks the source, its source does not have one row
+                per atom (node targets) or per bond (edge targets, ``target_attr`` ``edge_*``), or
+                the selection names a column the source does not have. Each molecule is trained
+                on its own targets or the run stops; none is passed through unchanged.
         """
         modified_data = []
+        level = "edge" if target_attr.startswith("edge_") else "node"
 
         for i, data in enumerate(data_subset):
             # Create a shallow copy to avoid modifying original data
@@ -1141,40 +1021,31 @@ class TaskDataPreparer:
 
             source_tensor = getattr(data_copy, source_attr, None)
             if source_tensor is None:
-                logger.warning(
-                    f"Graph {i} in {split_name} missing '{source_attr}', skipping target extraction"
+                raise DataCompatibilityError(
+                    f"Molecule {i} of the {split_name} split has no '{source_attr}', the "
+                    f"{level}-level targets of this run"
                 )
-                modified_data.append(data_copy)
-                continue
 
-            # Validate source tensor size matches edge_index for edge-level attributes
-            # This is critical for edge_classification to work correctly
-            if source_attr.startswith("edge_") and hasattr(data_copy, "edge_index"):
-                num_edges = data_copy.edge_index.size(1)
-                source_edges = source_tensor.size(0)
-                if source_edges != num_edges:
-                    logger.warning(
-                        f"Graph {i} in {split_name}: {source_attr} has {source_edges} rows "
-                        f"but edge_index has {num_edges} edges. This may cause batch size "
-                        f"mismatches during training. Ensure edge attributes match edge_index."
-                    )
+            # One row per atom (node targets) or per bond (edge targets), in every molecule
+            rows = data_copy.edge_index.size(1) if level == "edge" else data_copy.num_nodes
+            if source_tensor.dim() == 0 or source_tensor.size(0) != rows:
+                raise DataCompatibilityError(
+                    f"Molecule {i} of the {split_name} split: '{source_attr}' has shape "
+                    f"{list(source_tensor.shape)}, not one row per "
+                    f"{'bond' if level == 'edge' else 'atom'} ({rows})"
+                )
 
-            # Extract targets from source
+            # Extract targets from source: a 1-D source is one column
+            columns = source_tensor.unsqueeze(-1) if source_tensor.dim() == 1 else source_tensor
             if indices is not None:
-                # Extract specific columns
+                if any(index >= columns.size(-1) for index in indices):
+                    raise DataCompatibilityError(
+                        f"Molecule {i} of the {split_name} split: the target selection {indices} "
+                        f"names a column '{source_attr}' does not have ({columns.size(-1)})"
+                    )
+                target_tensor = columns[:, indices]
                 if source_tensor.dim() == 1:
-                    # 1D tensor - single index only makes sense
-                    if len(indices) == 1:
-                        target_tensor = source_tensor[indices[0]].unsqueeze(-1)
-                    else:
-                        logger.warning(
-                            f"Graph {i} in {split_name}: source is 1D but multiple indices specified. "
-                            f"Using first index only."
-                        )
-                        target_tensor = source_tensor[indices[0]].unsqueeze(-1)
-                else:
-                    # 2D+ tensor - extract columns
-                    target_tensor = source_tensor[:, indices]
+                    target_tensor = target_tensor.squeeze(-1)  # one column stays one column
             else:
                 # Use all columns
                 target_tensor = source_tensor
@@ -1217,11 +1088,10 @@ class TaskDataPreparer:
                 result = discretize_transform(data)
                 transformed.append(result)
             except Exception as e:
-                logger.warning(
-                    f"DiscretizeTargets failed for graph {i} in {split_name} split: {e}. "
-                    f"Keeping original data."
-                )
-                transformed.append(data)
+                # A molecule kept with its float targets would mix values into class labels
+                raise DataCompatibilityError(
+                    f"DiscretizeTargets failed for molecule {i} of the {split_name} split: {e}"
+                ) from e
 
         logger.debug(
             f"Applied DiscretizeTargets to {len(transformed)} graphs in {split_name} split"

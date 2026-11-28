@@ -82,6 +82,7 @@ class MockDataCompatibilityError(Exception):
 # =============================================================================
 
 from milia_pipeline.exceptions import ConfigurationError
+from milia_pipeline.models.factory.target_selection_config import SelectionMode
 
 # Import the module under test
 from milia_pipeline.models.training.data_preparation import (
@@ -160,6 +161,15 @@ class MockTargetSelectionConfig:
     ):
         self.indices = indices
         self.names = names
+        self.properties = names
+        # As the real config: a selection by properties or indices, else all targets
+        self.mode = (
+            SelectionMode.PROPERTIES
+            if names is not None
+            else SelectionMode.INDICES
+            if indices is not None or resolved_indices is not None
+            else SelectionMode.ALL
+        )
         self.target_source = target_source
         self.resolved_indices = resolved_indices
         self.resolved_source_attr = resolved_source_attr
@@ -404,10 +414,10 @@ def test_edge_data_list(sample_edge_data_with_edge_y):
 def mock_target_selection_config():
     """Create a mock target selection config."""
     return MockTargetSelectionConfig(
-        indices=[0, 2],
-        target_source="x",
-        resolved_indices=[0, 2],
-        resolved_source_attr="x",
+        indices=[0],
+        target_source="y",
+        resolved_indices=[0],
+        resolved_source_attr="y",  # node labels in y (PyG's Cora convention); x is an input
     )
 
 
@@ -621,27 +631,18 @@ class TestPrepareGraphClassification:
         # Should count unique classes
         assert num_classes == 3
 
-    def test_graph_classification_empty_dataset_warning(self, caplog):
-        """Test warning for empty dataset."""
-        with caplog.at_level(logging.WARNING):
-            train, val, test, num_classes = TaskDataPreparer.prepare_for_task(
-                [], [], [], task_type="graph_classification"
-            )
+    def test_graph_classification_empty_dataset_is_refused(self):
+        """An empty training split cannot define classes: refused (it was a warning)."""
+        with pytest.raises(DataCompatibilityError, match="training split is empty"):
+            TaskDataPreparer.prepare_for_task([], [], [], task_type="graph_classification")
 
-        assert num_classes is None
-        assert "empty dataset" in caplog.text.lower() or "cannot validate" in caplog.text.lower()
-
-    def test_graph_classification_missing_y_attribute(self, caplog):
-        """Test warning when y attribute is missing."""
+    def test_graph_classification_missing_y_is_refused(self):
+        """Without targets a classification cannot train: refused (it trained without them)."""
         data_no_y = [MockPyGData(x=torch.randn(10, 5)) for _ in range(3)]
-
-        with caplog.at_level(logging.WARNING):
-            train, val, test, num_classes = TaskDataPreparer.prepare_for_task(
+        with pytest.raises(DataCompatibilityError, match="have no 'y'"):
+            TaskDataPreparer.prepare_for_task(
                 data_no_y, data_no_y, data_no_y, task_type="graph_classification"
             )
-
-        assert num_classes is None
-        assert "no 'y' attribute" in caplog.text.lower()
 
     def test_graph_classification_with_float_targets_applies_discretization(
         self, train_data_list, val_data_list, test_data_list
@@ -659,23 +660,15 @@ class TestPrepareGraphClassification:
             # Should return num_classes = n_bins (10 by default)
             assert num_classes == 10
 
-    def test_graph_classification_already_discretized_flag(self):
-        """Test that already discretized data is not re-discretized."""
-        data = [
-            MockPyGData(
-                x=torch.randn(10, 5),
-                y=torch.tensor([0.5]),
-                targets_discretized=True,  # Already marked as discretized
-            )
-            for _ in range(3)
-        ]
-
+    def test_graph_classification_discretized_targets_are_counted(self):
+        """Discretized targets are integer class indices (a flag cannot make floats classes):
+        their classes are the range 0 .. largest, as CrossEntropyLoss takes them."""
+        data = [MockPyGData(x=torch.randn(10, 5), y=torch.tensor([k % 3])) for k in range(6)]
         train, val, test, num_classes = TaskDataPreparer.prepare_for_task(
             data, data, data, task_type="graph_classification"
         )
-
-        # Should return None since already discretized
-        assert num_classes is None
+        assert num_classes == 3
+        assert [int(d.y) for d in train] == [0, 1, 2, 0, 1, 2]
 
     def test_graph_classification_handles_scalar_y(self):
         """Test handling of scalar (0-dim) y tensor."""
@@ -691,7 +684,7 @@ class TestPrepareGraphClassification:
             data, data[:3], data[:2], task_type="graph_classification"
         )
 
-        assert num_classes == 1  # Only one unique class (2)
+        assert num_classes == 3  # class indices 0 .. 2: CrossEntropyLoss takes [0, C)
 
     def test_graph_classification_multiple_int_dtypes(self):
         """Test that all integer dtypes are recognized."""
@@ -747,7 +740,7 @@ class TestPrepareGraphClassification:
                 "milia_pipeline.models.training.data_preparation._get_discretize_targets_class",
                 return_value=FailingDiscretizeTargets,
             ),
-            pytest.raises(DataCompatibilityError, match="Failed to fit"),
+            pytest.raises(DataCompatibilityError, match="could not be fitted"),
         ):
             TaskDataPreparer.prepare_for_task(
                 data, data[:3], data[:2], task_type="graph_classification"
@@ -917,30 +910,23 @@ class TestPrepareNodeClassification:
         with pytest.raises(DataCompatibilityError):
             TaskDataPreparer.prepare_for_task([], [], [], task_type="node_classification")
 
-    def test_node_classification_already_discretized_flag(self):
-        """
-        Test that node_classification skips re-discretization when y_discretized=True.
-
-        PRODUCTION-READY: Tests the y_discretized metadata flag check (line 491-493 in module).
-        """
+    def test_node_classification_discretized_targets_are_counted(self):
+        """Integer per-atom targets are the classes (0 .. largest); none is re-discretized."""
         num_nodes = 10
         data = [
             MockPyGData(
                 x=torch.randn(num_nodes, 5),
-                y=torch.randn(num_nodes, 1),  # Float targets but marked as discretized
+                node_y=torch.arange(num_nodes).remainder(4).view(-1, 1),
                 edge_index=torch.randint(0, num_nodes, (2, 20)),
                 num_nodes=num_nodes,
-                y_discretized=True,  # Already marked as discretized
             )
             for _ in range(5)
         ]
-
         train, val, test, num_classes = TaskDataPreparer.prepare_for_task(
             data, data[:3], data[:2], task_type="node_classification"
         )
-
-        # Should return None since already discretized (no re-discretization)
-        assert num_classes is None
+        assert num_classes == 4
+        assert train[0].y.tolist() == torch.arange(num_nodes).remainder(4).tolist()
 
     def test_node_classification_discretize_fit_failure(self):
         """
@@ -981,7 +967,7 @@ class TestPrepareNodeClassification:
                 "milia_pipeline.models.training.data_preparation._get_discretize_targets_class",
                 return_value=FailingDiscretizeTargets,
             ),
-            pytest.raises(DataCompatibilityError, match="Failed to fit"),
+            pytest.raises(DataCompatibilityError, match="could not be fitted"),
         ):
             TaskDataPreparer.prepare_for_task(
                 data, data[:3], data[:2], task_type="node_classification"
@@ -1321,30 +1307,23 @@ class TestPrepareEdgeClassification:
         assert num_classes is not None
         assert isinstance(num_classes, int)
 
-    def test_edge_classification_already_discretized_flag(self):
-        """
-        Test that edge_classification skips re-discretization when target_attr_discretized=True.
-
-        PRODUCTION-READY: Tests the discretized metadata flag check (lines 754-756 in module).
-        """
+    def test_edge_classification_discretized_targets_are_counted(self):
+        """Integer per-bond targets are the classes (0 .. largest); none is re-discretized."""
         num_nodes = 10
         num_edges = 20
         data = [
             MockPyGData(
                 x=torch.randn(num_nodes, 5),
                 edge_index=torch.randint(0, num_nodes, (2, num_edges)),
-                edge_y=torch.randn(num_edges, 1),  # Float targets but marked as discretized
-                edge_y_discretized=True,  # Already marked as discretized
+                edge_y=torch.arange(num_edges).remainder(5).view(-1, 1),
             )
             for _ in range(5)
         ]
-
         train, val, test, num_classes = TaskDataPreparer.prepare_for_task(
             data, data[:3], data[:2], task_type="edge_classification"
         )
-
-        # Should return None since already discretized (no re-discretization)
-        assert num_classes is None
+        assert num_classes == 5
+        assert train[0].edge_y.tolist() == torch.arange(num_edges).remainder(5).tolist()
 
     def test_edge_classification_discretize_fit_failure(self):
         """
@@ -1385,7 +1364,7 @@ class TestPrepareEdgeClassification:
                 "milia_pipeline.models.training.data_preparation._get_discretize_targets_class",
                 return_value=FailingDiscretizeTargets,
             ),
-            pytest.raises(DataCompatibilityError, match="Failed to fit"),
+            pytest.raises(DataCompatibilityError, match="could not be fitted"),
         ):
             TaskDataPreparer.prepare_for_task(
                 data, data[:3], data[:2], task_type="edge_classification"
@@ -1745,76 +1724,63 @@ class TestExtractTargetsFromSource:
         assert result[0].y.shape == (num_nodes, 3)
 
     def test_extract_from_1d_source(self, mock_logger):
-        """Test extracting from 1D source tensor."""
+        """A 1-D source is one column per atom: column 0 is the whole source, kept 1-D."""
         num_nodes = 10
         data = [
             MockPyGData(
-                x=torch.randn(num_nodes),  # 1D tensor
+                x=torch.randn(num_nodes),
+                node_y=torch.randn(num_nodes),
                 edge_index=torch.randint(0, num_nodes, (2, 20)),
             )
             for _ in range(3)
         ]
-
         result = TaskDataPreparer._extract_targets_from_source(
-            data, "x", [5], "y", mock_logger, "train"
+            data, "node_y", [0], "y", mock_logger, "train"
         )
-
-        # Should extract single element
         assert len(result) == 3
+        assert torch.equal(result[0].y, data[0].node_y)
 
-    def test_extract_from_1d_source_multiple_indices_warning(self, mock_logger):
-        """Test warning when multiple indices specified for 1D source."""
+    def test_extract_a_column_a_1d_source_lacks_is_refused(self, mock_logger):
+        """A 1-D source has one column: a selection naming another is refused (it used to read
+        the value of an atom instead of a column)."""
         num_nodes = 10
         data = [
             MockPyGData(
-                x=torch.randn(num_nodes),  # 1D tensor
+                x=torch.randn(num_nodes, 5),
+                node_y=torch.randn(num_nodes),
                 edge_index=torch.randint(0, num_nodes, (2, 20)),
             )
             for _ in range(3)
         ]
-
-        _result = TaskDataPreparer._extract_targets_from_source(
-            data, "x", [0, 1, 2], "y", mock_logger, "train"
-        )
-
-        # Should warn and use first index only
-        mock_logger.warning.assert_called()
-
-    def test_extract_missing_source_attr_warning(self, mock_logger):
-        """Test warning when source attribute is missing."""
-        data = [
-            MockPyGData(
-                # No 'x' attribute
-                edge_index=torch.randint(0, 10, (2, 20)),
+        with pytest.raises(DataCompatibilityError, match="names a column"):
+            TaskDataPreparer._extract_targets_from_source(
+                data, "node_y", [0, 1, 2], "y", mock_logger, "train"
             )
-            for _ in range(3)
-        ]
 
-        _result = TaskDataPreparer._extract_targets_from_source(
-            data, "x", None, "y", mock_logger, "train"
-        )
+    def test_extract_missing_source_attr_is_refused(self, mock_logger):
+        """A molecule without the target source is refused (it was passed on unchanged)."""
+        data = [MockPyGData(edge_index=torch.randint(0, 10, (2, 20))) for _ in range(3)]
+        with pytest.raises(DataCompatibilityError, match="has no 'node_y'"):
+            TaskDataPreparer._extract_targets_from_source(
+                data, "node_y", None, "y", mock_logger, "train"
+            )
 
-        mock_logger.warning.assert_called()
-
-    def test_extract_edge_attr_size_mismatch_warning(self, mock_logger):
-        """Test warning when edge_attr size doesn't match edge_index."""
+    def test_extract_edge_target_size_mismatch_is_refused(self, mock_logger):
+        """Edge targets need one row per bond in every molecule (it was a warning)."""
         num_nodes = 10
         num_edges = 20
         data = [
             MockPyGData(
                 x=torch.randn(num_nodes, 5),
                 edge_index=torch.randint(0, num_nodes, (2, num_edges)),
-                edge_attr=torch.randn(num_edges + 5, 3),  # Wrong size
+                edge_y=torch.randn(num_edges + 5, 3),  # Wrong size
             )
             for _ in range(3)
         ]
-
-        _result = TaskDataPreparer._extract_targets_from_source(
-            data, "edge_attr", None, "edge_y", mock_logger, "train"
-        )
-
-        # Should warn about size mismatch
-        mock_logger.warning.assert_called()
+        with pytest.raises(DataCompatibilityError, match="not one row per bond"):
+            TaskDataPreparer._extract_targets_from_source(
+                data, "edge_y", None, "edge_y", mock_logger, "train"
+            )
 
     def test_extract_creates_shallow_copy(self, mock_logger):
         """Test that extraction creates shallow copies."""
@@ -1861,32 +1827,15 @@ class TestApplyDiscretizeToSubset:
 
         assert len(result) == 3
 
-    def test_apply_discretize_handles_exceptions(self, mock_logger):
-        """Test that exceptions during discretization are handled gracefully."""
-        # Create a transform that raises an exception
+    def test_apply_discretize_refuses_a_molecule_it_cannot_discretize(self, mock_logger):
+        """A molecule kept with float targets would mix values into class labels: refused."""
         failing_transform = Mock()
         failing_transform.side_effect = ValueError("Discretization failed")
-
-        data = [
-            MockPyGData(
-                x=torch.randn(10, 5),
-                y=torch.randn(1),
+        data = [MockPyGData(x=torch.randn(10, 5), y=torch.randn(1)) for _ in range(3)]
+        with pytest.raises(DataCompatibilityError, match="Discretization failed"):
+            TaskDataPreparer._apply_discretize_to_subset(
+                data, failing_transform, mock_logger, "train"
             )
-            for _ in range(3)
-        ]
-
-        result = TaskDataPreparer._apply_discretize_to_subset(
-            data, failing_transform, mock_logger, "train"
-        )
-
-        # Should return original data and log warning
-        assert len(result) == 3
-        mock_logger.warning.assert_called()
-
-
-# =============================================================================
-# HELPER METHOD TESTS - _apply_transform_to_subset
-# =============================================================================
 
 
 class TestApplyTransformToSubset:
@@ -2427,8 +2376,8 @@ class TestTargetSelectionConfigIntegration:
         ]
 
         config = MockTargetSelectionConfig(
-            resolved_indices=[0, 2],
-            resolved_source_attr="x",
+            resolved_indices=[0],
+            resolved_source_attr="y",  # node labels in y; x is an input, refused as a target
         )
 
         # When TARGET_SELECTION_AVAILABLE is True and config is provided,
@@ -2448,43 +2397,25 @@ class TestTargetSelectionConfigIntegration:
             assert config._resolve_for_task_called
             assert config._last_task_type == "node_regression"
 
-    def test_target_selection_config_skipped_when_unavailable(self):
-        """
-        Test that config resolution is skipped when TARGET_SELECTION_AVAILABLE is False.
-
-        PRODUCTION-READY: Ensures graceful degradation when TargetSelectionConfig
-        is not available in the environment.
-        """
+    def test_the_target_source_is_always_resolved(self):
+        """The source is resolved for every node-level task, by what the data declares, never
+        skipped: a skipped resolution let a shape that happens to match choose the targets."""
         num_nodes = 10
         data = [
             MockPyGData(
                 x=torch.randn(num_nodes, 5),
-                y=torch.randn(num_nodes, 1),
+                node_y=torch.randn(num_nodes, 2),
+                y=torch.randn(num_nodes),  # graph targets, as many as atoms by coincidence
+                y_property_names=[f"g{i}" for i in range(num_nodes)],
                 edge_index=torch.randint(0, num_nodes, (2, 20)),
                 num_nodes=num_nodes,
             )
             for _ in range(5)
         ]
-
-        config = MockTargetSelectionConfig(
-            resolved_indices=[0, 2],
-            resolved_source_attr="x",
+        train, _, _, _ = TaskDataPreparer.prepare_for_task(
+            data, data[:3], data[:2], task_type="node_regression"
         )
-
-        # When TARGET_SELECTION_AVAILABLE is False, resolve_for_task should NOT be called
-        with patch(
-            "milia_pipeline.models.training.data_preparation.TARGET_SELECTION_AVAILABLE", False
-        ):
-            TaskDataPreparer.prepare_for_task(
-                data,
-                data[:3],
-                data[:2],
-                task_type="node_regression",
-                target_selection_config=config,
-            )
-
-            # resolve_for_task should NOT have been called
-            assert not config._resolve_for_task_called
+        assert torch.equal(train[0].y, data[0].node_y)  # the per-atom targets, not y
 
     def test_target_selection_config_none_handled_gracefully(self):
         """Test that None target_selection_config is handled gracefully."""
@@ -2569,23 +2500,11 @@ class TestEdgeCasesAndBoundaryConditions:
         assert len(result_val) == 200
         assert len(result_test) == 100
 
-    def test_y_with_none_value(self, caplog):
-        """Test handling of y attribute set to None."""
-        data = [
-            MockPyGData(
-                x=torch.randn(10, 5),
-                y=None,
-            )
-            for _ in range(3)
-        ]
-
-        with caplog.at_level(logging.WARNING):
-            train, val, test, num_classes = TaskDataPreparer.prepare_for_task(
-                data, data, data, task_type="graph_classification"
-            )
-
-        assert num_classes is None
-        assert "no 'y' attribute" in caplog.text.lower()
+    def test_y_with_none_value(self):
+        """A y set to None holds no targets: refused."""
+        data = [MockPyGData(x=torch.randn(10, 5), y=None) for _ in range(3)]
+        with pytest.raises(DataCompatibilityError, match="have no 'y'"):
+            TaskDataPreparer.prepare_for_task(data, data, data, task_type="graph_classification")
 
     def test_multidimensional_targets(self):
         """Test with multi-dimensional targets."""
@@ -3145,3 +3064,49 @@ class TestConcurrentExecutionSafety:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])
+
+
+class TestDiscretizeSettings:
+    """One reader of the discretization for standard training, HPO trials and the final model."""
+
+    def test_the_first_configured_location_applies_with_defaults(self):
+        from milia_pipeline.models.training.data_preparation import (
+            discretize_settings,
+            validated_discretize_config,
+        )
+
+        assert discretize_settings({}) is None
+        assert validated_discretize_config(None) == {"n_bins": 10, "strategy": "quantile"}
+        models = {
+            "training": {"discretize": {"n_bins": 4}},
+            "transforms": {"DiscretizeTargets": {"n_bins": 7}},
+        }
+        assert discretize_settings(models) == {"n_bins": 4}
+        assert validated_discretize_config(discretize_settings(models)) == {
+            "n_bins": 4,
+            "strategy": "quantile",
+        }
+
+    @pytest.mark.parametrize("key", ["target_column", "attrs"])
+    def test_a_setting_that_chooses_the_target_is_refused(self, key):
+        from milia_pipeline.models.training.data_preparation import validated_discretize_config
+
+        with pytest.raises(DataCompatibilityError, match="target_selection"):
+            validated_discretize_config({key: 0})
+
+    def test_an_unknown_setting_is_refused(self):
+        from milia_pipeline.models.training.data_preparation import validated_discretize_config
+
+        with pytest.raises(DataCompatibilityError, match="Unknown discretization settings"):
+            validated_discretize_config({"bins": 4})
+
+    def test_the_configured_bins_make_the_classes(self):
+        data = [MockPyGData(x=torch.randn(4, 3), y=torch.tensor([float(i)])) for i in range(12)]
+        with patch(
+            "milia_pipeline.models.training.data_preparation._get_discretize_targets_class",
+            return_value=MockDiscretizeTargets,
+        ):
+            *_, num_classes = TaskDataPreparer.prepare_for_task(
+                data, data, data, "graph_classification", discretize_config={"n_bins": 4}
+            )
+        assert num_classes == 4

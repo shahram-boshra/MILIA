@@ -274,13 +274,8 @@ class _TinyGNN(nn.Module):
             h = global_mean_pool(h, batch)
         else:
             h = h.mean(dim=0, keepdim=True)
-        # Squeeze trailing dimension for single-target regression to match
-        # PyG batched target shape: batch.y is [batch_size] (1-D) when each
-        # graph has a scalar y, but nn.Linear(hidden, 1) + pooling produces
-        # [batch_size, 1] (2-D).  Squeeze only when out_channels == 1 so
-        # multi-target models (out_channels > 1) are unaffected.
-        if h.dim() == 2 and h.size(-1) == 1:
-            h = h.squeeze(-1)
+        # [batch_size, out_channels], as every MILIA model: the trainer shapes graph-level
+        # targets to [batch_size, out_channels] for any number of targets, one included
         return h
 
 

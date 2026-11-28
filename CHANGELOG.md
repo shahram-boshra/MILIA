@@ -394,6 +394,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A graph-level regression with one target is trained on each graph's own target. Its targets were batched as
+  `[batch]` against the model's `[batch, 1]` output, so the loss broadcast to `[batch, batch]` (every prediction
+  compared with every target of its batch, which pulls each prediction to the batch mean) and validation failed
+  ("Predictions and targets are expected to have the same shape"). This affected every dataset whose selection has
+  one scalar target (ANI-1ccx, ANI-1x, ANI-2x, DMC, QDPi, rMD17 and XXMD as shipped) and any selection narrowed to one.
+  Graph-level targets are now shaped `[batch, targets]` for any number of targets; a batch whose target count
+  disagrees with the model's `out_channels` is refused. Models trained with one target before this release should
+  be retrained.
+- Every task type trains on its own targets, in standard training, HPO trials, cross-validation folds and the HPO
+  final model alike (HPO now uses the data preparation of standard training; its own copy is removed):
+  - Node and edge targets are read from the attribute the data declares for them (`node_y`; `edge_y`, else
+    `edge_value`), never from a shape that happens to match: a molecule with as many atoms as graph targets had its
+    graph targets trained as per-atom targets, for node regression and node classification.
+    `y` serves a node task only when the data declares no graph targets (PyG's convention for node labels).
+  - Classification (graph, node and edge) classifies the one target `models.selection.target_selection` names; the
+    selection used to be ignored (the first column was classified). A selection of several targets, or several
+    targets and no selection, is refused naming the columns. Integer targets are classes 0 … largest; float targets
+    are discretized with bins fitted on the training split. The HPO final model fitted its bins on the test split
+    itself; a molecule that cannot be discretized is refused instead of being kept with float targets.
+  - Edge classification has one output per class: its decoder had the node-embedding width (`out_channels`) as its
+    class count. Edge regression with one target has an `[edges, 1]` output, as every regression.
+  - Link prediction is scored on the pairs `RandomLinkSplit` labelled (`edge_label_index`): the trainer did not pass
+    them to the edge wrapper, which scored the message-passing edges and failed. A target selection is refused.
+  - The discretization (`n_bins`, `strategy`) is read from one place for every job (`models.training.discretize`,
+    then `models.transforms.DiscretizeTargets`, then `models.preprocessing.discretize`); standard training ignored it
+    and HPO trials and the final model read different places. A `target_column` or `attrs` there is refused: the
+    target is chosen by `target_selection`.
+  - Before the loss, the output and target shapes are checked against the task's kind (regression and link
+    prediction: equal; classification: `[rows, classes]` scores and `[rows]` class indices, as many classes as the
+    data has; for a `Trainer` built without `model_info`, as `create_training_pipeline` builds it, the kind follows
+    from the target); a mismatch is refused naming both shapes, never broadcast. One target per row stored as
+    `[rows]` takes a `[rows, 1]` output's shape for every caller.
 - The graph-level readout (`models.selection.pooling_method`) now reaches every model in standard training and HPO.
   Before, a single model pooled with the mean whatever was configured, while its checkpoint recorded the configured
   value (the setting was filtered out as not one of the model's parameters), and an ensemble pooled with the mean
