@@ -14,7 +14,9 @@ coincidence that used to make graph targets per-atom targets.
   outputs; a wider selection is refused naming the columns;
 - link prediction: whether a bond exists; a target selection is refused;
 - no element-wise loss broadcasts a target of another size (PyTorch warns when it does);
-- in every model mode (a single model and an ensemble): the selection applied and recorded alike.
+- in every model mode (a single model and an ensemble): the selection applied and recorded alike;
+- every trained model rebuilds from its checkpoint alone (no sample graph) with the weights it
+  trained, the edge decoder included.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ from milia_pipeline.models.capabilities import (
     REGRESSION_TASKS,
 )
 from milia_pipeline.models.checkpoint_io import load_checkpoint_file
+from milia_pipeline.models.post_training.inference.model_loader import ModelLoader
 from milia_pipeline.models.training.data_preparation import TaskDataPreparer
 
 pytestmark = pytest.mark.contract
@@ -75,29 +78,26 @@ DATASET = _Molecules([_molecule(i) for i in range(40)])
 
 
 # Every model mode standard training builds (custom architectures are deprecated)
-# Edge-level tasks whose targets are bond properties (decoded from the members' node embeddings
-# by an MLP); link prediction scores bonds with a dot product
-EDGE_PROPERTY_TASKS = [t for t in EDGE_TASKS if t in (*REGRESSION_TASKS, *CLASSIFICATION_TASKS)]
 MODES = ("single", "ensemble")
 
 
 def _cases(tasks):
-    """(task, mode) for every task and mode; an edge-property task of an ensemble is a known
-    defect: its members' node embeddings do not have the width the edge decoder reads."""
-    return [
-        pytest.param(
-            task,
-            mode,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="ensemble node embeddings do not match the edge decoder's input width",
-            ),
-        )
-        if mode == "ensemble" and task in EDGE_PROPERTY_TASKS
-        else pytest.param(task, mode)
-        for task in tasks
-        for mode in MODES
-    ]
+    """(task, mode) for every task and mode."""
+    return [pytest.param(task, mode) for task in tasks for mode in MODES]
+
+
+def _rebuilds(tmp_path: Path, checkpoint: dict, task: str) -> None:
+    """The checkpoint rebuilds its model alone, with every trained weight (strict loading)."""
+    model, _ = ModelLoader.load_from_checkpoint(
+        tmp_path / "checkpoints" / "best.pt", working_root_dir=tmp_path
+    )
+    trained = checkpoint["model_state_dict"]
+    rebuilt = model.state_dict()
+    assert set(rebuilt) == set(trained)
+    assert all(torch.equal(rebuilt[k], trained[k]) for k in trained)
+    if task in EDGE_TASKS:  # the edge decoder's settings are recorded for the rebuild
+        recorded = checkpoint["hyper_parameters"]["model_info"]["hyperparameters_values"]
+        assert recorded["embedding_channels"] == model.embedding_channels
 
 
 def _train(tmp_path: Path, task: str, indices: list[int] | None, mode: str = "single"):
@@ -134,6 +134,7 @@ def test_a_regression_trains_on_each_selected_target(tmp_path, task, mode, width
     assert info["out_channels"] == width
     assert len(info["target_selection"]["resolved_indices"]) == width  # recorded, as applied
     assert checkpoint["metrics_history"]["val_loss"]
+    _rebuilds(tmp_path, checkpoint, task)
 
 
 @pytest.mark.parametrize(("task", "mode"), _cases([t for t in TASKS if t in CLASSIFICATION_TASKS]))
@@ -142,6 +143,7 @@ def test_a_classification_trains_on_one_selected_target(tmp_path, task, mode):
     assert code == 0 and checkpoint is not None and not broadcasts
     info = checkpoint["hyper_parameters"]["model_info"]
     assert info["out_channels"] == info["num_classes_override"] == 10  # the classes made
+    _rebuilds(tmp_path, checkpoint, task)
 
 
 @pytest.mark.parametrize("task", [t for t in TASKS if t in CLASSIFICATION_TASKS])
@@ -156,6 +158,9 @@ def test_a_classification_of_several_targets_is_refused(tmp_path, task, caplog):
 def test_link_prediction_trains_on_whether_a_bond_exists(tmp_path, task, mode):
     code, checkpoint, broadcasts = _train(tmp_path, task, None, mode)
     assert code == 0 and checkpoint is not None and not broadcasts
+    info = checkpoint["hyper_parameters"]["model_info"]
+    assert info["out_channels"] == 1 and info["target_selection"] is None  # one score per pair
+    _rebuilds(tmp_path, checkpoint, task)
 
 
 def test_link_prediction_refuses_a_target_selection(tmp_path, caplog):

@@ -44,6 +44,7 @@ from .._deprecations import (
 )
 from .._graph_output import produces_graph_output
 from ..capabilities import (
+    REGRESSION_TASKS,
     attach_capabilities,
     attached_capabilities,
     get_model_capabilities,
@@ -563,6 +564,7 @@ class EdgeLevelModelWrapper(torch.nn.Module):
         decoder_method: str = "dot_product",
         edge_out_channels: int | None = None,
         model_out_channels: int | None = None,
+        sample_data: Data | None = None,
     ):
         """
         Initialize wrapper.
@@ -577,9 +579,16 @@ class EdgeLevelModelWrapper(torch.nn.Module):
             edge_out_channels: Output channels for edge_regression/edge_classification.
                               For classification, this is num_classes.
                               If None, uses scalar output.
-            model_out_channels: Explicit output embedding dimension of wrapped model.
-                               If provided, overrides auto-inference. Use this when
-                               wrapping ensemble models where auto-inference fails.
+            model_out_channels: The width of the node embeddings the wrapped model outputs
+                               (recorded for a rebuild). Without it, the width is measured on
+                               ``sample_data`` (one forward pass), else read from the model's
+                               ``out_channels``/``hidden_channels``/``embed_dim``/``output_dim``.
+            sample_data: A sample graph to measure the embedding width on, with the inputs the
+                         model is trained with: a single model and an ensemble (any members,
+                         any fusion) are measured alike.
+
+        Raises:
+            ValueError: an MLP decoder is needed and the embedding width is unknown.
         """
         super().__init__()
         self.model = model
@@ -587,16 +596,24 @@ class EdgeLevelModelWrapper(torch.nn.Module):
         self.decoder_method = decoder_method
         self.edge_out_channels = edge_out_channels
 
-        # Get model's output embedding dimension for MLP decoder
-        # Use explicit value if provided, otherwise infer from model
+        # The width of the node embeddings the decoder reads: recorded, else measured, else the
+        # model's declared width (never guessed: an MLP decoder of another width fails)
         if model_out_channels is not None:
             self._model_out_channels = model_out_channels
+        elif sample_data is not None:
+            self._model_out_channels = self._measure_model_out_channels(sample_data)
         else:
             self._model_out_channels = self._infer_model_out_channels()
 
         # Create MLP decoder for multi-dimensional edge_regression/edge_classification
         self.edge_mlp = None
         if self._needs_mlp_decoder():
+            if self._model_out_channels is None:
+                raise ValueError(
+                    f"{task_type}: the width of the node embeddings of "
+                    f"{type(model).__name__} is unknown; pass sample_data (measured) or "
+                    "model_out_channels (recorded)"
+                )
             self._create_mlp_decoder()
 
         logger.debug(
@@ -605,16 +622,36 @@ class EdgeLevelModelWrapper(torch.nn.Module):
             f"model_out_channels={self._model_out_channels}"
         )
 
-    def _infer_model_out_channels(self) -> int:
-        """Infer the output embedding dimension from wrapped model."""
-        # Try common attribute names
+    @property
+    def embedding_channels(self) -> int | None:
+        """The width of the node embeddings the edge decoder reads."""
+        return self._model_out_channels
+
+    def _infer_model_out_channels(self) -> int | None:
+        """The embedding width the wrapped model declares, or ``None`` if it declares none."""
         for attr in ["out_channels", "hidden_channels", "embed_dim", "output_dim"]:
             if hasattr(self.model, attr):
                 val = getattr(self.model, attr)
                 if isinstance(val, int) and val > 0:
                     return val
-        # Default fallback
-        return 64
+        return None
+
+    def _measure_model_out_channels(self, sample_data: Data) -> int:
+        """The embedding width the wrapped model outputs on ``sample_data`` (no gradients; the
+        model's training mode is restored)."""
+        training = self.model.training
+        self.model.eval()
+        try:
+            with torch.no_grad():
+                z = self.encode(
+                    sample_data.x,
+                    sample_data.edge_index,
+                    getattr(sample_data, "edge_attr", None),
+                    getattr(sample_data, "batch", None),
+                )
+        finally:
+            self.model.train(training)
+        return int(z.size(-1))
 
     def _needs_mlp_decoder(self) -> bool:
         """Check if we need an MLP decoder for multi-dimensional output."""
@@ -754,75 +791,8 @@ class EdgeLevelModelWrapper(torch.nn.Module):
                 "Pass either (x, edge_index, ...) or a PyG Data/Batch object."
             )
 
-        # Build forward arguments for wrapped model
-        # Try different signatures for compatibility with various models
-        # =================================================================
-        # FIX 29b: VGAE/Variational Autoencoder Encoding Support
-        # =================================================================
-        # ISSUE: VGAE's forward() inherits from GAE and returns the raw
-        # encoder output. For variational encoders, this is a tuple
-        # (mu, logstd), not a tensor. EdgeLevelModelWrapper then crashes
-        # when trying to access z.shape on a tuple.
-        #
-        # ROOT CAUSE: PyG's VGAE.forward() returns self.encoder(*args)
-        # directly, while VGAE.encode() performs reparameterization to
-        # return a proper tensor z. The standard usage pattern for VGAE
-        # is to call model.encode(), not model.forward().
-        #
-        # FIX: Check if the wrapped model has an encode() method (like
-        # GAE/VGAE) and use that instead of direct __call__. This ensures
-        # proper reparameterization for variational autoencoders.
-        #
-        # DYNAMIC: Uses hasattr() to detect encode() at runtime
-        # PRODUCTION-READY: Works with both GAE (tensor) and VGAE (tuple)
-        # FUTURE-PROOF: Works with any autoencoder following PyG pattern
-        # =================================================================
-
-        # Determine whether to use encode() method (for autoencoders)
-        # GAE/VGAE models have encode() which handles variational reparameterization
-        use_encode_method = hasattr(self.model, "encode") and callable(self.model.encode)
-
-        try:
-            if use_encode_method:
-                # Use encode() for autoencoder models (handles reparameterization)
-                if edge_attr is not None and batch is not None:
-                    z = self.model.encode(x, edge_index, edge_attr, batch=batch, **kwargs)
-                elif batch is not None:
-                    z = self.model.encode(x, edge_index, batch=batch, **kwargs)
-                elif edge_attr is not None:
-                    z = self.model.encode(x, edge_index, edge_attr, **kwargs)
-                else:
-                    z = self.model.encode(x, edge_index, **kwargs)
-            else:
-                # Standard forward call for non-autoencoder models
-                if edge_attr is not None and batch is not None:
-                    z = self.model(x, edge_index, edge_attr, batch=batch, **kwargs)
-                elif batch is not None:
-                    z = self.model(x, edge_index, batch=batch, **kwargs)
-                elif edge_attr is not None:
-                    z = self.model(x, edge_index, edge_attr, **kwargs)
-                else:
-                    z = self.model(x, edge_index, **kwargs)
-        except TypeError:
-            # Fallback to simple signature
-            try:
-                if use_encode_method:
-                    z = self.model.encode(x, edge_index)
-                else:
-                    z = self.model(x, edge_index)
-            except TypeError:
-                z = self.model.encode(x) if use_encode_method else self.model(x)
-
-        # Handle tuple output from variational encoders that don't use encode()
-        # This is a safety net for edge cases
-        if isinstance(z, tuple):
-            # For variational autoencoders, z is (mu, logstd)
-            # Use mu directly (equivalent to eval mode reparameterization)
-            logger.debug(
-                "EdgeLevelModelWrapper: Received tuple output (likely variational encoder), "
-                "using first element (mu) for decoding"
-            )
-            z = z[0]
+        # Encode: node embeddings from the wrapped model (encode() for autoencoders)
+        z = self.encode(x, edge_index, edge_attr, batch, **kwargs)
 
         # For edge-level tasks, decode node embeddings to edge scores
         if self._is_edge_level_task():
@@ -944,6 +914,71 @@ class EdgeLevelModelWrapper(torch.nn.Module):
             raise AttributeError(
                 f"'{type(self).__name__}' object has no attribute '{name}'"
             ) from None
+
+
+EDGE_HEAD_KEYS = ("edge_out_channels", "embedding_channels", "decoder_method")
+"""The edge decoder's settings ``hyperparameters_values`` records, so a rebuild without a sample
+graph builds the decoder it trained."""
+
+
+def _edge_level_wrapper(
+    model: torch.nn.Module,
+    task_type: str,
+    hyperparameters: dict[str, Any],
+    sample_data: Data | None,
+    uses_edge_features: bool,
+) -> EdgeLevelModelWrapper:
+    """The edge decoder over ``model``'s node embeddings, for a single model and an ensemble.
+
+    - output width: edge regression one per edge target (``edge_out_channels``, injected for a
+      target selection or recorded, else the target's width), edge classification the class
+      count (``num_classes``), link prediction one score per pair;
+    - decoder: ``decoder_method`` if set, else an MLP over the Hadamard product of the two
+      embeddings for edge regression and classification, a dot product for link prediction;
+    - input width: ``embedding_channels`` recorded, else measured on ``sample_data`` with the
+      inputs the ``Trainer`` passes (``edge_attr`` only to a model that uses edge features).
+
+    Raises:
+        DataCompatibilityError: an edge regression without edge targets, or an edge
+            classification without a class count.
+    """
+    task = task_type.lower()
+    edge_out_channels = None
+    if task == "edge_regression":
+        edge_out_channels = hyperparameters.get(
+            "edge_out_channels"
+        ) or _edge_regression_target_width(sample_data)
+        if edge_out_channels is None:
+            raise DataCompatibilityError(
+                "edge_regression: no edge target (edge_y or edge_value) to size the output"
+            )
+    elif task == "edge_classification":
+        edge_out_channels = _class_count(hyperparameters, task_type)
+        if edge_out_channels is None:
+            raise DataCompatibilityError(
+                "edge_classification: no class count (num_classes); the data preparation "
+                "provides it"
+            )
+    decoder_method = hyperparameters.get("decoder_method") or (
+        "dot_product" if edge_out_channels is None else "hadamard_mlp"
+    )
+    measured_on = sample_data
+    if sample_data is not None and not uses_edge_features:
+        measured_on = sample_data.clone()
+        measured_on.edge_attr = None  # PyG removes the attribute
+    wrapper = EdgeLevelModelWrapper(
+        model,
+        task_type,
+        decoder_method,
+        edge_out_channels,
+        model_out_channels=hyperparameters.get("embedding_channels"),
+        sample_data=measured_on,
+    )
+    logger.info(
+        f"Edge decoder for {task_type}: {decoder_method}, "
+        f"{wrapper.embedding_channels} -> {edge_out_channels or 1}"
+    )
+    return wrapper
 
 
 # =============================================================================
@@ -1530,48 +1565,14 @@ class ModelFactory:
         #
         # CRITICAL: Skip wrapping when _skip_wrapper=True (used for ensemble models)
         elif self._is_edge_level_task(task_type) and not _skip_wrapper:
-            # Determine decoder method and output channels for edge_regression/edge_classification
-            decoder_method = processed_params.get("decoder_method", "dot_product")
-            edge_out_channels = None
-
-            # For edge_regression, use MLP decoder with multi-dimensional output
-            if task_type.lower() == "edge_regression":
-                # Get edge_out_channels from hyperparameters or from the edge target
-                edge_out_channels = processed_params.get("edge_out_channels")
-                if edge_out_channels is None:
-                    edge_out_channels = _edge_regression_target_width(sample_data)
-                    logger.info(
-                        f"Inferred edge_out_channels={edge_out_channels} from the edge target"
-                    )
-
-                # An MLP decoder for every edge regression: [edges, targets] for any number of
-                # targets, one included (a dot product of embeddings is a link score)
-                if edge_out_channels is not None:
-                    decoder_method = processed_params.get("decoder_method", "hadamard_mlp")
-                    logger.info(
-                        f"Using {decoder_method} decoder for edge_regression with {edge_out_channels} output channels"
-                    )
-
-            # For edge_classification, use MLP decoder with num_classes output channels
-            elif task_type.lower() == "edge_classification":
-                # The class count is num_classes (create_model_with_info injects the data
-                # preparation's class count there for edge classification); out_channels is
-                # the width of the node embeddings the decoder reads, never the class count.
-                edge_out_channels = _class_count(hyperparameters, task_type)
-                if edge_out_channels is None:
-                    # Default to 10 classes if not specified (DiscretizeTargets default)
-                    edge_out_channels = 10
-                    logger.warning(
-                        f"edge_classification: num_classes not specified, defaulting to {edge_out_channels}"
-                    )
-
-                # Use MLP decoder for classification (outputs class logits)
-                decoder_method = processed_params.get("decoder_method", "hadamard_mlp")
-                logger.info(
-                    f"Using {decoder_method} decoder for edge_classification with {edge_out_channels} output classes"
-                )
-
-            model = EdgeLevelModelWrapper(model, task_type, decoder_method, edge_out_channels)
+            settings = {**hyperparameters, **processed_params}
+            model = _edge_level_wrapper(
+                model,
+                task_type,
+                settings,
+                sample_data,
+                self._uses_edge_features(name, settings)[0],
+            )
             logger.info(f"Wrapped model for edge-level task: {task_type}")
 
         # Move to device if specified
@@ -1707,8 +1708,13 @@ class ModelFactory:
         pre_resolved_target_selection = None
         selected_out_channels = None
         original_out_channels_for_ts = None
+        # A selection chooses regression targets: classification has its one column (data
+        # preparation), link prediction no targets of its own (whether a bond exists)
+        selects_targets = target_selection_config is not None and task_type.lower() in (
+            REGRESSION_TASKS
+        )
 
-        if target_selection_config is not None and not is_classification:
+        if selects_targets:
             from .target_selection_config import TargetSelectionConfig
 
             # Parse target selection config
@@ -1741,12 +1747,14 @@ class ModelFactory:
                         f"[selected: {ts_config.resolved_names or ts_config.resolved_indices}]"
                     )
 
-            # Inject selected out_channels into hyperparameters for model creation
+            # Inject the selected width for model creation: the model's output, or for an
+            # edge-level task the edge decoder's (the model outputs node embeddings)
             if selected_out_channels is not None:
                 hyperparameters = dict(hyperparameters)
-                hyperparameters["out_channels"] = selected_out_channels
+                key = "edge_out_channels" if self._is_edge_level_task(task_type) else "out_channels"
+                hyperparameters[key] = selected_out_channels
                 logger.debug(
-                    f"Regression target selection: Injecting out_channels={selected_out_channels} "
+                    f"Regression target selection: Injecting {key}={selected_out_channels} "
                     f"into hyperparameters for model creation"
                 )
 
@@ -1774,20 +1782,12 @@ class ModelFactory:
                 "hyperparameters": {},
             }
 
-        # Determine if model is configured to use edge features
-        requires_edge_features = model_info.get("requires_edge_features", False)
-
-        # Dynamically detect edge dimension parameters from schema
-        schema = model_info.get("hyperparameters", {})
-        detected_edge_params = self._detect_edge_feature_params(schema)
-
-        # Check if any edge dimension parameter was configured (non-None value)
-        edge_dim_configured = any(
-            hyperparameters.get(param) is not None for param in detected_edge_params
+        # Whether the model uses edge features (the Trainer passes edge_attr only then)
+        uses_edge_features, detected_edge_params = self._uses_edge_features(
+            name, hyperparameters, model_info
         )
-
-        # Model uses edge features if it requires them OR if edge dims are configured
-        model_info["uses_edge_features"] = requires_edge_features or edge_dim_configured
+        requires_edge_features = model_info.get("requires_edge_features", False)
+        model_info["uses_edge_features"] = uses_edge_features
         model_info["detected_edge_params"] = detected_edge_params
 
         if model_info["uses_edge_features"]:
@@ -1832,7 +1832,10 @@ class ModelFactory:
                 f"Classification: Using num_classes_override={num_classes_override} as out_channels"
             )
 
-        # Strategy 1: Try to read from the model itself (most reliable for non-override cases)
+        # Strategy 1: Try to read from the model itself (most reliable for non-override cases);
+        # an edge-level model outputs its edge decoder's width (one score for link prediction)
+        if out_channels is None and isinstance(model, EdgeLevelModelWrapper):
+            out_channels = model.edge_out_channels or 1
         if out_channels is None:
             actual_model = model.model if hasattr(model, "model") else model
             if hasattr(actual_model, "out_channels") and actual_model.out_channels is not None:
@@ -1878,7 +1881,7 @@ class ModelFactory:
                 f"Using pre-resolved target selection: out_channels={out_channels}, "
                 f"original={original_out_channels}"
             )
-        elif target_selection_config is not None and not is_classification:
+        elif selects_targets:
             # ================================================================
             # SKIP for classification tasks: target_selection applies to
             # regression targets (multi-column), not class indices
@@ -2059,9 +2062,25 @@ class ModelFactory:
                 f"(model does not expose in_channels attribute)"
             )
 
+        # An edge-level model's decoder settings: its rebuild (no sample graph) builds the same
+        if isinstance(model, EdgeLevelModelWrapper):
+            for key, value in zip(
+                EDGE_HEAD_KEYS,
+                (model.edge_out_channels, model.embedding_channels, model.decoder_method),
+                strict=True,
+            ):
+                if value is not None:
+                    processed_hyperparams[key] = value
+                    extracted_params[key] = value
+
         # The output width the model was built with (an ensemble or a custom architecture does
-        # not expose it as an attribute): its rebuild from the checkpoint needs it
-        if "out_channels" not in processed_hyperparams and model_info.get("out_channels"):
+        # not expose it as an attribute): its rebuild from the checkpoint needs it. Not for an
+        # edge-level model: its output is the decoder's (recorded above), not its members'
+        if (
+            "out_channels" not in processed_hyperparams
+            and model_info.get("out_channels")
+            and not isinstance(model, EdgeLevelModelWrapper)
+        ):
             processed_hyperparams["out_channels"] = model_info["out_channels"]
             extracted_params["out_channels"] = f"{model_info['out_channels']} (built with)"
 
@@ -2093,6 +2112,22 @@ class ModelFactory:
             return validate_readout(value)
         except ValueError as exc:
             raise ModelValidationError(str(exc), model_name=name) from exc
+
+    def _uses_edge_features(
+        self,
+        name: str,
+        hyperparameters: dict[str, Any],
+        model_info: dict[str, Any] | None = None,
+    ) -> tuple[bool, list[str]]:
+        """Whether a model uses edge features, and its edge-dimension parameters.
+
+        It does when it requires them, or when one of its edge-dimension parameters (detected
+        from its schema) is set. The ``Trainer`` passes ``edge_attr`` to such a model only.
+        """
+        info = model_info if model_info is not None else (self.get_model_info(name) or {})
+        detected = self._detect_edge_feature_params(info.get("hyperparameters", {}))
+        configured = any(hyperparameters.get(param) is not None for param in detected)
+        return bool(info.get("requires_edge_features", False)) or configured, detected
 
     @staticmethod
     def _detect_edge_feature_params(hyperparameter_schema: dict[str, Any]) -> list[str]:
@@ -2612,53 +2647,16 @@ class ModelFactory:
         # infer this from the first model's configuration.
         # =====================================================================
         elif self._is_edge_level_task(task_type):
-            decoder_method = "dot_product"
-            edge_out_channels = None
-            model_out_channels = None
-
-            # Infer model_out_channels from first model in ensemble
-            # Edge-level models output hidden_channels embeddings
-            if "models" in config and config["models"]:
-                first_model_hparams = config["models"][0].get("hyperparameters", {})
-                model_out_channels = (
-                    first_model_hparams.get("out_channels")
-                    or first_model_hparams.get("hidden_channels")
-                    or 64  # Default hidden_channels
-                )
-                logger.debug(
-                    f"Inferred model_out_channels={model_out_channels} for edge-level ensemble"
-                )
-
-            if task_type.lower() == "edge_classification":
-                edge_out_channels = num_classes_override
-                if edge_out_channels is None:
-                    edge_out_channels = 10  # Default
-                    logger.warning(
-                        f"edge_classification ensemble: num_classes not specified, defaulting to {edge_out_channels}"
-                    )
-                decoder_method = "hadamard_mlp"
-                logger.info(
-                    f"Wrapping ensemble for edge_classification with {decoder_method} decoder ({edge_out_channels} classes)"
-                )
-
-            elif task_type.lower() == "edge_regression":
-                # One output per column of the edge target
-                edge_out_channels = _edge_regression_target_width(sample_data)
-                if edge_out_channels is not None:  # [edges, targets], one target included
-                    decoder_method = "hadamard_mlp"
-                logger.info(f"Wrapping ensemble for edge_regression with {decoder_method} decoder")
-
-            else:
-                # link_prediction uses dot_product decoder
-                logger.info(f"Wrapping ensemble for {task_type} with {decoder_method} decoder")
-
-            model = EdgeLevelModelWrapper(
+            # The members output node embeddings; the ensemble's edge decoder is built as a
+            # single model's, on the ensemble's measured embedding width
+            model = _edge_level_wrapper(
                 model,
                 task_type,
-                decoder_method,
-                edge_out_channels,
-                model_out_channels=model_out_channels,
+                {**hyperparameters, "num_classes": num_classes_override},
+                sample_data,
+                self._uses_edge_features("ensemble", hyperparameters)[0],
             )
+            logger.info(f"Wrapped ensemble for edge-level task: {task_type}")
 
         # Move to device
         if device is not None:

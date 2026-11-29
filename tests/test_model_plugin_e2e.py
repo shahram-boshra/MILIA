@@ -193,9 +193,10 @@ def test_plugin_model_outputs_embeddings_for_edge_tasks(example_models, task_typ
     """
     graphs = _graphs()
     num_classes = 3 if task_type == "edge_classification" else None
+    targets = {"edge_out_channels": 1} if task_type == "edge_regression" else {}
     model, _ = ModelFactory().create_model_with_info(
         "ExampleGNN",
-        {"hidden_channels": 16},
+        {"hidden_channels": 16, **targets},
         task_type,
         graphs[0],
         num_classes_override=num_classes,

@@ -401,6 +401,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   selection and the class count applied, the selection, the readout and the output width recorded for the
   checkpoint's rebuild. Ensembles trained with a configured selection before this release trained every target
   and should be retrained.
+- Edge regression and edge classification train in an ensemble. The edge decoder read node embeddings of a guessed
+  width (the first member's `out_channels` or `hidden_channels`, else 64), so an ensemble whose members output
+  another width failed on its first batch ("mat1 and mat2 shapes cannot be multiplied"). A single model and an
+  ensemble now share one edge decoder: its input width is measured on a sample graph with the inputs training
+  passes (or read from the checkpoint), and its output width, decoder and input width are recorded so the
+  checkpoint rebuilds it without a sample. A target selection for edge regression sizes the decoder's output (it
+  set the node embeddings' width), and an edge classification without a class count is refused instead of
+  defaulting to 10 classes.
 - A molecule built without an identifier (every coordinate-based dataset: ANI-1ccx, ANI-1x, ANI-2x, QDPi, QM40,
   rMD17, Wavefunction, XXMD, and any molecule whose entry lacks one) no longer stores its index label `molecule_<i>`
   as its SMILES. The label became the run's input example, packaging could not parse it ("Invalid SMILES:

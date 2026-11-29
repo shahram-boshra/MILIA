@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import logging
-
 import pytest
 import torch
 from torch_geometric.data import Batch, Data
 
+from milia_pipeline.exceptions import DataCompatibilityError
 from milia_pipeline.models.factory.model_factory import (
     ModelFactory,
     _edge_regression_target_width,
@@ -79,16 +78,12 @@ def test_edge_regression_outputs_one_column_per_target(mode, target_width):
     assert (out.size(-1) if out.dim() > 1 else 1) == target_width
 
 
-def test_edge_classification_without_num_classes_uses_the_default(caplog):
-    """No ``UnboundLocalError``: the documented default of 10 classes, with a warning."""
+def test_edge_classification_without_num_classes_is_refused():
+    """No class count, no head: a default of 10 classes would train a head whose width is not
+    the data's classes (cross-entropy accepts any width above the largest label)."""
     sample = _data(edge_y=torch.randint(0, 3, (NUM_EDGES,)))
-    with caplog.at_level(logging.WARNING):
-        model = ModelFactory().create_model(
-            "GCN", {"hidden_channels": 16}, "edge_classification", sample
-        )
-    out = model(sample.x, sample.edge_index)
-    assert out.shape == (NUM_EDGES, 10)
-    assert "num_classes not specified, defaulting to 10" in caplog.text
+    with pytest.raises(DataCompatibilityError, match="no class count"):
+        ModelFactory().create_model("GCN", {"hidden_channels": 16}, "edge_classification", sample)
 
 
 def test_edge_classification_with_num_classes_override():

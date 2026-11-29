@@ -119,6 +119,8 @@ def _checkpoint(tmp_path, task_type="graph_regression", names=("a", "b")):
             "hidden_channels": 8,
             "out_channels": 2,
             "num_layers": 2,
+            # an edge regression's two targets are its edge decoder's outputs
+            **({"edge_out_channels": 2} if task_type == "edge_regression" else {}),
         },
         task_type=task_type,
     )
