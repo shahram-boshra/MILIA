@@ -1,7 +1,8 @@
 """The MLflow model registry (deployment/registry.py, mlflow_pyfunc.py); needs the mlflow extra.
 
 The ``models.deployment.registry`` section is tested in test_deployment_settings_unit.py. Every test uses its own SQLite store (a copy of one migrated per session) and artifact folder under
-``tmp_path`` and runs with the process working directory in an empty folder, which must stay empty.
+``tmp_path`` and runs with the process working directory in an empty folder, which must stay empty
+(the ``migrated_store`` and ``empty_cwd`` fixtures of conftest.py).
 """
 
 from __future__ import annotations
@@ -31,43 +32,6 @@ CALIBRATION = {
     "n": 10,
     "quantiles": [0.5, 0.25],
 }
-
-
-@pytest.fixture(scope="session")
-def migrated_store(tmp_path_factory):
-    """One SQLite tracking store with MLflow's schema, created once per session.
-
-    A new store runs every MLflow migration (``SqlAlchemyStore`` → Alembic upgrade): ~40 s of
-    SQLite DDL and commits per store on a slow disk (profiled), paid once per store in real use
-    but once per test if each test starts from an empty file. Each test gets its own copy instead
-    (:func:`_store_copy`), so tests stay isolated; one test still creates a store from nothing.
-    """
-    path = tmp_path_factory.mktemp("mlflow-template") / "mlflow.db"
-    mlflow.MlflowClient(tracking_uri=f"sqlite:///{path}").search_experiments()
-    return path
-
-
-def _store_copy(template, destination):
-    """A consistent copy of a SQLite store (the sqlite3 backup API, not a file copy)."""
-    import sqlite3
-
-    with sqlite3.connect(template) as source, sqlite3.connect(destination) as target:
-        source.backup(target)
-    source.close()
-    target.close()
-
-
-@pytest.fixture
-def empty_cwd(tmp_path, monkeypatch, migrated_store):
-    """The working directory in an empty folder, which must stay empty, and a migrated store at
-    the default location (``<working_root_dir>/mlflow.db``, the working root being ``tmp_path``)."""
-    _store_copy(migrated_store, tmp_path / "mlflow.db")
-    cwd = tmp_path / "cwd"
-    cwd.mkdir()
-    monkeypatch.chdir(cwd)
-    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
-    yield cwd
-    assert sorted(p.name for p in cwd.iterdir()) == []
 
 
 def _checkpoint(
@@ -253,6 +217,38 @@ def test_a_request_outside_the_schema_is_refused_by_mlflow(tmp_path, empty_cwd):
     model = _load(_register(tmp_path, version))
     with pytest.raises(MlflowException, match="smiles"):
         model.predict(pd.DataFrame({"molecule": ["CCO"]}))
+
+
+def test_a_frame_of_both_kinds_leaves_the_other_kinds_values_empty():
+    """A SMILES row has no structure values and a structure row no SMILES: ``None``, which MLflow
+    accepts for an optional column (pandas' ``NaN`` it refuses); the charge, optional, is a
+    double, as MLflow advises for an integer column that may be missing."""
+    from milia_pipeline.models.deployment.mlflow_pyfunc import input_example, instances_from_frame
+
+    manifest = {
+        "signature": {"inputs": {"kinds": {"accepted": ["identifier", "structure"]}}},
+        "input_example": ["CCO"],
+        "structure_example": [
+            {"atomic_numbers": [8, 1, 1], "coordinates": [[0, 0, 0]] * 3, "charge": 0}
+        ],
+    }
+    frame = input_example(manifest)
+    assert frame.loc[0, "atomic_numbers"] is None and frame.loc[1, "smiles"] is None
+    assert frame.loc[1, "charge"] == 0.0
+    assert instances_from_frame(frame)[1]["charge"] == 0  # an integer again
+
+
+def test_a_charge_that_is_not_a_whole_number_is_refused():
+    import pandas as pd
+
+    from milia_pipeline.models.deployment.mlflow_pyfunc import instances_from_frame
+
+    frame = pd.DataFrame(
+        [[[8, 1, 1], [[0.0, 0.0, 0.0]] * 3, 0.5]],
+        columns=["atomic_numbers", "coordinates", "charge"],
+    )
+    with pytest.raises(ValueError, match="row 0: the charge 0.5 is not a whole number"):
+        instances_from_frame(frame)
 
 
 def test_a_node_level_model_gives_per_atom_arrays(tmp_path, empty_cwd):

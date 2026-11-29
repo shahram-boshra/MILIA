@@ -547,6 +547,52 @@ def tmp_working_dir(tmp_path):
 
 
 # ============================================================================
+# FIXTURE: migrated_store / empty_cwd — an MLflow store and an empty working directory
+# ============================================================================
+# Used by: the registry tests (test_deployment_registry_unit.py) and the dataset contract's registry
+# row (test_contract_dataset_serving.py). Without the mlflow extra, a test requesting them skips;
+# the other tests of its module still run.
+
+
+@pytest.fixture(scope="session")
+def migrated_store(tmp_path_factory):
+    """One SQLite tracking store with MLflow's schema, created once per session.
+
+    A new store runs every MLflow migration (``SqlAlchemyStore`` → Alembic upgrade): ~40 s of
+    SQLite DDL and commits per store on a slow disk (profiled), paid once per store in real use
+    but once per test if each test starts from an empty file. Each test gets its own copy instead
+    (:func:`_store_copy`), so tests stay isolated; one test still creates a store from nothing.
+    """
+    mlflow = pytest.importorskip("mlflow")  # a test that needs a store skips without the extra
+    path = tmp_path_factory.mktemp("mlflow-template") / "mlflow.db"
+    mlflow.MlflowClient(tracking_uri=f"sqlite:///{path}").search_experiments()
+    return path
+
+
+def _store_copy(template, destination):
+    """A consistent copy of a SQLite store (the sqlite3 backup API, not a file copy)."""
+    import sqlite3
+
+    with sqlite3.connect(template) as source, sqlite3.connect(destination) as target:
+        source.backup(target)
+    source.close()
+    target.close()
+
+
+@pytest.fixture
+def empty_cwd(tmp_path, monkeypatch, migrated_store):
+    """The working directory in an empty folder, which must stay empty, and a migrated store at
+    the default location (``<working_root_dir>/mlflow.db``, the working root being ``tmp_path``)."""
+    _store_copy(migrated_store, tmp_path / "mlflow.db")
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
+    yield cwd
+    assert sorted(p.name for p in cwd.iterdir()) == []
+
+
+# ============================================================================
 # FIXTURE 6: sample_mol_data — Synthetic molecular data dicts
 # ============================================================================
 # Scope: function (mutable dicts — tests may alter them).

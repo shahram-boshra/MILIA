@@ -9,10 +9,13 @@ package (format, SHA-256, featurization) as the server does.
 
 * ``smiles`` (string): an identifier instance, featurized as the training molecules were;
 * ``atomic_numbers`` (array of long), ``coordinates`` (array of ``[x, y, z]`` in ångström),
-  ``charge`` (long), ``identifier`` and ``identifier_type`` (string), ``name`` (string): a
-  structure instance, built with its given coordinates (``StructureInstance`` of :mod:`.serving`).
+  ``charge`` (double, a whole number: an optional integer column is a float column in pandas
+  once a row lacks it, so MLflow's guidance is to declare it double), ``identifier`` and
+  ``identifier_type`` (string), ``name`` (string): a structure instance, built with its given
+  coordinates (``StructureInstance`` of :mod:`.serving`).
 
-A row with a ``smiles`` value is a SMILES; any other row is a structure. MLflow checks every
+A row with a ``smiles`` value is a SMILES; any other row is a structure. A value a row does not
+have is ``None`` (a row of the other kind leaves those columns empty). MLflow checks every
 request against this schema (the model's signature) before :meth:`MiliaPackageModel.predict`.
 
 **Output** (one row per instance): one column per output (the target names, else
@@ -129,7 +132,10 @@ def pyfunc_signature(manifest: dict[str, Any]) -> Any:
         inputs += [
             ColSpec(Array(DataType.long), "atomic_numbers", required=not both),
             ColSpec(Array(Array(DataType.double)), "coordinates", required=not both),
-            ColSpec(DataType.long, "charge", required=False),
+            # optional, so it may be missing in a row: an integer column with a missing value is
+            # a float column in pandas, so MLflow's guidance is to declare it double (an integral
+            # value is required when given: ``instances_from_frame``)
+            ColSpec(DataType.double, "charge", required=False),
             ColSpec(DataType.string, "identifier", required=False),
             ColSpec(DataType.string, "identifier_type", required=False),
             ColSpec(DataType.string, "name", required=False),
@@ -157,7 +163,11 @@ def _accepted(manifest: dict[str, Any]) -> list[str]:
 
 def input_example(manifest: dict[str, Any]) -> pd.DataFrame:
     """The package's verified examples as a request frame: its SMILES input example and its
-    structure examples, for the kinds it serves."""
+    structure examples, for the kinds it serves.
+
+    A value a row does not have is ``None`` (an object column), never pandas' ``NaN``: MLflow
+    accepts ``None`` for an optional column, and a frame of both kinds has SMILES rows without
+    structure values and structure rows without a SMILES."""
     kinds = served_kinds(manifest)
     rows: list[dict[str, Any]] = []
     if IDENTIFIER in kinds:
@@ -170,7 +180,12 @@ def input_example(manifest: dict[str, Any]) -> pd.DataFrame:
     columns = ([SMILES_COLUMN] if IDENTIFIER in kinds else []) + (
         list(STRUCTURE_COLUMNS) if STRUCTURE in kinds else []
     )
-    return pd.DataFrame(rows, columns=columns)
+    for row in rows:
+        if row.get("charge") is not None:
+            row["charge"] = float(row["charge"])  # the column is double (see the signature)
+    return pd.DataFrame(
+        [[row.get(column) for column in columns] for row in rows], columns=columns, dtype=object
+    )
 
 
 def _missing(value: Any) -> bool:
@@ -196,7 +211,8 @@ def instances_from_frame(frame: pd.DataFrame) -> list[Any]:
     value, else a structure mapping of the row's structure columns (missing ones left out).
 
     Raises:
-        ValueError: A row holds neither a SMILES nor atomic numbers; the message names its index.
+        ValueError: A row holds neither a SMILES nor atomic numbers, or a charge that is not a
+            whole number; the message names its index.
     """
     instances: list[Any] = []
     for index, row in enumerate(frame.to_dict(orient="records")):
@@ -212,7 +228,12 @@ def instances_from_frame(frame: pd.DataFrame) -> list[Any]:
         if "atomic_numbers" not in fields:
             raise ValueError(f"row {index}: neither smiles nor atomic_numbers is given")
         if "charge" in fields:
-            fields["charge"] = int(fields["charge"])
+            charge = float(fields["charge"])
+            if not charge.is_integer():
+                raise ValueError(
+                    f"row {index}: the charge {fields['charge']!r} is not a whole number"
+                )
+            fields["charge"] = int(charge)
         instances.append(fields)
     return instances
 

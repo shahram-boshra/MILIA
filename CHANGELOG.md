@@ -418,6 +418,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   identifier keys and coordinate units come from the registered dataset class. A package trained before this
   release is served anywhere too, unless its dataset is in bohr or it records a heavy-atom filter: those read
   their factor or element table from `./configs` as before; retrain it to serve it elsewhere.
+- A package that serves both SMILES and structures registers. Its MLflow request example held SMILES rows and
+  structure rows in one frame, whose empty cells pandas filled with `NaN`, which MLflow's schema check refuses
+  (`atomic_numbers`, and `charge` declared an integer). The example leaves the other kind's values `None`, and the
+  optional `charge` column is a double (MLflow's guidance for an integer column that may be missing); a request
+  whose charge is not a whole number is refused naming its row. A registered model's signature changes: `charge`
+  is now a double; a client sending integers is unaffected.
 - A molecule built without an identifier (every coordinate-based dataset: ANI-1ccx, ANI-1x, ANI-2x, QDPi, QM40,
   rMD17, Wavefunction, XXMD, and any molecule whose entry lacks one) no longer stores its index label `molecule_<i>`
   as its SMILES. The label became the run's input example, packaging could not parse it ("Invalid SMILES:

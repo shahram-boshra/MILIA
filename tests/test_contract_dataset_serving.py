@@ -1,4 +1,5 @@
-"""Contract: every registered dataset's model trains, packages, and is served from its package alone.
+"""Contract: every registered dataset's model trains, packages, is served and registered from its
+package alone.
 
 Rows come from ``datasets.registry.list_all()``, so a dataset added later is covered without edits.
 Each dataset's molecules are built its own way (``StructureBuilder`` with its
@@ -11,7 +12,9 @@ inputs ``node_features_to_add`` appended to ``x`` as processing does), then:
   working directory (a package carries what serving reads: no ``configs/`` is consulted),
   predicts the package's own examples, one finite row per instance with the recorded output
   names; a model it cannot serve (one trained on dataset values such as DFT's per-atom ``Vesp``)
-  is refused at load, naming them.
+  is refused at load, naming them;
+- with MLflow installed, the published package registers, and the registered model, loaded in an
+  empty working directory, predicts the package's examples as the served package does.
 """
 
 from __future__ import annotations
@@ -108,3 +111,37 @@ def test_the_served_model_predicts_its_examples_or_is_refused_with_its_reason(
     names = served.output_names
     assert len(rows) == len(instances)
     assert all(len(row) == len(names) and all(math.isfinite(v) for v in row) for row in rows)
+
+
+def test_the_registered_model_predicts_what_the_package_predicts(trained, tmp_path, empty_cwd):
+    """Published, registered and loaded by MLflow from an empty working directory, the model
+    takes the package's examples (both kinds in one frame when it serves both) and predicts
+    what the served package predicts; a dataset-only model is not registered, with its reason."""
+    pytest.importorskip("mlflow")
+    import mlflow
+
+    from milia_pipeline.models.deployment.mlflow_pyfunc import input_example, output_columns
+    from milia_pipeline.models.deployment.package import publish_package
+    from milia_pipeline.models.deployment.registry import register_package
+    from milia_pipeline.models.deployment.serving import PackagedPredictor
+    from milia_pipeline.models.deployment.settings import RegistrySettings
+
+    _, root, inputs = trained
+    version = publish_package(root / "checkpoints" / "best.pt", tmp_path / "deployments")
+    result = register_package(version, RegistrySettings(enabled=True), tmp_path)
+    if inputs:  # it serves no request kind: skipped with the reason
+        assert result.version is None and "neither SMILES nor structure" in result.skipped
+        return
+    mlflow.set_tracking_uri(result.tracking_uri)
+    model = mlflow.pyfunc.load_model(f"models:/{result.model_name}@{result.alias}")
+    served = PackagedPredictor.from_package(version)
+    frame = input_example(served.manifest)
+    predicted = model.predict(frame)
+    instances = list(frame["smiles"].dropna()) if "smiles" in frame else []
+    instances += served.structure_example if served.serves_structures else []
+    rows, _, _ = served.predict_response(instances)
+    np.testing.assert_allclose(
+        predicted[output_columns(served.manifest)].to_numpy(dtype=float),
+        np.asarray(rows, dtype=float),
+        atol=1e-6,
+    )
