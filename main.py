@@ -3876,23 +3876,9 @@ def _run_standard_training(
 
         # 4. Create model via factory
         factory = get_factory()
-        from milia_pipeline.models.factory.model_factory import applied_readout
 
         # Initialize model_info to None (will be populated below based on mode)
         model_info = None
-
-        # Helper: Infer out_channels from sample data for graph-level tasks
-        def _infer_out_channels(sample_data, task_type):
-            """Infer output channels from sample data's y attribute."""
-            if hasattr(sample_data, "y") and sample_data.y is not None:
-                y = sample_data.y
-                if y.dim() == 0:  # Scalar (single target or class index)
-                    return 1
-                elif y.dim() == 1:  # Multi-target [num_targets]
-                    return y.size(0)
-                else:  # Higher dimensional
-                    return y.size(-1)
-            return 1  # Default fallback
 
         # Determine model creation parameters based on mode
         if mode == "custom":
@@ -3909,72 +3895,16 @@ def _run_standard_training(
             # Use train_data[0] as sample (after task-specific data prep)
             sample_data = train_data[0] if len(train_data) > 0 else dataset[0]
 
-            # ================================================================
-            # CLASSIFICATION FIX: Inject num_classes_override into hyperparameters
-            # ================================================================
-            # For classification custom models, inject out_channels so the
-            # architecture builder creates layers with correct output dimension.
-            #
-            # DYNAMIC: Uses num_classes_override from prepare_data_for_task
-            # PRODUCTION-READY: Ensures custom model has correct output dimension
-            # FUTURE-PROOF: Works with any custom architecture configuration
-            # ================================================================
-            custom_hyperparameters = {"architecture_config": architecture_config}
-            if num_classes_override is not None:
-                custom_hyperparameters["out_channels"] = num_classes_override
-                logger.info(
-                    f"Classification custom model: Injecting out_channels={num_classes_override} "
-                    f"(num_classes) into hyperparameters for model factory"
-                )
-
-            model = factory.create_model(
+            # The factory builds every mode's model and model_info alike: the target selection
+            # and the class count applied, the readout and the rebuild parameters recorded
+            model, model_info = factory.create_model_with_info(
                 name="custom",
-                hyperparameters=custom_hyperparameters,
+                hyperparameters={"architecture_config": architecture_config},
                 task_type=task_type,
                 sample_data=sample_data,
+                target_selection_config=target_selection_config,
+                num_classes_override=num_classes_override,
             )
-
-            # ================================================================
-            # FIX 22: CREATE COMPLETE model_info FOR CHECKPOINT COMPATIBILITY
-            # ================================================================
-            # PROBLEM: Minimal model_info was missing 'name' and 'hyperparameters_values'
-            #          which callbacks.py requires for checkpoint['hyper_parameters']
-            #          (line 549: 'model_name': trainer.model_info.get('name'))
-            #          causing model_loader.py to fail with:
-            #          "model_name is required but not found in checkpoint"
-            #
-            # DYNAMIC: Uses the same field names as create_model_with_info()
-            # PRODUCTION-READY: Enables post_training.load_model() to work
-            # FUTURE-PROOF: Consistent structure for all model modes
-            # ================================================================
-            is_classification = "classification" in task_type.lower()
-            # For classification, use num_classes_override; otherwise infer from sample data
-            if is_classification and num_classes_override is not None:
-                out_channels = num_classes_override
-            else:
-                out_channels = _infer_out_channels(sample_data, task_type)
-
-            # Extract in_channels from sample_data for checkpoint recreation
-            in_channels = None
-            if sample_data is not None and hasattr(sample_data, "x") and sample_data.x is not None:
-                in_channels = sample_data.x.size(-1)
-
-            # Build hyperparameters_values with all info needed for model recreation
-            custom_hyperparams_for_checkpoint = dict(custom_hyperparameters)
-            if in_channels is not None:
-                custom_hyperparams_for_checkpoint["in_channels"] = in_channels
-            custom_hyperparams_for_checkpoint["out_channels"] = out_channels
-
-            model_info = {
-                "name": "custom",  # CRITICAL: Required by callbacks.py line 549
-                "task_type": task_type,
-                "is_classification": is_classification,
-                "out_channels": out_channels,
-                "uses_edge_features": False,  # Custom model handles edge features internally
-                "target_selection": None,  # Custom doesn't support target selection yet
-                "hyperparameters_values": custom_hyperparams_for_checkpoint,  # CRITICAL: Required for model recreation
-                "wrapper_info": {},  # For consistency with create_model_with_info()
-            }
         elif mode == "ensemble":
             # Ensemble mode
             ensemble_config_path = getattr(args, "ensemble_config", None)
@@ -3989,9 +3919,6 @@ def _run_standard_training(
             # Use train_data[0] as sample (after task-specific data prep)
             sample_data = train_data[0] if len(train_data) > 0 else dataset[0]
 
-            # ================================================================
-            # CLASSIFICATION FIX: Inject num_classes_override into hyperparameters
-            # ================================================================
             # For node/graph classification ensembles, each individual model needs
             # the correct out_channels (num_classes) to produce the right output shape.
             # The factory extracts num_classes_override from hyperparameters['out_channels']
@@ -4010,76 +3937,17 @@ def _run_standard_training(
             ensemble_hyperparameters = _with_readout(
                 "ensemble", {"ensemble_config": ensemble_config}
             )
-            is_edge_classification = task_type.lower() == "edge_classification"
-
-            # For edge_classification: DON'T inject out_channels into model hyperparameters
-            # Models output embeddings; the EdgeLevelModelWrapper decoder outputs num_classes
-            # For other classification tasks: inject out_channels so models output class logits
-            if num_classes_override is not None and not is_edge_classification:
-                ensemble_hyperparameters["out_channels"] = num_classes_override
-                logger.info(
-                    f"Classification ensemble: Injecting out_channels={num_classes_override} "
-                    f"(num_classes) into hyperparameters for model factory"
-                )
-            elif num_classes_override is not None and is_edge_classification:
-                # For edge_classification, pass num_classes to factory for EdgeLevelModelWrapper's decoder
-                # but DON'T set out_channels in ensemble_hyperparameters (models output embeddings)
-                # Use 'num_classes' key which factory will use for edge_out_channels in wrapper
-                ensemble_hyperparameters["num_classes"] = num_classes_override
-                logger.info(
-                    f"edge_classification ensemble: NOT injecting out_channels into model hyperparameters. "
-                    f"Models will output embeddings; EdgeLevelModelWrapper decoder will output {num_classes_override} classes."
-                )
-
-            model = factory.create_model(
+            # The factory builds every mode's model and model_info alike: the target selection
+            # (it set no output width for an ensemble before) and the class count applied, the
+            # readout and the rebuild parameters recorded
+            model, model_info = factory.create_model_with_info(
                 name="ensemble",
                 hyperparameters=ensemble_hyperparameters,
                 task_type=task_type,
                 sample_data=sample_data,
+                target_selection_config=target_selection_config,
+                num_classes_override=num_classes_override,
             )
-
-            # ================================================================
-            # FIX 22: CREATE COMPLETE model_info FOR CHECKPOINT COMPATIBILITY
-            # ================================================================
-            # PROBLEM: Minimal model_info was missing 'name' and 'hyperparameters_values'
-            #          which callbacks.py requires for checkpoint['hyper_parameters']
-            #          (line 549: 'model_name': trainer.model_info.get('name'))
-            #          causing model_loader.py to fail with:
-            #          "model_name is required but not found in checkpoint"
-            #
-            # DYNAMIC: Uses the same field names as create_model_with_info()
-            # PRODUCTION-READY: Enables post_training.load_model() to work
-            # FUTURE-PROOF: Consistent structure for all model modes
-            # ================================================================
-            is_classification = "classification" in task_type.lower()
-            # For classification, use num_classes_override; otherwise infer from sample data
-            if is_classification and num_classes_override is not None:
-                out_channels = num_classes_override
-            else:
-                out_channels = _infer_out_channels(sample_data, task_type)
-
-            # Extract in_channels from sample_data for checkpoint recreation
-            in_channels = None
-            if sample_data is not None and hasattr(sample_data, "x") and sample_data.x is not None:
-                in_channels = sample_data.x.size(-1)
-
-            # Build hyperparameters_values with all info needed for model recreation
-            ensemble_hyperparams_for_checkpoint = dict(ensemble_hyperparameters)
-            if in_channels is not None:
-                ensemble_hyperparams_for_checkpoint["in_channels"] = in_channels
-            ensemble_hyperparams_for_checkpoint["out_channels"] = out_channels
-
-            model_info = {
-                "name": "ensemble",  # CRITICAL: Required by callbacks.py line 549
-                "task_type": task_type,
-                "is_classification": is_classification,
-                "out_channels": out_channels,
-                "uses_edge_features": False,  # Ensemble uses inner model edge handling
-                "target_selection": None,  # Ensemble doesn't support target selection yet
-                "hyperparameters_values": ensemble_hyperparams_for_checkpoint,  # CRITICAL: Required for model recreation
-                "wrapper_info": {},  # For consistency with create_model_with_info()
-                "readout": applied_readout(model),
-            }
 
         else:
             # Single model mode (default)

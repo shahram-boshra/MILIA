@@ -394,6 +394,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `models.selection.target_selection` applies to an ensemble (the shipped mode) and a custom architecture as to a
+  single model. Standard training built their `model_info` by hand with no target selection: an ensemble configured
+  with `properties: ["Etot"]` trained all the targets (7 on the DFT sample) and recorded them, while HPO, which
+  builds every model through the model factory, applied the selection. Every mode is now built by the factory: the
+  selection and the class count applied, the selection, the readout and the output width recorded for the
+  checkpoint's rebuild. Ensembles trained with a configured selection before this release trained every target
+  and should be retrained.
 - A molecule built without an identifier (every coordinate-based dataset: ANI-1ccx, ANI-1x, ANI-2x, QDPi, QM40,
   rMD17, Wavefunction, XXMD, and any molecule whose entry lacks one) no longer stores its index label `molecule_<i>`
   as its SMILES. The label became the run's input example, packaging could not parse it ("Invalid SMILES:

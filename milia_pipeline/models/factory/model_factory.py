@@ -2059,6 +2059,12 @@ class ModelFactory:
                 f"(model does not expose in_channels attribute)"
             )
 
+        # The output width the model was built with (an ensemble or a custom architecture does
+        # not expose it as an attribute): its rebuild from the checkpoint needs it
+        if "out_channels" not in processed_hyperparams and model_info.get("out_channels"):
+            processed_hyperparams["out_channels"] = model_info["out_channels"]
+            extracted_params["out_channels"] = f"{model_info['out_channels']} (built with)"
+
         # Log extracted parameters at INFO level for visibility
         if extracted_params:
             param_str = ", ".join(f"{k}={v}" for k, v in extracted_params.items())
