@@ -66,9 +66,13 @@ def create_rdkit_mol(
     molecule_index: int | None = None,
     mol_id_type: str = "inchi",
     molecular_charge: int = 0,
+    bohr_to_angstrom: float | None = None,
 ) -> Chem.Mol:
     """
     Creates an RDKit molecule using handler-determined strategy.
+
+    ``bohr_to_angstrom``: the factor a trained model's molecules were built with (its
+    ``molecule_creation`` record) for a dataset in bohr; ``None`` reads the configuration's.
 
     DYNAMIC STRATEGY SELECTION:
     The handler determines which molecule creation approach to use based on
@@ -172,6 +176,7 @@ def create_rdkit_mol(
             context=context,
             logger=logger,
             molecule_index=molecule_index,
+            bohr_to_angstrom=bohr_to_angstrom,
         )
 
     else:
@@ -528,6 +533,7 @@ def _create_molecule_coordinate_based(
     context: str,
     logger: logging.Logger,
     molecule_index: int | None,
+    bohr_to_angstrom: float | None = None,
 ) -> Chem.Mol:
     """
     Create molecule by inferring connectivity from coordinates.
@@ -566,11 +572,19 @@ def _create_molecule_coordinate_based(
     # PEP 562 caching/bypass quirk that made this call-site non-isolated when
     # the surrounding test suite mutated config state. See get_bohr_to_angstrom
     # docstring in milia_pipeline.config.config_constants for full rationale.
-    from milia_pipeline.config.config_constants import get_bohr_to_angstrom, get_handler_constants
+    from milia_pipeline.config.config_constants import (
+        get_bohr_to_angstrom,
+        get_handler_coordinate_units_dynamic,
+    )
 
-    handler_constants = get_handler_constants(dataset_type)
-    coord_units = handler_constants.get("coordinate_units", "angstrom")
-    conversion_factor = get_bohr_to_angstrom() if coord_units == "bohr" else 1.0
+    # The registered dataset class declares its units (no configuration read)
+    coord_units = get_handler_coordinate_units_dynamic(dataset_type)
+    if coord_units != "bohr":
+        conversion_factor = 1.0
+    else:
+        conversion_factor = (
+            bohr_to_angstrom if bohr_to_angstrom is not None else get_bohr_to_angstrom()
+        )
 
     logger.debug(
         f"{context}: Starting coordinate-based RDKit mol creation "

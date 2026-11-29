@@ -289,6 +289,13 @@ class StructureBuilder:
         self.coordinate_units = molecule_creation["coordinate_units"]
         self.charges = list(molecule_creation["charges"])
         self.switches = dict(molecule_creation["featurization"])
+        # The factor the training molecules were converted with (recorded for a dataset in bohr;
+        # a record written before it was recorded falls back to the configuration's)
+        self.bohr_to_angstrom = molecule_creation.get("bohr_to_angstrom")
+        if self.coordinate_units == "bohr" and self.bohr_to_angstrom is None:
+            from milia_pipeline.config.config_constants import get_bohr_to_angstrom
+
+            self.bohr_to_angstrom = get_bohr_to_angstrom()
 
         dataset_config = DatasetConfig(dataset_type=self.dataset_type)
         filter_config = FilterConfig()
@@ -303,13 +310,12 @@ class StructureBuilder:
             processing_config=processing_config,
             logger=self.logger,
             structural_features_config=dict(structural_features_config or {}),
+            featurization=self.switches,  # the record, not the serving directory's configuration
+            bohr_to_angstrom=self.bohr_to_angstrom,
         )
-        if self.coordinate_units == "bohr":
-            from milia_pipeline.config.config_constants import get_bohr_to_angstrom
-
-            self._from_angstrom = 1.0 / get_bohr_to_angstrom()
-        else:
-            self._from_angstrom = 1.0
+        self._from_angstrom = (
+            1.0 / self.bohr_to_angstrom if self.coordinate_units == "bohr" else 1.0
+        )
 
     def build(self, structures: Sequence[StructureInput]) -> list[Any]:
         """The graphs of ``structures``, in order.

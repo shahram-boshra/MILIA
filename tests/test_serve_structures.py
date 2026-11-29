@@ -31,7 +31,7 @@ from milia_pipeline.molecules.molecule_filters import input_filter_refusals
 from milia_pipeline.molecules.structure_inputs import StructureBuilder, StructureInput
 
 FEATURES = {"atom": ["degree", "hybridization", "is_aromatic"], "bond": ["bond_type"]}
-NO_FILTERS = {"max_atoms": None, "min_atoms": None, "heavy_atom_filter": None}
+NO_FILTERS = {"max_atoms": None, "min_atoms": None, "heavy_atom_filter": None, "symbols_to_z": None}
 WATER = StructureInput.create(
     [8, 1, 1], [[0.0, 0.0, 0.1173], [0.0, 0.7572, -0.4692], [0.0, -0.7572, -0.4692]], charge=0
 )
@@ -57,11 +57,13 @@ def test_the_record_holds_the_configured_structural_filters():
     record = input_filters_record(
         FilterConfig(max_atoms=50, heavy_atom_filter={"mode": "include", "atoms": ["C", "O"]})
     )
+    symbols_to_z = record.pop("symbols_to_z")  # the element table, for serving without configs
     assert record == {
         "max_atoms": 50,
         "min_atoms": None,
         "heavy_atom_filter": {"mode": "include", "atoms": ["C", "O"]},
     }
+    assert symbols_to_z["C"] == 6 and symbols_to_z["O"] == 8
     assert input_filters_record(FilterConfig()) == NO_FILTERS
     json.dumps(input_filters_record())  # the global configuration's, JSON for the checkpoint
 

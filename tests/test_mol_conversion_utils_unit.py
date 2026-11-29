@@ -318,14 +318,14 @@ class TestCreateRdkitMolStrategyRouting(unittest.TestCase):
     @patch("milia_pipeline.molecules.mol_conversion_utils.validate_molecular_structure")
     @patch("milia_pipeline.molecules.mol_conversion_utils.Chem")
     @patch("milia_pipeline.molecules.mol_conversion_utils.rdDetermineBonds")
-    @patch("milia_pipeline.config.config_constants.get_handler_constants")
+    @patch("milia_pipeline.config.config_constants.get_handler_coordinate_units_dynamic")
     @patch("milia_pipeline.config.config_constants.get_bohr_to_angstrom")
     @patch("milia_pipeline.molecules.mol_conversion_utils.create_handler_error_context")
     def test_strategy_coordinate_based_uses_rdDetermineBonds(
         self,
         mock_context,
         mock_get_bohr,
-        mock_get_constants,
+        mock_get_units,
         mock_determine_bonds,
         mock_chem,
         mock_validate_structure,
@@ -338,7 +338,7 @@ class TestCreateRdkitMolStrategyRouting(unittest.TestCase):
         mock_handler.get_molecular_charge.return_value = 0
 
         mock_validate_structure.return_value = (self.valid_atomic_numbers, self.valid_coordinates)
-        mock_get_constants.return_value = {"coordinate_units": "angstrom"}
+        mock_get_units.return_value = "angstrom"
         # CODATA 2022 Bohr-to-Angstrom conversion factor (~0.529177249).
         # Patched so the test does not depend on _CONSTANTS_CACHE / _TEMP_CONFIG
         # state left by other tests in the suite. The angstrom branch above
@@ -375,14 +375,14 @@ class TestCreateRdkitMolStrategyRouting(unittest.TestCase):
     @patch("milia_pipeline.molecules.mol_conversion_utils.validate_molecular_structure")
     @patch("milia_pipeline.molecules.mol_conversion_utils.Chem")
     @patch("milia_pipeline.molecules.mol_conversion_utils.rdDetermineBonds")
-    @patch("milia_pipeline.config.config_constants.get_handler_constants")
+    @patch("milia_pipeline.config.config_constants.get_handler_coordinate_units_dynamic")
     @patch("milia_pipeline.config.config_constants.get_bohr_to_angstrom")
     @patch("milia_pipeline.molecules.mol_conversion_utils.create_handler_error_context")
     def test_coordinate_based_with_bohr_units_converts_to_angstrom(
         self,
         mock_context,
         mock_get_bohr,
-        mock_get_constants,
+        mock_get_units,
         mock_determine_bonds,
         mock_chem,
         mock_validate_structure,
@@ -406,7 +406,7 @@ class TestCreateRdkitMolStrategyRouting(unittest.TestCase):
 
         mock_validate_structure.return_value = (self.valid_atomic_numbers, bohr_coordinates)
         # Return Bohr units - should trigger conversion
-        mock_get_constants.return_value = {"coordinate_units": "bohr"}
+        mock_get_units.return_value = "bohr"
         # CODATA 2022 Bohr-to-Angstrom conversion factor (~0.529177249).
         # This branch IS exercised by the test (coord_units == "bohr"), so the
         # mocked return value is multiplied into the XYZ block coordinates.
@@ -434,8 +434,8 @@ class TestCreateRdkitMolStrategyRouting(unittest.TestCase):
         )
 
         self.assertIsNotNone(result)
-        # Verify get_handler_constants was called with dataset type
-        mock_get_constants.assert_called_with("Wavefunction")
+        # The units are the registered dataset class's (no configuration read)
+        mock_get_units.assert_called_with("Wavefunction")
 
     @patch("milia_pipeline.molecules.mol_conversion_utils.validate_handler_for_conversion")
     @patch("milia_pipeline.molecules.mol_conversion_utils.validate_molecular_structure")
@@ -469,14 +469,14 @@ class TestCreateRdkitMolStrategyRouting(unittest.TestCase):
     @patch("milia_pipeline.molecules.mol_conversion_utils.validate_molecular_structure")
     @patch("milia_pipeline.molecules.mol_conversion_utils.Chem")
     @patch("milia_pipeline.molecules.mol_conversion_utils.rdDetermineBonds")
-    @patch("milia_pipeline.config.config_constants.get_handler_constants")
+    @patch("milia_pipeline.config.config_constants.get_handler_coordinate_units_dynamic")
     @patch("milia_pipeline.config.config_constants.get_bohr_to_angstrom")
     @patch("milia_pipeline.molecules.mol_conversion_utils.create_handler_error_context")
     def test_coordinate_based_with_molecular_charge(
         self,
         mock_context,
         mock_get_bohr,
-        mock_get_constants,
+        mock_get_units,
         mock_determine_bonds,
         mock_chem,
         mock_validate_structure,
@@ -489,7 +489,7 @@ class TestCreateRdkitMolStrategyRouting(unittest.TestCase):
         mock_handler.get_molecular_charge.return_value = -1  # Charged molecule
 
         mock_validate_structure.return_value = (self.valid_atomic_numbers, self.valid_coordinates)
-        mock_get_constants.return_value = {"coordinate_units": "angstrom"}
+        mock_get_units.return_value = "angstrom"
         # CODATA 2022 Bohr-to-Angstrom conversion factor (~0.529177249).
         # Patched so the test does not depend on _CONSTANTS_CACHE / _TEMP_CONFIG
         # state left by other tests in the suite. The angstrom branch above

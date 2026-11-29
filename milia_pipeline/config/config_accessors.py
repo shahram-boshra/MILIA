@@ -4519,12 +4519,11 @@ def get_identifier_keys(dataset_type: str | None = None) -> list[tuple[str, str]
     """
     Get molecular identifier keys for a dataset type.
 
-    Extracts identifier keys from handler constants configuration.
-    This is a convenience accessor that wraps get_handler_constants().
+    The registered dataset class declares them (``get_identifier_keys()``): no configuration is
+    read, so a model's molecules are built the same way wherever it is served.
 
     Identifier keys define which NPZ keys to use for molecular identification
-    and in what priority order. These are defined in HANDLER_IDENTIFIER_KEYS
-    in config_constants.py.
+    and in what priority order.
 
     Args:
         dataset_type: Optional dataset type. If None, uses get_dataset_type()
@@ -4546,20 +4545,26 @@ def get_identifier_keys(dataset_type: str | None = None) -> list[tuple[str, str]
     if dataset_type is None:
         dataset_type = get_dataset_type()
 
-    from milia_pipeline.config.config_constants import get_handler_constants
+    from milia_pipeline.config.config_constants import (
+        get_handler_identifier_keys_dynamic,
+        get_supported_handler_types,
+        is_handler_type_supported,
+    )
 
+    if not is_handler_type_supported(dataset_type):
+        raise HandlerNotAvailableError(
+            f"Handler type '{dataset_type}' is not supported",
+            requested_dataset_type=dataset_type,
+            available_types=get_supported_handler_types(),
+        )
     try:
-        handler_constants = get_handler_constants(dataset_type)
-        return handler_constants.get("identifier_keys", [])
-    except (HandlerNotAvailableError, HandlerConfigurationError):
-        # Re-raise handler-specific exceptions
-        raise
+        return get_handler_identifier_keys_dynamic(dataset_type)
     except Exception as e:
         raise HandlerConfigurationError(
             message=f"Failed to get identifier keys for dataset type '{dataset_type}'",
             handler_type=dataset_type,
             config_validation_errors=[str(e)],
-            details=f"Error accessing handler constants: {type(e).__name__}: {str(e)}",
+            details=f"Error reading the registered dataset class: {type(e).__name__}: {str(e)}",
         ) from e
 
 

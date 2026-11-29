@@ -309,6 +309,7 @@ def test_a_qm_model_packages_but_is_neither_served_nor_exported(tmp_path):
 @pytest.mark.parametrize("dataset_type", sorted(registry.list_all()))
 def test_molecule_creation_is_recorded_for_every_registered_dataset(dataset_type):
     """Read from the dataset class, so a dataset registered later is recorded the same way."""
+    from milia_pipeline.config.config_constants import get_bohr_to_angstrom
     from milia_pipeline.molecules.featurization_record import (
         creation_switches,
         molecule_creation_record,
@@ -321,6 +322,10 @@ def test_molecule_creation_is_recorded_for_every_registered_dataset(dataset_type
         "strategy": dataset_class.get_molecule_creation_strategy(),
         "identifier_keys": [list(pair) for pair in dataset_class.get_identifier_keys()],
         "coordinate_units": dataset_class.get_coordinate_units(),
+        # the factor of a dataset in bohr, for serving without a configuration
+        "bohr_to_angstrom": (
+            get_bohr_to_angstrom() if dataset_class.get_coordinate_units() == "bohr" else None
+        ),
         "charges": None,  # no graphs given: unknown
         "featurization": creation_switches(),  # the converter switches of this configuration
     }

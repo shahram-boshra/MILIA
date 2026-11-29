@@ -386,6 +386,13 @@ class MoleculeDataConverter:
     - Integration with graph_transforms module
     """
 
+    # Defaults of the settings ``__init__`` takes (a converter built without it, as the creation
+    # step's tests do, builds as processing does: from the configuration)
+    _featurization: dict[str, bool] | None = None
+    _recorded_bohr_to_angstrom: float | None = None
+    _har2ev: float | None = None
+    _heavy_atom_symbols_to_z: dict[str, int] | None = None
+
     def __init__(
         self,
         handler: Optional["DatasetHandler"] = None,
@@ -399,9 +406,20 @@ class MoleculeDataConverter:
         har2ev: int | float | None = None,
         heavy_atom_symbols_to_z: dict[str, int] | None = None,
         dataset_handler: Optional["DatasetHandler"] = None,
+        featurization: dict[str, bool] | None = None,
+        bohr_to_angstrom: float | None = None,
     ):
         """
         Initialize the MoleculeDataConverter with enhanced configuration container support.
+
+        ``featurization`` is a trained model's record of the switches its molecules were built
+        with (``data_info.molecule_creation.featurization``: ``structural_features``,
+        ``pass_coordinates``, ``stereochemistry``, ``stereochemistry_cleanup``). With it, the
+        converter builds structure inputs from that record and ``structural_features_config``
+        alone and reads no configuration file: a package is served the same way from any working
+        directory (``structure_inputs.StructureBuilder``). Without it, the settings come from the
+        loaded configuration (processing). ``bohr_to_angstrom``: the record's factor for a dataset
+        in bohr (``None``: the configuration's).
 
         MIGRATED: Handler-Based Pattern Development - Enhanced error handling with handler-specific exceptions.
         Uses configuration containers (DatasetConfig, FilterConfig, ProcessingConfig).
@@ -462,12 +480,16 @@ class MoleculeDataConverter:
         self.logger = logger or logging.getLogger(__name__)
 
         # Initialize configuration parameters with defaults
+        self._featurization = dict(featurization) if featurization is not None else None
+        self._recorded_bohr_to_angstrom = bohr_to_angstrom
         self.structural_features_config = (
-            structural_features_config or get_dataset_appropriate_structural_features()
+            dict(structural_features_config or {})
+            if self._featurization is not None
+            else structural_features_config or get_dataset_appropriate_structural_features()
         )
         self.atomic_energies_hartree = atomic_energies_hartree
-        self.har2ev = har2ev or get_har2ev()
-        self.heavy_atom_symbols_to_z = heavy_atom_symbols_to_z or get_heavy_atom_symbols_to_z()
+        self._har2ev = har2ev
+        self._heavy_atom_symbols_to_z = heavy_atom_symbols_to_z
 
         # Validate configuration containers before using them
         self._validate_config_containers(dataset_config, filter_config, processing_config)
@@ -477,9 +499,12 @@ class MoleculeDataConverter:
         self._filter_config = filter_config or create_filter_config_from_global()
         self._processing_config = processing_config or create_processing_config_from_global()
 
-        # Transformation configuration integration
+        # Transformation configuration integration (structure inputs: the predictor applies the
+        # model's recorded transforms; the converter applies none)
         self._transformation_config = (
-            transformation_config or self._create_transformation_config_safe()
+            transformation_config
+            if transformation_config is not None or self._featurization is not None
+            else self._create_transformation_config_safe()
         )
 
         # Enhanced configuration validation with handler-specific exceptions
@@ -499,12 +524,22 @@ class MoleculeDataConverter:
         self.dataset_type = self._dataset_config.dataset_type
 
         # Enhanced structural features configuration
-        self.is_structural_features_enabled = is_structural_features_enabled()
-        self.charge_handling_config = get_charge_handling_config()
-        self.geometric_features_config = get_geometric_features_config()
-        self.stereochemistry_config = get_stereochemistry_config()
-
-        self._validate_converter_configuration()
+        if self._featurization is not None:  # the trained model's record, no configuration read
+            self.is_structural_features_enabled = bool(self._featurization["structural_features"])
+            self.charge_handling_config = {}
+            self.geometric_features_config = {}
+            self.stereochemistry_config = {
+                "assign_stereochemistry": bool(self._featurization["stereochemistry"]),
+                "cleanup_stereochemistry": bool(self._featurization["stereochemistry_cleanup"]),
+            }
+        else:
+            self.is_structural_features_enabled = is_structural_features_enabled()
+            self.charge_handling_config = get_charge_handling_config()
+            self.geometric_features_config = get_geometric_features_config()
+            self.stereochemistry_config = get_stereochemistry_config()
+            # The configuration's selection is validated where it is used (processing); a
+            # recorded featurization was validated when its model was trained
+            self._validate_converter_configuration()
         self.logger.debug(f"MoleculeDataConverter initialized for {self.dataset_type} dataset type")
         if not RDKIT_AVAILABLE:
             self.logger.warning(
@@ -588,6 +623,22 @@ class MoleculeDataConverter:
         # Initialize components if available
         if self._enhanced_transform_available:
             self._initialize_transformation_components()
+
+    @property
+    def har2ev(self) -> float:
+        """Hartree-to-eV factor: the injected value, else ``global_constants.har2ev`` (read when
+        first used, not at construction)."""
+        if self._har2ev is None:
+            self._har2ev = get_har2ev()
+        return self._har2ev
+
+    @property
+    def heavy_atom_symbols_to_z(self) -> dict[str, int]:
+        """Element table: the injected one, else ``heavy_atom_symbols_to_z`` of the
+        configuration (read when first used, not at construction)."""
+        if self._heavy_atom_symbols_to_z is None:
+            self._heavy_atom_symbols_to_z = get_heavy_atom_symbols_to_z()
+        return self._heavy_atom_symbols_to_z
 
     def _create_transformation_config_safe(self) -> TransformationConfig | None:
         """
@@ -2509,6 +2560,7 @@ class MoleculeDataConverter:
                 mol_id_type=mol_id_type,
                 handler=self._dataset_handler,
                 molecular_charge=molecular_charge,
+                bohr_to_angstrom=self._recorded_bohr_to_angstrom,
             )
 
             # Original direct PyG data creation
@@ -2696,6 +2748,7 @@ class MoleculeDataConverter:
                 molecule_index=current_mol_index,
                 mol_id_type=mol_id_type,
                 molecular_charge=molecular_charge,
+                bohr_to_angstrom=self._recorded_bohr_to_angstrom,
             )
 
             # Prepare enhanced data for milia integration

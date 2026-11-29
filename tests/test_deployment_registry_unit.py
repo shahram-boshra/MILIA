@@ -21,6 +21,7 @@ from milia_pipeline.models.deployment.settings import DeploymentSettings, Regist
 mlflow = pytest.importorskip("mlflow")
 
 REPO = Path(__file__).resolve().parents[1]
+
 # A training commit in the form git records (40 hex digits); repeated, as in the package tests, so it is
 # plainly test data rather than a high-entropy string a secret scanner flags
 TRAINING_COMMIT = "c" * 40
@@ -271,19 +272,18 @@ def test_a_node_level_model_gives_per_atom_arrays(tmp_path, empty_cwd):
     assert [list(z) for z in frame["atomic_numbers"]] == atoms
 
 
-def test_a_structure_model_takes_structures(tmp_path, monkeypatch):
-    # Structure inputs are built with the dataset's configuration, read from ./configs (F105)
-    monkeypatch.chdir(REPO)
-    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
+def test_a_structure_model_takes_structures(tmp_path, empty_cwd, monkeypatch):
+    # The checkpoint is written where training runs (the project, its configs); the package is
+    # published, registered and served from an empty directory: from its record alone
     import pandas as pd
     from test_serve_structures import AMMONIA, STRUCTURE_ONLY, WATER, _data_info
     from test_serve_structures import _checkpoint as structure_checkpoint
 
     examples = [WATER.to_dict(), AMMONIA.to_dict()]
-    version = publish_package(
-        structure_checkpoint(tmp_path, _data_info(sources=STRUCTURE_ONLY), examples),
-        tmp_path / "deployments",
-    )
+    with monkeypatch.context() as project:
+        project.chdir(REPO)
+        checkpoint = structure_checkpoint(tmp_path, _data_info(sources=STRUCTURE_ONLY), examples)
+    version = publish_package(checkpoint, tmp_path / "deployments")
     model = _load(_register(tmp_path, version))
     signature = model.metadata.signature
     assert "smiles" not in signature.inputs.input_names()

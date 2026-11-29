@@ -971,7 +971,10 @@ def apply_atom_count_filters(
 
 
 def apply_heavy_atom_filters(
-    pyg_data: Data, filter_config: FilterConfig | None = None, logger: logging.Logger | None = None
+    pyg_data: Data,
+    filter_config: FilterConfig | None = None,
+    logger: logging.Logger | None = None,
+    symbols_to_z: dict[str, int] | None = None,
 ) -> None:
     """
     Applies heavy atom filters to a PyG Data object.
@@ -980,6 +983,9 @@ def apply_heavy_atom_filters(
         pyg_data: The PyG Data object representing the molecule.
         filter_config: Filter configuration container.
         logger: The logger instance for recording messages.
+        symbols_to_z: The element table the filter's symbols are read with: a trained model's
+            record (``input_filters.symbols_to_z``) when serving, else the configuration's
+            ``heavy_atom_symbols_to_z``.
         ...
     """
     if logger is None:
@@ -1019,7 +1025,9 @@ def apply_heavy_atom_filters(
 
         # Convert symbols to atomic numbers
         target_heavy_zs_for_filter: set[int] = set()
-        heavy_atom_symbols_to_z = get_heavy_atom_symbols_to_z()
+        heavy_atom_symbols_to_z = (
+            symbols_to_z if symbols_to_z is not None else get_heavy_atom_symbols_to_z()
+        )
         for symbol in filter_symbols:
             try:
                 normalized_symbol: str | None = None
@@ -1449,7 +1457,7 @@ def input_filter_refusals(
     Returns:
         ``(index, reason)`` per refused graph, in order; empty when every graph passes. The rule
         is the training one: :func:`apply_atom_count_filters` and :func:`apply_heavy_atom_filters`
-        with a ``FilterConfig`` of the record.
+        with a ``FilterConfig`` of the record and its element table (no configuration read).
     """
     from milia_pipeline.config.config_containers import FilterConfig
 
@@ -1464,7 +1472,7 @@ def input_filter_refusals(
         index = position if indices is None else indices[position]
         try:
             apply_atom_count_filters(graph, filter_config, quiet)
-            apply_heavy_atom_filters(graph, filter_config, quiet)
+            apply_heavy_atom_filters(graph, filter_config, quiet, record.get("symbols_to_z"))
         except MoleculeFilterRejectedError as error:
             refusals.append((index, f"outside the training filters: {error.reason}"))
     return refusals

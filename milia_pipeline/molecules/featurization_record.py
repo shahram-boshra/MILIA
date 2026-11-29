@@ -160,8 +160,10 @@ def molecule_creation_record(dataset_type: str | None, graphs: Any = None) -> di
     the given coordinates); ``identifier_keys``: the ``(key, type)`` pairs it reads in priority
     order; ``coordinate_units``: the units of its coordinates; ``charges``: the molecular charges
     its molecules were built with (:func:`molecular_charges` of ``graphs``; ``None`` when
-    unknown); ``featurization``: the converter switches the run read (:func:`creation_switches`).
-    A structure input must be built the same way, with a charge among these.
+    unknown); ``featurization``: the converter switches the run read (:func:`creation_switches`);
+    ``bohr_to_angstrom``: the conversion factor of a dataset in bohr (``None`` in angstrom), so
+    a package serves without a configuration. A structure input must be built the same way,
+    with a charge among these.
 
     Returns:
         The record, or ``None`` when no dataset class is registered under ``dataset_type``.
@@ -175,11 +177,19 @@ def molecule_creation_record(dataset_type: str | None, graphs: Any = None) -> di
         dataset_class = registry.get(dataset_type)
     except DatasetNotFoundError:
         return None
+    units = dataset_class.get_coordinate_units()
+    if units == "bohr":
+        from milia_pipeline.config.config_constants import get_bohr_to_angstrom
+
+        bohr_to_angstrom = get_bohr_to_angstrom()
+    else:
+        bohr_to_angstrom = None
     return {
         "dataset_type": dataset_type,
         "strategy": dataset_class.get_molecule_creation_strategy(),
         "identifier_keys": [list(pair) for pair in dataset_class.get_identifier_keys()],
-        "coordinate_units": dataset_class.get_coordinate_units(),
+        "coordinate_units": units,
+        "bohr_to_angstrom": bohr_to_angstrom,
         "charges": molecular_charges(graphs) if graphs is not None else None,
         "featurization": creation_switches(),
     }
@@ -192,8 +202,13 @@ def input_filters_record(filter_config: Any = None) -> dict[str, Any]:
 
     Inference refuses an input outside them (OECD (Q)SAR principle 3: a defined domain of
     applicability) with the training filter code (``molecule_filters.input_filter_refusals``).
-    Label filters (DMC uncertainty) are not structural and are not recorded.
+    Label filters (DMC uncertainty) are not structural and are not recorded. ``symbols_to_z``:
+    the element table the heavy-atom filter's symbols were read with (configured
+    ``heavy_atom_symbols_to_z``), so serving reads them without a configuration (``None``
+    without a heavy-atom filter).
     """
+    from milia_pipeline.config.config_constants import get_heavy_atom_symbols_to_z
+
     if filter_config is None:
         from milia_pipeline.config.config_containers import create_filter_config_from_global
 
@@ -205,6 +220,7 @@ def input_filters_record(filter_config: Any = None) -> dict[str, Any]:
         "heavy_atom_filter": (
             {"mode": heavy.get("mode"), "atoms": list(heavy.get("atoms") or [])} if heavy else None
         ),
+        "symbols_to_z": dict(get_heavy_atom_symbols_to_z()) if heavy else None,
     }
 
 

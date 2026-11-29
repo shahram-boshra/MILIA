@@ -409,6 +409,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checkpoint rebuilds it without a sample. A target selection for edge regression sizes the decoder's output (it
   set the node embeddings' width), and an edge classification without a class count is refused instead of
   defaulting to 10 classes.
+- A package is published, loaded and served from any working directory. Building a structure input read the
+  configuration in `./configs` (the conversion constants, the structural-feature and transformation settings, the
+  configured dataset's constants), so `milia serve`, `milia --deploy` and an MLflow model loaded outside the
+  project directory failed with "Configuration directory not found" for every package with a structure example.
+  Structure inputs are now built from the model's record alone (its molecule creation, featurization switches,
+  structural features, coordinate units and their conversion factor, the element table of its input filters);
+  identifier keys and coordinate units come from the registered dataset class. A package trained before this
+  release is served anywhere too, unless its dataset is in bohr or it records a heavy-atom filter: those read
+  their factor or element table from `./configs` as before; retrain it to serve it elsewhere.
 - A molecule built without an identifier (every coordinate-based dataset: ANI-1ccx, ANI-1x, ANI-2x, QDPi, QM40,
   rMD17, Wavefunction, XXMD, and any molecule whose entry lacks one) no longer stores its index label `molecule_<i>`
   as its SMILES. The label became the run's input example, packaging could not parse it ("Invalid SMILES:
