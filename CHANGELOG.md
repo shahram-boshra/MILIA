@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The MLflow registry takes edge-level packages: the registered pyfunc model answers as the server does, per
+  instance one value per atom pair in each output column (an array), an `atom_pairs` column (`[i, j]`, `i < j`) and
+  `atomic_numbers`, with `<output>_lower`/`_upper` arrays for a package calibrated per molecule; a link-prediction
+  model serving structures takes an optional `atom_pairs` input column (array of `[i, j]`), the pairs to score.
+  Before, the registry skipped an edge-level package with its reason.
+
 - The model server answers edge-level models (`edge_regression`, `edge_classification`, `link_prediction`): per
   instance, one row per atom pair with `"output_level": "edge"`, the pairs in `atom_pairs` (`[i, j]`, `i < j`) and the
   instance's `atomic_numbers`, a bond's two directions combined as `milia --predict` combines them; intervals of an
@@ -16,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name its own `atom_pairs` (which may or may not be bonds; PyG's `edge_label_index`), refused with the reason for
   another task type, for pairs that are not two different atoms of the instance, or when the model's dataset builds
   the molecule in another atom order. At startup the server checks an edge-level package's output count per atom
-  pair (an edge classifier's row is its class). The registry does not take an edge-level package yet and says why.
+  pair (an edge classifier's row is its class).
   Before, the server refused to start for an edge-level model.
 
 - MLflow model registry for deployment packages (`models.deployment.registry`, the `mlflow` extra; off by default).

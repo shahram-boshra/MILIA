@@ -268,6 +268,55 @@ def test_a_node_level_model_gives_per_atom_arrays(tmp_path, empty_cwd):
     assert [list(z) for z in frame["atomic_numbers"]] == atoms
 
 
+def test_an_edge_level_model_gives_per_pair_arrays_and_its_pairs(tmp_path, empty_cwd):
+    """Registered and loaded by MLflow, a link-prediction model answers as the server does: per
+    instance one value per atom pair, its ``atom_pairs`` (``i < j``) and ``atomic_numbers``."""
+    import pandas as pd
+
+    version = publish_package(
+        _checkpoint(tmp_path, task_type="link_prediction", out_channels=1, names=None),
+        tmp_path / "deployments",
+    )
+    model = _load(_register(tmp_path, version))
+    outputs = model.metadata.signature.outputs.input_names()
+    assert outputs == ["output_0", "atom_pairs", "atomic_numbers"]
+    frame = model.predict(pd.DataFrame({"smiles": ["CCO", "CCCC"]}))
+    rows, _, atoms, pairs = _packaged(version).predict_edge_response(["CCO", "CCCC"])
+    assert [[list(p) for p in instance] for instance in frame["atom_pairs"]] == pairs
+    for got, want in zip(frame["output_0"], rows, strict=True):
+        np.testing.assert_allclose(np.asarray(got), np.asarray(want)[:, 0], atol=1e-6)
+    assert [list(z) for z in frame["atomic_numbers"]] == atoms
+
+
+def test_a_link_prediction_structure_row_may_name_its_atom_pairs():
+    """The signature's optional ``atom_pairs`` input (a link-prediction model serving
+    structures), and the instance a row with it becomes."""
+    import pandas as pd
+
+    from milia_pipeline.models.deployment.mlflow_pyfunc import (
+        instances_from_frame,
+        pyfunc_signature,
+    )
+
+    manifest = {
+        "task_type": "link_prediction",
+        "signature": {
+            "inputs": {"kinds": {"accepted": ["structure"], "refused": {}}},
+            "outputs": {"count": 1},
+        },
+        "structure_example": [{"atomic_numbers": [8, 1, 1]}],
+    }
+    signature = pyfunc_signature(manifest)
+    assert "atom_pairs" in signature.inputs.input_names()
+    assert "atom_pairs" not in signature.inputs.required_input_names()
+    row = {"atomic_numbers": [8, 1, 1], "coordinates": [[0.0] * 3] * 3, "charge": 0.0}
+    frame = pd.DataFrame([{**row, "atom_pairs": [[1, 2]]}, row], dtype=object)
+    named, plain = instances_from_frame(frame)
+    assert named["atom_pairs"] == [[1, 2]] and "atom_pairs" not in plain
+    graph_level = pyfunc_signature({**manifest, "task_type": "graph_regression"})
+    assert "atom_pairs" not in graph_level.inputs.input_names()
+
+
 def test_a_structure_model_takes_structures(tmp_path, empty_cwd, monkeypatch):
     # The checkpoint is written where training runs (the project, its configs); the package is
     # published, registered and served from an empty directory: from its record alone

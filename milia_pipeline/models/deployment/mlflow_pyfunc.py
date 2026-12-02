@@ -12,7 +12,8 @@ package (format, SHA-256, featurization) as the server does.
   ``charge`` (double, a whole number: an optional integer column is a float column in pandas
   once a row lacks it, so MLflow's guidance is to declare it double), ``identifier`` and
   ``identifier_type`` (string), ``name`` (string): a structure instance, built with its given
-  coordinates (``StructureInstance`` of :mod:`.serving`).
+  coordinates (``StructureInstance`` of :mod:`.serving`); for a link-prediction model,
+  ``atom_pairs`` (array of ``[i, j]``, optional): the pairs to score instead of its bonds.
 
 A row with a ``smiles`` value is a SMILES; any other row is a structure. A value a row does not
 have is ``None`` (a row of the other kind leaves those columns empty). MLflow checks every
@@ -20,7 +21,9 @@ request against this schema (the model's signature) before :meth:`MiliaPackageMo
 
 **Output** (one row per instance): one column per output (the target names, else
 ``output_<i>``). A graph-level model gives one value per column; a node-level model gives each
-instance's per-atom values (an array, in atom order) and an ``atomic_numbers`` column. A package
+instance's per-atom values (an array, in atom order) and an ``atomic_numbers`` column; an
+edge-level model gives each instance's per-pair values (an array, one per atom pair), an
+``atom_pairs`` column (its pairs, ``[i, j]``, ``i < j``) and ``atomic_numbers``, as the server. A package
 with conformal calibration adds ``<output>_lower`` and ``<output>_upper``; a bound that is not
 finite (a calibration set too small for ``1 - alpha``) is null.
 """
@@ -54,8 +57,9 @@ __all__ = [
 PACKAGE_ARTIFACT = "package"
 SMILES_COLUMN = "smiles"
 ATOMIC_NUMBERS_COLUMN = "atomic_numbers"
-# StructureInstance's fields, in its order (serving.py), but atom_pairs (pairs an edge-level model
-# scores, served by the MILIA server)
+ATOM_PAIRS_COLUMN = "atom_pairs"
+# StructureInstance's fields, in its order (serving.py), but atom_pairs (ATOM_PAIRS_COLUMN: a
+# column of a link-prediction model's frame only)
 STRUCTURE_COLUMNS = (
     "atomic_numbers",
     "coordinates",
@@ -118,12 +122,6 @@ def pyfunc_signature(manifest: dict[str, Any]) -> Any:
     refusal = output_level_refusal(manifest.get("task_type"))
     if refusal is not None:
         raise DeploymentError(refusal)
-    if output_level(manifest.get("task_type")) == "edge":
-        raise DeploymentError(
-            "the registered model's frame has one value, or one per atom, per output column; "
-            f"this edge-level model ({manifest.get('task_type')}) gives one row per atom pair, "
-            "which the MILIA server answers (milia serve) and the registry does not"
-        )
     kinds = served_kinds(manifest)
     if not kinds:
         refused = (((manifest.get("signature") or {}).get("inputs") or {}).get("kinds") or {}).get(
@@ -153,7 +151,9 @@ def pyfunc_signature(manifest: dict[str, Any]) -> Any:
             ColSpec(DataType.string, "identifier_type", required=False),
             ColSpec(DataType.string, "name", required=False),
         ]
-    node = output_level(manifest.get("task_type")) == "node"
+        if _names_pairs(manifest):
+            inputs.append(ColSpec(Array(Array(DataType.long)), ATOM_PAIRS_COLUMN, required=False))
+    node = output_level(manifest.get("task_type")) in ("node", "edge")  # an array per instance
     value = Array(DataType.double) if node else DataType.double
     outputs = []
     for name in output_columns(manifest):
@@ -163,9 +163,16 @@ def pyfunc_signature(manifest: dict[str, Any]) -> Any:
                 ColSpec(value, f"{name}_lower", required=False),
                 ColSpec(value, f"{name}_upper", required=False),
             ]
+    if output_level(manifest.get("task_type")) == "edge":
+        outputs.append(ColSpec(Array(Array(DataType.long)), ATOM_PAIRS_COLUMN))
     if node:
         outputs.append(ColSpec(Array(DataType.long), ATOMIC_NUMBERS_COLUMN))
     return ModelSignature(inputs=Schema(inputs), outputs=Schema(outputs))
+
+
+def _names_pairs(manifest: dict[str, Any]) -> bool:
+    """A structure row may name the atom pairs to score: a link-prediction model (serving.py)."""
+    return (manifest.get("task_type") or "").lower() == "link_prediction"
 
 
 def _accepted(manifest: dict[str, Any]) -> list[str]:
@@ -210,6 +217,13 @@ def _missing(value: Any) -> bool:
         return False
 
 
+def _missing_value(value: Any) -> bool:
+    """A missing cell; an array cell (atom_pairs, coordinates) is a value, whatever its length."""
+    if hasattr(value, "tolist") or isinstance(value, list | tuple):
+        return False
+    return _missing(value)
+
+
 def _plain(value: Any) -> Any:
     """A request value as Python lists and scalars (MLflow gives arrays as numpy arrays)."""
     if hasattr(value, "tolist"):
@@ -235,8 +249,8 @@ def instances_from_frame(frame: pd.DataFrame) -> list[Any]:
             continue
         fields = {
             column: _plain(row[column])
-            for column in STRUCTURE_COLUMNS
-            if column in row and not _missing(row[column])
+            for column in (*STRUCTURE_COLUMNS, ATOM_PAIRS_COLUMN)
+            if column in row and not _missing_value(row[column])
         }
         if "atomic_numbers" not in fields:
             raise ValueError(f"row {index}: neither smiles nor atomic_numbers is given")
@@ -262,15 +276,20 @@ def predictions_frame(
     rows: Sequence[Any],
     intervals: dict[str, Any] | None,
     atomic_numbers: Sequence[Sequence[int]] | None,
+    atom_pairs: Sequence[Sequence[Sequence[int]]] | None = None,
 ) -> pd.DataFrame:
-    """The output frame of :class:`~.serving.PackagedPredictor.predict_response`'s results."""
-    node = output_level(manifest.get("task_type")) == "node"
+    """The output frame of :class:`~.serving.PackagedPredictor.predict_response`'s results (an
+    edge-level model's: ``predict_edge_response``'s, with its ``atom_pairs``)."""
+    level = output_level(manifest.get("task_type"))
+    node = level in ("node", "edge")  # per instance, an array of its atom (pair) rows
     columns: dict[str, list[Any]] = {}
     for j, name in enumerate(output_columns(manifest)):
         columns[name] = _column(rows, j, node)
         if intervals is not None:
             columns[f"{name}_lower"] = _column(intervals["lower"], j, node)
             columns[f"{name}_upper"] = _column(intervals["upper"], j, node)
+    if level == "edge":
+        columns[ATOM_PAIRS_COLUMN] = [[list(pair) for pair in p] for p in atom_pairs or []]
     if node:
         columns[ATOMIC_NUMBERS_COLUMN] = [list(z) for z in atomic_numbers or []]
     return pd.DataFrame(columns)
@@ -300,5 +319,8 @@ class MiliaPackageModel(_python_model_base()):  # type: ignore[misc]
             InputRefusedError: Instances the model refuses, each named with its reason.
         """
         instances = instances_from_frame(model_input)
+        if self.packaged.output_level == "edge":
+            rows, intervals, atomic_numbers, pairs = self.packaged.predict_edge_response(instances)
+            return predictions_frame(self.packaged.manifest, rows, intervals, atomic_numbers, pairs)
         rows, intervals, atomic_numbers = self.packaged.predict_response(instances)
         return predictions_frame(self.packaged.manifest, rows, intervals, atomic_numbers)

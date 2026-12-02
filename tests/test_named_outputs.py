@@ -19,7 +19,6 @@ import torch
 import torch.nn as nn
 from checkpoint_records import IDENTIFIER_DATA_INFO
 
-from milia_pipeline.exceptions import DeploymentError
 from milia_pipeline.models.deployment.serving import output_level_refusal
 from milia_pipeline.models.post_training.inference.predictor import Predictor
 
@@ -206,16 +205,6 @@ def test_an_edge_level_package_is_served_one_row_per_atom_pair(tmp_path):
         assert numbers == graph.z.tolist()
     assert intervals is None and served.output_names == ["a", "b"]
     assert served.predict_instances(["CCO"]) == rows[:1]
-
-
-def test_the_registry_says_why_it_does_not_take_an_edge_level_package(tmp_path):
-    pytest.importorskip("mlflow")
-    from milia_pipeline.models.deployment.mlflow_pyfunc import pyfunc_signature
-    from milia_pipeline.models.deployment.package import package_checkpoint, verify_package
-
-    package = package_checkpoint(_checkpoint(tmp_path, "edge_regression"), tmp_path / "package")
-    with pytest.raises(DeploymentError, match="one row per atom pair, which the MILIA server"):
-        pyfunc_signature(verify_package(package)[1])
 
 
 def _pairs_reason(task_type, pairs, built=(8, 1, 1), requested=(8, 1, 1)):
