@@ -3603,6 +3603,9 @@ def run_test_suite():
     return 0 if result.wasSuccessful() else 1
 
 
+_ORIGINAL_CONFIG_LOADER = None
+
+
 def teardown_module():
     """
     Clean up injected mocks to prevent mock pollution.
@@ -3661,6 +3664,11 @@ def teardown_module():
         if hasattr(loader, "_REGISTRY_AVAILABLE"):
             loader._REGISTRY_AVAILABLE = False
 
+    # Put back the configuration module the rest of the code imported (accessors, constants, CLI)
+    if _ORIGINAL_CONFIG_LOADER is not None:
+        sys.modules["milia_pipeline.config.config_loader"] = _ORIGINAL_CONFIG_LOADER
+        sys.modules["milia_pipeline.config"].config_loader = _ORIGINAL_CONFIG_LOADER  # attribute
+
 
 def setup_module(module):
     """
@@ -3697,9 +3705,10 @@ def setup_module(module):
         sys.modules["milia_pipeline.handlers.config_handler"] = MockConfigHandlerModule()
         _INJECTED_MOCKS.append("milia_pipeline.handlers.config_handler")
 
-    # Clear any partial config_loader module (will be re-imported fresh)
-    if "milia_pipeline.config.config_loader" in sys.modules:
-        del sys.modules["milia_pipeline.config.config_loader"]
+    # Clear any partial config_loader module (will be re-imported fresh); the module the rest of
+    # the code imported is put back at teardown, so later tests read one configuration module
+    global _ORIGINAL_CONFIG_LOADER
+    _ORIGINAL_CONFIG_LOADER = sys.modules.pop("milia_pipeline.config.config_loader", None)
 
     # --- Import exception types ---
     from milia_pipeline.exceptions import (

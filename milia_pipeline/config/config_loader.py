@@ -388,6 +388,11 @@ _config_cache: dict[str, Any] = {}
 # Thread lock for cache operations
 _cache_lock = threading.RLock()
 
+# The configuration this process reads when a caller names none (``set_config_path``)
+_ACTIVE_CONFIG_PATH: str | None = None
+"""Set from ``--config`` at start-up: every ``load_config()`` without a path, and with it every
+accessor and constant, reads this configuration; ``None`` means ``./configs``."""
+
 # Configuration loading statistics - Enhanced
 _CONFIG_STATS = {
     "load_count": 0,
@@ -645,8 +650,9 @@ def _get_default_config_path():
     The monolithic ``config.yaml`` has been permanently removed (v2.3).
 
     Resolution:
-    1. ``./configs/`` directory — the shipped configuration source
-    2. If ``./configs/`` does not exist, raise a clear error
+    1. The configuration set for this process (``set_config_path``: ``--config``)
+    2. ``./configs/`` directory — the shipped configuration source
+    3. If ``./configs/`` does not exist, raise a clear error
 
     NOTE: ``configs/`` (plural) avoids confusion with the Python code
     package ``milia_pipeline/config/``.
@@ -655,9 +661,11 @@ def _get_default_config_path():
     that path (file or directory) is honoured by ``_discover_config_files()``
     and this function is never consulted.
     """
+    if _ACTIVE_CONFIG_PATH is not None:
+        return _ACTIVE_CONFIG_PATH
     configs_dir = Path("./configs")
     if configs_dir.is_dir():
-        return str(configs_dir)
+        return str(configs_dir.resolve())
 
     # No configs/ directory found — raise an actionable error instead of
     # silently returning a path to a file that does not exist.
@@ -735,9 +743,12 @@ def load_config(
 
     global _config_cache, _CONFIG_STATS, _CONFIG
 
-    # Determine config path
+    # Determine config path: one absolute path per configuration, so ``configs``, ``configs/``,
+    # ``./configs`` and its absolute path share one cache entry (one dictionary, which the
+    # command line's overrides change for every reader)
     if config_path is None:
         config_path = _get_default_config_path()
+    config_path = str(Path(config_path).expanduser().resolve())
 
     # Normalize validation level - DEFAULT TO NORMAL for backward compatibility
     validation_level = validation_level.upper()
@@ -2479,6 +2490,30 @@ def _clear_all_cached_state():
             config_accessors._current_config_path = None
     except ImportError:
         pass
+
+
+def set_config_path(config_path: str | Path | None) -> str | None:
+    """Make ``config_path`` (a configuration directory or file) the configuration this process
+    reads: every later ``load_config()`` without a path, every accessor and every configuration
+    constant. ``main`` sets it from ``--config`` before anything reads the configuration;
+    ``None`` returns to ``./configs``.
+
+    The configuration caches are cleared, so nothing read before keeps the previous values. A path
+    that does not exist is reported by the next ``load_config()``, as for a path passed to it.
+
+    Returns:
+        The absolute path set, or ``None``.
+    """
+    global _ACTIVE_CONFIG_PATH
+    with _cache_lock:
+        _ACTIVE_CONFIG_PATH = (
+            None if config_path is None else str(Path(config_path).expanduser().resolve())
+        )
+    clear_config_cache()
+    from milia_pipeline.config.config_constants import clear_configuration_constants
+
+    clear_configuration_constants()
+    return _ACTIVE_CONFIG_PATH
 
 
 def clear_config_cache() -> None:

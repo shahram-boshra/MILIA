@@ -2318,6 +2318,15 @@ def get_handler_cache_info() -> dict[str, Any]:
     }
 
 
+def clear_configuration_constants() -> None:
+    """Forget the configuration and the constants read from it (``global_constants``,
+    ``heavy_atom_symbols_to_z``, ...): the next read loads the configuration in force
+    (``config_loader.set_config_path``)."""
+    global _TEMP_CONFIG
+    _TEMP_CONFIG = None
+    _CONSTANTS_CACHE.clear()
+
+
 def clear_all_caches():
     """
     Clear all caches (handlers and transformations).

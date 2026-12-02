@@ -62,6 +62,7 @@ Key Test Areas:
 
 import os
 import sys
+import types
 from pathlib import Path
 
 # CRITICAL: Add project root to Python path FIRST
@@ -4276,7 +4277,9 @@ def teardown_module():
         "milia_pipeline.datasets.registry",
     ]
     for mock_module in mocks_to_remove:
-        sys.modules.pop(mock_module, None)
+        # Only an injected mock (not a module): the real modules stay, as the code imported them
+        if not isinstance(sys.modules.get(mock_module, types), types.ModuleType):
+            sys.modules.pop(mock_module, None)
 
 
 # ==============================================================================

@@ -394,6 +394,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `--config` is the configuration of the whole run. It reached only the command line's own dictionary: the
+  accessors, the configuration constants, the plugin and descriptor set-up and every `load_config()` without a path
+  read `./configs` (a run from the project root with `--config` naming another configuration logged "Dataset type:
+  DFT" and then "Dataset type: QM9"; from another directory, "Configuration directory not found: ./configs/").
+  `main` now sets it for the process at start-up (`config_loader.set_config_path`, which also clears what was read
+  before), and a configuration has one cached dictionary whatever its spelling (`configs`, `configs/`, `./configs`,
+  absolute), so the command line's overrides are seen by every reader.
+
 - `models.selection.target_selection` applies to an ensemble (the shipped mode) and a custom architecture as to a
   single model. Standard training built their `model_info` by hand with no target selection: an ensemble configured
   with `properties: ["Etot"]` trained all the targets (7 on the DFT sample) and recorded them, while HPO, which

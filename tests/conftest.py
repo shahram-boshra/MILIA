@@ -876,6 +876,11 @@ def pytest_runtest_teardown(item, nextitem):
     # Post-teardown 2: restore any cleared registry contents
     if _REGISTRY_SNAPSHOT:
         _restore_registries(_REGISTRY_SNAPSHOT)
+    # Post-teardown 3: forget a configuration a test set for the process (``--config`` through
+    # ``CLIManager.load_and_merge_config``, or ``set_config_path``): the next test reads ./configs
+    loader = sys.modules.get("milia_pipeline.config.config_loader")
+    if getattr(loader, "_ACTIVE_CONFIG_PATH", None) is not None:
+        loader.set_config_path(None)  # also clears the configuration and its constants
 
 
 # ============================================================================

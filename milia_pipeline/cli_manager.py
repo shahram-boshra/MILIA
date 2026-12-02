@@ -143,7 +143,7 @@ from milia_pipeline.config.config_accessors import (
 )
 
 # Configuration system
-from milia_pipeline.config.config_loader import load_config
+from milia_pipeline.config.config_loader import load_config, set_config_path
 from milia_pipeline.models._deprecations import BUILDER_TYPE_DEPRECATION, warn_deprecated
 from milia_pipeline.path_resolution import InputPathNotFoundError, resolve_input_path
 
@@ -2251,8 +2251,10 @@ For more information, see: https://docs.example.com/milia-cli
                 argument is invalid (raised by the override step with its own message).
         """
         try:
-            # Load base configuration
-            self.config = load_config(args.config)
+            # The configuration of this run, for every reader: the accessors and constants read
+            # it too (one dictionary, which the overrides below change for all of them)
+            set_config_path(args.config)
+            self.config = load_config()
         except Exception as e:
             raise CLIValidationError(f"Failed to load configuration {args.config}: {e}") from e
 

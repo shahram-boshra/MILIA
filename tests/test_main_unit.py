@@ -1353,6 +1353,7 @@ class TestMainEntryPoint(unittest.TestCase):
         mock_args.interactive = False
         mock_args.log_level = "INFO"
         mock_args.log_file = None
+        mock_args.config = None  # the shipped configuration (main sets it for every reader)
         mock_args.validate_config_only = True  # Make it exit early
 
         mock_parse_cli.return_value = (mock_args, mock_cli_manager)

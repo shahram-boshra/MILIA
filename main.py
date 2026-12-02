@@ -195,7 +195,7 @@ from milia_pipeline.config.config_containers import (
 )
 
 # Configuration
-from milia_pipeline.config.config_loader import load_config
+from milia_pipeline.config.config_loader import load_config, set_config_path
 from milia_pipeline.path_resolution import InputPathNotFoundError, resolve_input_path
 
 # Transformations
@@ -5167,6 +5167,10 @@ def main():
         # Handle interactive mode first
         if args.interactive:
             args = cli_manager.run_interactive_mode()
+
+        # The configuration of this run (--config) for every reader, from the first one on: the
+        # plugin and descriptor set-up below read it before the configuration is merged
+        set_config_path(args.config)
 
         # Setup full logging after we have the arguments
         datetime.now().strftime("%Y%m%d_%H%M%S")
