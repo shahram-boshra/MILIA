@@ -404,6 +404,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `milia --predict` with an edge-level model (`edge_regression`, `edge_classification`, `link_prediction`) writes one
+  row per atom pair, mapped to its molecule (`Predictor.predict_edges`). Before, the file held one bare value per
+  directed edge of the whole batch (on the DFT sample, 308 values for 42 molecules: each bond twice, with no molecule
+  or atom on any row). The CSV has `molecule`, `atom_i`, `atom_j` (`i < j`), `atomic_number_i`, `atomic_number_j`,
+  then the outputs; the JSON one entry per molecule with its `atom_pairs` and `"output_level": "edge"`. A bond or
+  pair property is one value per unordered pair, so the two directions are combined: regression outputs averaged; a
+  classifier's class is the argmax of its averaged class probabilities; a binary output (link prediction) is the
+  averaged probability. The pairs scored are the data's `edge_label_index` when it names them (passed to the model,
+  as training does), else its bonds.
+
 - `--config` is the configuration of the whole run. It reached only the command line's own dictionary: the
   accessors, the configuration constants, the plugin and descriptor set-up and every `load_config()` without a path
   read `./configs` (a run from the project root with `--config` naming another configuration logged "Dataset type:

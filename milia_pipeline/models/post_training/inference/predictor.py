@@ -542,6 +542,11 @@ class Predictor:
             if hasattr(data, "batch_size") and data.batch_size is not None:
                 candidate_kwargs["batch_size"] = data.batch_size
 
+            # The atom pairs an edge-level model scores, when the data names them (as training
+            # passes them); without them it scores the graph's edges
+            if getattr(data, "edge_label_index", None) is not None:
+                candidate_kwargs["edge_label_index"] = data.edge_label_index
+
             # Check if forward accepts **kwargs (VAR_KEYWORD)
             accepts_var_keyword = any(
                 p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
@@ -616,13 +621,85 @@ class Predictor:
         return output
 
     #: Columns ``save_predictions`` writes besides the outputs (an output name may not take one).
-    RESERVED_COLUMNS = ("input", "molecule", "atom", "atomic_number")
+    RESERVED_COLUMNS = (
+        "input",
+        "molecule",
+        "atom",
+        "atomic_number",
+        "atom_i",
+        "atom_j",
+        "atomic_number_i",
+        "atomic_number_j",
+    )
 
     @property
     def output_level(self) -> str | None:
         """What one row of the model's outputs describes (``"graph"``, ``"node"``, ``"edge"``),
         from its task type (:func:`~milia_pipeline.models.capabilities.output_level`)."""
         return output_level(self.task_type)
+
+    @staticmethod
+    def edge_pairs(data: Data) -> torch.Tensor:
+        """The atom pairs an edge-level model scores in ``data`` (``[2, E]``): its
+        ``edge_label_index`` when it carries one (candidate pairs, which may or may not be bonds,
+        as PyG's link prediction names them), else its ``edge_index`` (each bond in both
+        directions)."""
+        pairs = getattr(data, "edge_label_index", None)
+        return pairs if pairs is not None else data.edge_index
+
+    def predict_edges(
+        self, dataset: list[Data] | Dataset, batch_size: int = 32
+    ) -> list[dict[str, Any]]:
+        """An edge-level model's predictions: per molecule, one row per atom pair.
+
+        The model scores directed pairs (a bond is stored in both directions); a bond or pair
+        property is one value per unordered pair (bond datasets give one value per bond, and
+        Chemprop predicts one per bond), so the two directions are combined: regression values
+        are averaged; a classifier's class probabilities (softmax) are averaged and the class is
+        their argmax; a binary output (link prediction, a single-logit classifier) is the averaged
+        probability (sigmoid, as PyG's link decoders return). Each score is mapped to its molecule
+        by its source atom (``batch[pairs[0]]``).
+
+        Returns:
+            Per molecule, in dataset order: ``{"pairs": int array [n, 2]`` (atom indices ``i < j``,
+            in the order first scored), ``"values"``: ``[n, k]`` regression outputs, ``[n]``
+            class indices or ``[n, 1]`` probabilities ``}``.
+
+        Raises:
+            ValueError: The model is not edge-level, or gives a number of rows other than the
+                pairs it scores.
+        """
+        import numpy as np
+
+        if self.output_level != "edge":
+            raise ValueError(f"predict_edges needs an edge-level model, not {self.task_type}")
+        task = (self.task_type or "").lower()
+        molecules: list[dict[str, Any]] = []
+        for batch in DataLoader(dataset, batch_size=batch_size, shuffle=False):
+            batch = batch.to(self.device)
+            with torch.no_grad():
+                raw = unscale_outputs(self._forward(batch), self.target_scaler)
+            pairs = self.edge_pairs(batch)
+            if raw.size(0) != pairs.size(1):
+                raise ValueError(
+                    f"The model gives {raw.size(0)} rows for the {pairs.size(1)} atom pairs it "
+                    "scores; an edge-level model gives one per scored pair"
+                )
+            values = _edge_scores(raw, task)
+            graph = batch.batch[pairs[0]]
+            for index in range(batch.num_graphs):
+                start, end = int(batch.ptr[index]), int(batch.ptr[index + 1])
+                mask = graph == index
+                bond_pairs, bond_values = _per_unordered_pair(
+                    pairs[:, mask] - start, values[mask], end - start
+                )
+                molecules.append(
+                    {
+                        "pairs": bond_pairs.cpu().numpy().astype(np.int64),
+                        "values": _edge_outputs(bond_values, task).cpu().numpy(),
+                    }
+                )
+        return molecules
 
     def output_labels(self, count: int) -> list[str] | None:
         """The output names for ``count`` prediction columns, or ``None`` when they cannot name them.
@@ -742,6 +819,7 @@ class Predictor:
         input_identifiers: list[str] | None = None,
         intervals: dict[str, Any] | None = None,
         molecule_atoms: list[Any] | None = None,
+        edge_pairs: list[Any] | None = None,
     ) -> Path:
         """
         Save predictions to file.
@@ -761,12 +839,17 @@ class Predictor:
             intervals: :meth:`predict_with_intervals` output; ``csv`` adds ``lower_<name>`` and
                 ``upper_<name>`` (and ``std_<name>``) columns, ``json`` an ``intervals`` object
             molecule_atoms: Each molecule's atomic numbers, in node order; needed for the
-                ``csv`` and ``json`` files of a node-level model (one prediction row per atom)
+                ``csv`` and ``json`` files of a node- or edge-level model
+            edge_pairs: Each molecule's atom pairs (``[n, 2]``, :meth:`predict_edges`), one per
+                prediction row; needed for the ``csv`` and ``json`` files of an edge-level model
 
         A node-level model's ``csv`` has one row per atom (``molecule``, ``atom``,
         ``atomic_number``, then the outputs; ``input`` repeats the molecule's identifier), and its
         ``json`` one entry per molecule of its atoms' rows (``predictions``, each interval),
-        with ``output_level`` and ``atomic_numbers``.
+        with ``output_level`` and ``atomic_numbers``. An edge-level model's ``csv`` has one row
+        per atom pair (``molecule``, ``atom_i``, ``atom_j``, ``atomic_number_i``,
+        ``atomic_number_j``, then the outputs), and its ``json`` one entry per molecule of its
+        pairs' rows, with ``output_level``, ``atom_pairs`` and ``atomic_numbers``.
 
         Columns are named by the model's outputs (:meth:`output_labels`); without names,
         ``prediction_<i>`` (``prediction`` for one column) and ``lower_<i>``. ``json`` records
@@ -805,6 +888,22 @@ class Predictor:
                     f"{len(counts)} molecules"
                 )
             bounds = np.cumsum(counts)[:-1]
+        per_edge = self.output_level == "edge" and format in ("csv", "json")
+        if per_edge:
+            if edge_pairs is None or molecule_atoms is None:
+                raise ValueError(
+                    "An edge-level model's predictions are written one row per atom pair: pass "
+                    "edge_pairs (each molecule's pairs, from predict_edges) and molecule_atoms"
+                )
+            pair_arrays = [np.asarray(p, dtype=np.int64).reshape(-1, 2) for p in edge_pairs]
+            counts = [len(p) for p in pair_arrays]
+            if sum(counts) != len(predictions) or len(pair_arrays) != len(molecule_atoms):
+                raise ValueError(
+                    f"{len(predictions)} prediction rows for {sum(counts)} atom pairs in "
+                    f"{len(counts)} molecules ({len(molecule_atoms)} with atomic numbers)"
+                )
+            bounds = np.cumsum(counts)[:-1]
+        grouped = per_atom or per_edge
 
         # Save based on format
         if format == "csv":
@@ -832,10 +931,23 @@ class Predictor:
                     "atomic_number",
                     np.concatenate([np.asarray(a) for a in molecule_atoms] or [[]]).astype(int),
                 )
-                if include_inputs and input_identifiers:
+            elif per_edge:
+                pairs = np.concatenate(pair_arrays) if pair_arrays else np.zeros((0, 2), int)
+                atoms = [np.asarray(a).astype(int) for a in molecule_atoms]
+                df.insert(0, "molecule", np.repeat(np.arange(len(counts)), counts))
+                for column, side in enumerate(("i", "j")):
+                    df.insert(1 + column, f"atom_{side}", pairs[:, column])
+                for column, side in enumerate(("i", "j")):
+                    numbers = [a[p[:, column]] for a, p in zip(atoms, pair_arrays, strict=True)]
                     df.insert(
-                        0, "input", np.repeat(np.asarray(input_identifiers, dtype=object), counts)
+                        3 + column,
+                        f"atomic_number_{side}",
+                        np.concatenate(numbers).astype(int) if numbers else np.zeros(0, int),
                     )
+            if grouped and include_inputs and input_identifiers:
+                df.insert(
+                    0, "input", np.repeat(np.asarray(input_identifiers, dtype=object), counts)
+                )
             elif include_inputs and input_identifiers:
                 df.insert(0, "input", input_identifiers)
             df.to_csv(resolved_path, index=False)
@@ -850,7 +962,7 @@ class Predictor:
                     return values
                 values = np.asarray(values)
                 as_list = json_bounds if bound else (lambda part: part.tolist())
-                if not per_atom:
+                if not grouped:
                     return as_list(values)
                 return [as_list(part) for part in np.split(values, bounds)]
 
@@ -859,6 +971,12 @@ class Predictor:
                 output_data["output_names"] = names
             if per_atom:
                 output_data["output_level"] = "node"
+                output_data["atomic_numbers"] = [
+                    np.asarray(a).astype(int).tolist() for a in molecule_atoms
+                ]
+            if per_edge:
+                output_data["output_level"] = "edge"
+                output_data["atom_pairs"] = [p.tolist() for p in pair_arrays]
                 output_data["atomic_numbers"] = [
                     np.asarray(a).astype(int).tolist() for a in molecule_atoms
                 ]
@@ -895,6 +1013,46 @@ class Predictor:
 
         logger.info(f"Predictions saved to: {resolved_path}")
         return resolved_path
+
+
+def _is_probability_task(task: str) -> bool:
+    return task == "link_prediction" or "classification" in task
+
+
+def _edge_scores(raw: torch.Tensor, task: str) -> torch.Tensor:
+    """Per scored pair, the values the two directions of a pair are averaged in (``[E, k]``):
+    regression outputs; class probabilities (softmax over the classes); a binary output's
+    probability (sigmoid)."""
+    scores = raw.reshape(raw.size(0), -1).float()
+    if not _is_probability_task(task):
+        return scores
+    return scores.sigmoid() if scores.size(1) == 1 else scores.softmax(dim=-1)
+
+
+def _per_unordered_pair(
+    pairs: torch.Tensor, scores: torch.Tensor, num_atoms: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """The mean score of each unordered atom pair (``i < j``), the pairs in the order first
+    scored."""
+    if pairs.size(1) == 0:
+        return pairs.new_zeros((0, 2)), scores.new_zeros((0, scores.size(1)))
+    low, high = pairs.min(dim=0).values, pairs.max(dim=0).values
+    keys, inverse = torch.unique(low * num_atoms + high, return_inverse=True)
+    order = torch.arange(inverse.numel(), device=inverse.device)
+    first = torch.full_like(keys, inverse.numel()).scatter_reduce(0, inverse, order, reduce="amin")
+    sums = scores.new_zeros((keys.numel(), scores.size(1))).index_add_(0, inverse, scores)
+    means = sums / torch.bincount(inverse, minlength=keys.numel()).unsqueeze(1)
+    ranked = torch.argsort(first)
+    unordered = torch.stack((keys // num_atoms, keys % num_atoms), dim=1)
+    return unordered[ranked], means[ranked]
+
+
+def _edge_outputs(scores: torch.Tensor, task: str) -> torch.Tensor:
+    """What a pair's row reports: regression values, a classifier's class (the argmax of its
+    averaged probabilities), or a binary output's probability."""
+    if _is_probability_task(task) and scores.size(1) > 1:
+        return scores.argmax(dim=-1)
+    return scores
 
 
 # Convenience function

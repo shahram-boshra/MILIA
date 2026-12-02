@@ -3668,6 +3668,10 @@ def handle_predict_mode(
             logger.info(
                 f"Conformal intervals at {1 - intervals['alpha']:.0%} ({intervals['method']})"
             )
+        elif predictor.output_level == "edge":
+            # One row per atom pair per molecule (the two directions of a bond combined)
+            edge_rows = predictor.predict_edges(data_list, batch_size=batch_size)
+            predictions = np.concatenate([rows["values"] for rows in edge_rows])
         else:
             predictions = predictor.predict_batch(
                 data_list, batch_size=batch_size, return_numpy=True
@@ -3687,8 +3691,11 @@ def handle_predict_mode(
             intervals=intervals,
             molecule_atoms=(
                 [data.z.tolist() for data in data_list]
-                if predictor.output_level == "node"
+                if predictor.output_level in ("node", "edge")
                 else None
+            ),
+            edge_pairs=(
+                [rows["pairs"] for rows in edge_rows] if predictor.output_level == "edge" else None
             ),
         )
 
