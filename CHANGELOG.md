@@ -404,6 +404,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `edge_regression` is calibrated (split conformal, per molecule) and `milia --predict --predict-uncertainty` gives
+  each atom-pair row its interval (`lower_<name>`/`upper_<name>`; the JSON nests them per molecule). A molecule's
+  bonds are not exchangeable calibration points; molecules are (Lee, Barber & Willett, arXiv:2306.06342), so a
+  molecule's score is its largest bond score and the calibration records `"scope": "molecule"`, as for node-level
+  models. The calibration is computed on the rows the files report (one per atom pair, a bond's two directions
+  averaged, the targets and ensemble spreads alike: `milia_pipeline/models/edge_rows.py`, shared by the
+  calibration and the prediction files). Before, an edge-level model was not calibrated.
+- An `edge_regression` selection of the targets is sized on the edge targets (`edge_y`, as the trainer reads
+  them), not on the dataset's graph targets: with every registered dataset's graph targets present (DFT: 7), an
+  edge regression on a one-column bond target built a 7-output decoder and stopped at the first batch ("the model
+  output has shape [52, 7] and the target [52, 1]").
+
 - `milia --predict` with an edge-level model (`edge_regression`, `edge_classification`, `link_prediction`) writes one
   row per atom pair, mapped to its molecule (`Predictor.predict_edges`). Before, the file held one bare value per
   directed edge of the whole batch (on the DFT sample, 308 values for 42 molecules: each bond twice, with no molecule

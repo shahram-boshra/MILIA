@@ -22,7 +22,6 @@ import torch.nn as nn
 from torch_geometric.data import Data
 from torch_geometric.loader import DataLoader
 
-from milia_pipeline.exceptions import TrainingError
 from milia_pipeline.models.capabilities import output_level
 from milia_pipeline.models.checkpoint_io import load_checkpoint_file
 from milia_pipeline.models.post_training.conformal import conformal_quantiles
@@ -150,13 +149,6 @@ def test_a_node_level_model_is_calibrated_per_molecule(tmp_path):
     assert calibration["n"] == 19  # molecules, not their atoms
     best = load_checkpoint_file(tmp_path / "checkpoints" / "best.pt", map_location="cpu")
     assert best["calibration"] == calibration
-
-
-def test_an_edge_level_model_is_not_calibrated(tmp_path):
-    trainer = _trainer(tmp_path, "edge_regression")
-    assert trainer.fit()["calibration"] is None
-    with pytest.raises(TrainingError, match="not mapped to molecules"):
-        trainer.calibrate()
 
 
 # ----------------------------------------------------------------------------- --predict files

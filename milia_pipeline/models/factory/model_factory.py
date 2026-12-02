@@ -1225,7 +1225,9 @@ class ModelValidator:
 def _target_source_columns(ts_config: Any, sample_data: Any) -> tuple[list[str] | None, int | None]:
     """Column names and count of the attribute the targets are selected from.
 
-    The attribute is the configured ``target_source`` (``y`` for ``auto``); a model input
+    The attribute is the one the selection resolved for its task (``resolved_source_attr``, set
+    by ``resolve_for_task`` in the data preparation: ``edge_y`` for an edge regression, as the
+    trainer reads it), else the configured ``target_source`` (``y`` for ``auto``); a model input
     attribute is refused (``refuse_input_attribute_as_target``). Names come from
     ``<attr>_property_names`` (``y_property_names``, ``node_y_property_names``).
 
@@ -1235,7 +1237,9 @@ def _target_source_columns(ts_config: Any, sample_data: Any) -> tuple[list[str] 
     from .target_selection_config import refuse_input_attribute_as_target
 
     source = (ts_config.config_source or "auto").lower()
-    source_attr = "y" if source == "auto" else source
+    source_attr = getattr(ts_config, "resolved_source_attr", None) or (
+        "y" if source == "auto" else source
+    )
     refuse_input_attribute_as_target(source_attr)
     names = getattr(sample_data, f"{source_attr}_property_names", None)
     available_names = list(names) if isinstance(names, (list, tuple)) and names else None

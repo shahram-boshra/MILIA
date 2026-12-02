@@ -92,3 +92,22 @@ def test_edge_classification_with_num_classes_override():
         "GCN", {"hidden_channels": 16}, "edge_classification", sample, num_classes_override=4
     )
     assert model(sample.x, sample.edge_index).shape == (NUM_EDGES, 4)
+
+
+def test_an_edge_regression_selection_is_sized_on_the_edge_targets_not_the_graph_targets():
+    """The data carries graph targets too (as every registered dataset does: ``y`` with its
+    names); a selection of all targets resolved for ``edge_regression`` (``edge_y``, as the trainer
+    reads it) sizes the decoder on the edge targets. Before, it was sized on ``y`` (7 graph
+    targets against a 1-column bond target)."""
+    from milia_pipeline.models.factory.target_selection_config import TargetSelectionConfig
+
+    sample = _data(edge_y=torch.randn(NUM_EDGES, 1), y=torch.randn(1, 7))
+    sample.y_property_names = ["Etot", "U0", "zpves", "gap", "Eee", "Exc", "Edisp"]
+    selection = TargetSelectionConfig.from_config(None).resolve_for_task("edge_regression", sample)
+    assert selection.resolved_source_attr == "edge_y"
+    model, info = ModelFactory().create_model_with_info(
+        "GCN", {"hidden_channels": 16}, "edge_regression", sample, target_selection_config=selection
+    )
+    batch = Batch.from_data_list([sample])
+    out = model(batch.x, batch.edge_index, batch=batch.batch)
+    assert out.shape == (NUM_EDGES, 1)

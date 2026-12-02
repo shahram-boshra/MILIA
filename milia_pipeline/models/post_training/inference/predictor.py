@@ -26,6 +26,12 @@ from torch_geometric.loader import DataLoader
 
 from milia_pipeline.models._batch_input import consumes_batch
 from milia_pipeline.models.capabilities import attached_capabilities, output_level
+from milia_pipeline.models.edge_rows import (
+    molecule_pair_rows,
+    pair_outputs,
+    pair_scores,
+    scored_pairs,
+)
 from milia_pipeline.models.input_contract import (
     IDENTIFIER,
     STRUCTURE,
@@ -643,62 +649,71 @@ class Predictor:
         """The atom pairs an edge-level model scores in ``data`` (``[2, E]``): its
         ``edge_label_index`` when it carries one (candidate pairs, which may or may not be bonds,
         as PyG's link prediction names them), else its ``edge_index`` (each bond in both
-        directions)."""
-        pairs = getattr(data, "edge_label_index", None)
-        return pairs if pairs is not None else data.edge_index
+        directions); :func:`~milia_pipeline.models.edge_rows.scored_pairs`."""
+        return scored_pairs(data)
 
     def predict_edges(
-        self, dataset: list[Data] | Dataset, batch_size: int = 32
+        self, dataset: list[Data] | Dataset, batch_size: int = 32, intervals: bool = False
     ) -> list[dict[str, Any]]:
         """An edge-level model's predictions: per molecule, one row per atom pair.
 
         The model scores directed pairs (a bond is stored in both directions); a bond or pair
-        property is one value per unordered pair (bond datasets give one value per bond, and
-        Chemprop predicts one per bond), so the two directions are combined: regression values
-        are averaged; a classifier's class probabilities (softmax) are averaged and the class is
-        their argmax; a binary output (link prediction, a single-logit classifier) is the averaged
-        probability (sigmoid, as PyG's link decoders return). Each score is mapped to its molecule
-        by its source atom (``batch[pairs[0]]``).
+        property is one value per unordered pair, so the two directions are combined
+        (:mod:`~milia_pipeline.models.edge_rows`): regression values are averaged; a
+        classifier's class probabilities (softmax) are averaged and the class is their argmax; a
+        binary output (link prediction, a single-logit classifier) is the averaged probability
+        (sigmoid). Each score is mapped to its molecule by its source atom (``batch[pairs[0]]``).
+
+        Args:
+            intervals: Add each row's split conformal interval (``"lower"``, ``"upper"``, and
+                ``"std"``, the member spread, for an ensemble), from the checkpoint's
+                calibration of the same rows, per molecule (``"scope": "molecule"``);
+                ``edge_regression`` only.
 
         Returns:
             Per molecule, in dataset order: ``{"pairs": int array [n, 2]`` (atom indices ``i < j``,
             in the order first scored), ``"values"``: ``[n, k]`` regression outputs, ``[n]``
-            class indices or ``[n, 1]`` probabilities ``}``.
+            class indices or ``[n, 1]`` probabilities ``}``, plus the interval arrays.
 
         Raises:
-            ValueError: The model is not edge-level, or gives a number of rows other than the
-                pairs it scores.
+            ValueError: The model is not edge-level, gives a number of rows other than the pairs
+                it scores, or ``intervals`` without a per-molecule calibration.
         """
         import numpy as np
 
+        from ..conformal import intervals as conformal_intervals
+        from ..conformal import member_spread, recording_members
+
         if self.output_level != "edge":
             raise ValueError(f"predict_edges needs an edge-level model, not {self.task_type}")
+        if intervals and (self.calibration or {}).get("scope") != "molecule":
+            raise ValueError(
+                "Intervals for an edge-level model need its calibration per molecule "
+                "(edge_regression trained with a MILIA version that calibrates its rows per "
+                "molecule); this checkpoint has none"
+            )
         task = (self.task_type or "").lower()
         molecules: list[dict[str, Any]] = []
         for batch in DataLoader(dataset, batch_size=batch_size, shuffle=False):
             batch = batch.to(self.device)
-            with torch.no_grad():
+            with torch.no_grad(), recording_members(self.model) as ensemble:
                 raw = unscale_outputs(self._forward(batch), self.target_scaler)
-            pairs = self.edge_pairs(batch)
-            if raw.size(0) != pairs.size(1):
-                raise ValueError(
-                    f"The model gives {raw.size(0)} rows for the {pairs.size(1)} atom pairs it "
-                    "scores; an edge-level model gives one per scored pair"
-                )
-            values = _edge_scores(raw, task)
-            graph = batch.batch[pairs[0]]
-            for index in range(batch.num_graphs):
-                start, end = int(batch.ptr[index]), int(batch.ptr[index + 1])
-                mask = graph == index
-                bond_pairs, bond_values = _per_unordered_pair(
-                    pairs[:, mask] - start, values[mask], end - start
-                )
-                molecules.append(
-                    {
-                        "pairs": bond_pairs.cpu().numpy().astype(np.int64),
-                        "values": _edge_outputs(bond_values, task).cpu().numpy(),
-                    }
-                )
+                spread = unscale_spread(member_spread(ensemble), self.target_scaler)
+            columns = [pair_scores(raw, task)]
+            if intervals and spread is not None:
+                columns.append(spread.reshape(columns[0].shape).float())
+            for pairs, means in molecule_pair_rows(batch, scored_pairs(batch), columns):
+                row = {
+                    "pairs": pairs.cpu().numpy().astype(np.int64),
+                    "values": pair_outputs(means[0], task).cpu().numpy(),
+                }
+                if intervals:
+                    std = means[1].cpu() if len(means) > 1 else None
+                    lower, upper = conformal_intervals(means[0].cpu(), self.calibration, std)
+                    row["lower"], row["upper"] = lower.numpy(), upper.numpy()
+                    if std is not None:
+                        row["std"] = std.numpy()
+                molecules.append(row)
         return molecules
 
     def output_labels(self, count: int) -> list[str] | None:
@@ -1013,46 +1028,6 @@ class Predictor:
 
         logger.info(f"Predictions saved to: {resolved_path}")
         return resolved_path
-
-
-def _is_probability_task(task: str) -> bool:
-    return task == "link_prediction" or "classification" in task
-
-
-def _edge_scores(raw: torch.Tensor, task: str) -> torch.Tensor:
-    """Per scored pair, the values the two directions of a pair are averaged in (``[E, k]``):
-    regression outputs; class probabilities (softmax over the classes); a binary output's
-    probability (sigmoid)."""
-    scores = raw.reshape(raw.size(0), -1).float()
-    if not _is_probability_task(task):
-        return scores
-    return scores.sigmoid() if scores.size(1) == 1 else scores.softmax(dim=-1)
-
-
-def _per_unordered_pair(
-    pairs: torch.Tensor, scores: torch.Tensor, num_atoms: int
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """The mean score of each unordered atom pair (``i < j``), the pairs in the order first
-    scored."""
-    if pairs.size(1) == 0:
-        return pairs.new_zeros((0, 2)), scores.new_zeros((0, scores.size(1)))
-    low, high = pairs.min(dim=0).values, pairs.max(dim=0).values
-    keys, inverse = torch.unique(low * num_atoms + high, return_inverse=True)
-    order = torch.arange(inverse.numel(), device=inverse.device)
-    first = torch.full_like(keys, inverse.numel()).scatter_reduce(0, inverse, order, reduce="amin")
-    sums = scores.new_zeros((keys.numel(), scores.size(1))).index_add_(0, inverse, scores)
-    means = sums / torch.bincount(inverse, minlength=keys.numel()).unsqueeze(1)
-    ranked = torch.argsort(first)
-    unordered = torch.stack((keys // num_atoms, keys % num_atoms), dim=1)
-    return unordered[ranked], means[ranked]
-
-
-def _edge_outputs(scores: torch.Tensor, task: str) -> torch.Tensor:
-    """What a pair's row reports: regression values, a classifier's class (the argmax of its
-    averaged probabilities), or a binary output's probability."""
-    if _is_probability_task(task) and scores.size(1) > 1:
-        return scores.argmax(dim=-1)
-    return scores
 
 
 # Convenience function

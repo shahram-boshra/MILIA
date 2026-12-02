@@ -20,7 +20,9 @@ by the split conformal guarantee (with hierarchical data "standard notions of ex
 not hold", Lee, Barber & Willett, https://arxiv.org/abs/2306.06342). Given each row's molecule
 (``groups``), the score of a molecule is the largest score among its atoms, one per molecule, and
 the calibration records ``"scope": "molecule"``: a new molecule's intervals then cover the true
-values of all its atoms at once with probability at least 1−α (per target). The members of a MILIA ensemble are trained jointly, so their spread on its own
+values of all its atoms at once with probability at least 1−α (per target). An edge-level model
+is calibrated alike on its rows, one per atom pair (``models/edge_rows.py``: a bond's two
+directions averaged), grouped by molecule: a new molecule's intervals cover all its bonds at once. The members of a MILIA ensemble are trained jointly, so their spread on its own
 understates the error (Jeffares et al. 2023, https://arxiv.org/abs/2301.11323); conformal scaling
 is what makes it usable.
 """

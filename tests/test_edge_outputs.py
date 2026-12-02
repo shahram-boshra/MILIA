@@ -7,7 +7,9 @@ property is one value per unordered pair, so ``Predictor.predict_edges`` combine
 directions (regression: their mean; a classifier: the argmax of the mean class probabilities; a
 binary output: the mean probability) and maps each pair to its molecule by its source atom.
 The CSV has one row per pair (molecule, atoms and their atomic numbers); the JSON one entry per
-molecule, with its pairs.
+molecule, with its pairs. ``edge_regression`` is calibrated per molecule on these rows (a
+molecule's bonds are not exchangeable calibration points; molecules are), and each row carries
+its interval.
 """
 
 from __future__ import annotations
@@ -150,3 +152,107 @@ def test_edge_level_files_need_the_pairs_of_each_molecule(tmp_path):
         predictor.save_predictions(
             rows, "p.csv", molecule_atoms=[[8, 1, 1]], edge_pairs=[[[0, 1], [0, 2]]]
         )
+
+
+# ----------------------------------------------------------------------------- calibration
+
+
+class _EdgeRegressor(nn.Module):
+    """One value per directed pair from its two atoms (order-dependent, as a real decoder)."""
+
+    def __init__(self):
+        super().__init__()
+        self.lin = nn.Linear(2, 1)
+
+    def forward(self, x, edge_index, batch=None):
+        return self.lin(torch.cat((x[edge_index[0]], x[edge_index[1]]), dim=1))
+
+
+def _bond_graphs(n: int, seed: int) -> list[Data]:
+    """Molecules of 3–5 atoms in a chain; a bond's target is the sum of its atoms' features
+    (one value per bond, stored on both directions, as a bond-level dataset gives it)."""
+    generator = torch.Generator().manual_seed(seed)
+    graphs = []
+    for i in range(n):
+        atoms = 3 + i % 3
+        x = torch.randn(atoms, 1, generator=generator)
+        chain = torch.arange(atoms - 1)
+        edge_index = torch.cat(
+            (torch.stack((chain, chain + 1)), torch.stack((chain + 1, chain))), dim=1
+        )
+        edge_y = x[edge_index[0]] + x[edge_index[1]]
+        graphs.append(Data(x=x, edge_index=edge_index, edge_y=edge_y, z=torch.ones(atoms).long()))
+    return graphs
+
+
+def _edge_trainer(tmp_path):
+    from torch_geometric.loader import DataLoader
+
+    from milia_pipeline.models.training.callbacks import ModelCheckpoint
+    from milia_pipeline.models.training.trainer import Trainer
+
+    model = _EdgeRegressor()
+    return Trainer(
+        model=model,
+        train_loader=DataLoader(_bond_graphs(16, 1), batch_size=4),
+        val_loader=DataLoader(_bond_graphs(19, 2), batch_size=4),
+        test_loader=DataLoader(_bond_graphs(8, 3), batch_size=4),
+        loss_fn=nn.MSELoss(),
+        optimizer=torch.optim.SGD(model.parameters(), lr=1e-2),
+        device=torch.device("cpu"),
+        callbacks=[ModelCheckpoint(dirpath=tmp_path / "checkpoints", verbose=False)],
+        model_info={"task_type": "edge_regression"},
+        max_epochs=2,
+        calibration_alpha=0.1,
+    )
+
+
+def test_an_edge_level_model_is_calibrated_per_molecule_on_its_bond_rows(tmp_path):
+    """Molecules, not bonds, are the calibration points (a molecule's bonds are not
+    exchangeable), and the residuals are those of the rows the files report (one per bond)."""
+    from milia_pipeline.models.checkpoint_io import load_checkpoint_file
+    from milia_pipeline.models.post_training.conformal import conformal_quantiles
+    from milia_pipeline.models.training.target_scaling import unscale_outputs
+
+    torch.manual_seed(0)
+    trainer = _edge_trainer(tmp_path)
+    calibration = trainer.fit()["calibration"]
+    assert calibration["scope"] == "molecule"
+    assert calibration["n"] == 19  # molecules, not their 2-4 bonds each (or 4-8 directed edges)
+    best = load_checkpoint_file(tmp_path / "checkpoints" / "best.pt", map_location="cpu")
+    assert best["calibration"] == calibration
+
+    trainer.model.load_state_dict(best["model_state_dict"])
+    trainer.model.eval()
+    rows, truth, groups = [], [], []
+    with torch.no_grad():
+        for m, graph in enumerate(_bond_graphs(19, 2)):  # by hand: per bond, directions averaged
+            out = unscale_outputs(trainer.model(graph.x, graph.edge_index), trainer.target_scaler)
+            bonds = graph.edge_index.size(1) // 2
+            rows.append((out[:bonds] + out[bonds:]) / 2)
+            truth.append(graph.edge_y[:bonds])
+            groups += [m] * bonds
+    expected = conformal_quantiles(
+        torch.cat(truth), torch.cat(rows), alpha=0.1, groups=torch.tensor(groups)
+    )
+    np.testing.assert_allclose(calibration["quantiles"], expected["quantiles"], rtol=1e-5)
+
+
+def test_edge_rows_carry_the_interval_of_their_calibration(tmp_path):
+    from milia_pipeline.models.post_training.conformal import CALIBRATION_METHODS
+
+    predictor = _predictor(tmp_path, "edge_regression")
+    predictor.calibration = {
+        "method": CALIBRATION_METHODS[0],
+        "alpha": 0.1,
+        "n": 19,
+        "quantiles": [0.5, 2.0],
+        "scope": "molecule",
+    }
+    rows = predictor.predict_edges(_molecules(), intervals=True)
+    for molecule in rows:
+        np.testing.assert_allclose(molecule["lower"], molecule["values"] - [0.5, 2.0])
+        np.testing.assert_allclose(molecule["upper"], molecule["values"] + [0.5, 2.0])
+    predictor.calibration = {**predictor.calibration, "scope": None}
+    with pytest.raises(ValueError, match="calibration per molecule"):
+        predictor.predict_edges(_molecules(), intervals=True)

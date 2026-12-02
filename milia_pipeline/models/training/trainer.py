@@ -46,6 +46,7 @@ from milia_pipeline.models.capabilities import (
     output_level,
 )
 from milia_pipeline.models.checkpoint_io import load_checkpoint_file
+from milia_pipeline.models.edge_rows import molecule_pair_rows, scored_pairs
 from milia_pipeline.models.post_training.conformal import (
     DEFAULT_ALPHA,
     conformal_quantiles,
@@ -542,18 +543,12 @@ class Trainer:
                 and best is not None
                 and self.val_loader is not None
                 and self.is_regression
-                and output_level(self._task_type) in ("graph", "node")
             ):
                 calibration = self.calibrate(ckpt_path=best, alpha=self.calibration_alpha)
                 self._record_in_checkpoint(best, "calibration", calibration)
                 logger.info(
                     f"Conformal calibration ({calibration['method']}, alpha "
                     f"{calibration['alpha']}, n {calibration['n']}) stored in {best}"
-                )
-            elif self.is_regression and output_level(self._task_type) not in ("graph", "node"):
-                logger.info(
-                    f"No conformal calibration for {self._task_type}: its output rows are not "
-                    "mapped to molecules"
                 )
 
             # Find best epoch
@@ -852,17 +847,19 @@ class Trainer:
                 ``None`` calibrates the current weights, which are restored afterwards either way.
             alpha: Miscoverage level of the intervals.
 
-        A node-level model is calibrated per molecule (``conformal_quantiles(groups=...)``): its
-        atoms are not exchangeable calibration points. An edge-level model is not calibrated:
-        its rows are not mapped to molecules here.
+        A node- or edge-level model is calibrated per molecule
+        (``conformal_quantiles(groups=...)``): the atoms, or bonds, of a molecule are not
+        exchangeable calibration points; molecules are. An edge-level model is calibrated on the
+        rows its prediction files report (:mod:`~milia_pipeline.models.edge_rows`: one per atom
+        pair, its two directions averaged, the targets and ensemble spreads alike).
 
         Returns:
             ``{"method", "alpha", "n", "quantiles"}`` (one quantile per target), plus
-            ``"scope": "molecule"`` for a node-level model.
+            ``"scope": "molecule"`` for a node- or edge-level model.
 
         Raises:
-            TrainingError: No validation loader, a task that is not graph- or node-level
-                regression, or ``ckpt_path="best"`` without a best checkpoint.
+            TrainingError: No validation loader, a task that is not regression, or
+                ``ckpt_path="best"`` without a best checkpoint.
         """
         if self.val_loader is None:
             raise TrainingError("Conformal calibration needs a validation loader")
@@ -871,11 +868,6 @@ class Trainer:
                 f"Conformal calibration applies to regression, not {self._task_type}"
             )
         level = output_level(self._task_type)
-        if level not in ("graph", "node"):
-            raise TrainingError(
-                f"Conformal calibration applies to graph- and node-level regression, not "
-                f"{self._task_type}: its output rows are not mapped to molecules"
-            )
         path = self.best_checkpoint_path if ckpt_path == "best" else ckpt_path
         if ckpt_path == "best" and path is None:
             raise TrainingError("calibrate(ckpt_path='best') needs a saved best checkpoint")
@@ -894,10 +886,32 @@ class Trainer:
                     out = unscale_outputs(self._forward_pass(batch), self.target_scaler)
                     spread = unscale_spread(member_spread(ensemble), self.target_scaler)
                 target = self._get_target(batch)
-                predictions.append(out.detach().float().reshape(out.size(0), -1).cpu())
-                targets.append(target.detach().float().reshape(out.size(0), -1).cpu())
+                rows = out.detach().float().reshape(out.size(0), -1)
+                truth = target.detach().float().reshape(rows.shape)
+                spread = spread.reshape(rows.shape).float() if spread is not None else None
+                if level == "edge":  # one row per atom pair, as the prediction files report
+                    try:
+                        per_molecule = molecule_pair_rows(
+                            batch,
+                            scored_pairs(batch),
+                            [rows, truth] + ([spread] if spread is not None else []),
+                        )
+                    except ValueError as error:
+                        raise TrainingError(str(error)) from error
+                    columns = [
+                        torch.cat(c) for c in zip(*(m for _, m in per_molecule), strict=True)
+                    ]
+                    rows, truth = columns[0], columns[1]
+                    spread = columns[2] if spread is not None else None
+                    sizes = torch.tensor([len(pairs) for pairs, _ in per_molecule])
+                    groups.append(
+                        torch.repeat_interleave(torch.arange(batch.num_graphs), sizes) + molecules
+                    )
+                    molecules += batch.num_graphs
+                predictions.append(rows.cpu())
+                targets.append(truth.cpu())
                 if spread is not None:
-                    spreads.append(spread.reshape(out.size(0), -1).cpu())
+                    spreads.append(spread.cpu())
                 if level == "node":
                     if out.size(0) != batch.num_nodes:
                         raise TrainingError(

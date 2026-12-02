@@ -3663,7 +3663,21 @@ def handle_predict_mode(
                     "(recorded by training for regression tasks); this one has none"
                 )
                 return 1
-            intervals = predictor.predict_with_intervals(data_list, batch_size=batch_size)
+            if predictor.output_level == "edge":
+                # One row per atom pair per molecule, each with its interval
+                edge_rows = predictor.predict_edges(
+                    data_list, batch_size=batch_size, intervals=True
+                )
+                intervals = {
+                    key: np.concatenate([rows[key] for rows in edge_rows])
+                    for key in ("values", "lower", "upper", "std")
+                    if edge_rows and key in edge_rows[0]
+                }
+                intervals["mean"] = intervals.pop("values")
+                intervals["alpha"] = predictor.calibration["alpha"]
+                intervals["method"] = predictor.calibration["method"]
+            else:
+                intervals = predictor.predict_with_intervals(data_list, batch_size=batch_size)
             predictions = intervals["mean"]
             logger.info(
                 f"Conformal intervals at {1 - intervals['alpha']:.0%} ({intervals['method']})"
