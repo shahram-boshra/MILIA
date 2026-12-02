@@ -124,6 +124,7 @@ def test_manifest_records_signature_example_metrics_and_lineage(recorded):
     assert manifest["signature"]["outputs"] == {
         "count": 2,
         "names": ["Etot", "gap"],
+        "classes": None,  # a regressor has no classes
         "task_type": "graph_regression",
     }
     assert manifest["input_example"] == ["CCO", "c1ccccc1"]

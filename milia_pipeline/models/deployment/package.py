@@ -341,11 +341,16 @@ def model_family(
     target_names: list[str] | None,
     target_count: int | None,
     source_units: Any = None,
+    classes: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The model family of a model: what it predicts, and a folder name for it.
 
     Two models are of one family when they predict the same targets of the same dataset type for
     the same task, in the same source units; only then do their metrics measure the same thing.
+    A classifier's family also names what it classifies (``classes``: the classified target, and
+    how its classes were made: integer classes, or the discretization strategy); its fitted edges
+    are not part of it (a refit on the same training split gives them again). A model without
+    classes has the key it had before.
     The architecture is not part of it (a GCN and a GAT of one family are versions of one
     family). ``id`` is ``<dataset>-<task>-<digest>``: the digest is the first 12 hex digits of
     SHA-256 over the canonical JSON of ``key``.
@@ -359,25 +364,42 @@ def model_family(
         },
         "source_units": source_units,
     }
+    if classes:
+        key["targets"]["classes"] = {
+            "target": classes.get("target"),
+            "kind": classes.get("kind"),
+            "strategy": classes.get("strategy"),
+        }
     canonical = json.dumps(key, sort_keys=True, separators=(",", ":"), default=_json)
     digest = hashlib.sha256(canonical.encode()).hexdigest()[:12]
     slug = model_folder_name(f"{dataset_type or 'unknown'}-{task_type or 'unknown'}")
     return {"id": f"{slug}-{digest}", "key": key}
 
 
+def served_output_count(hyper_parameters: dict[str, Any]) -> int | None:
+    """Values per served row (``signature.outputs.count``): a classifier's row is its predicted
+    class (``Predictor`` returns the argmax of its logits), whatever its number of classes; any
+    other model's row has its output width. The package's signature and the model family both
+    count it so, so the gate finds the published versions of a checkpoint's family."""
+    if (hyper_parameters.get("task_type") or "").lower().endswith("_classification"):
+        return 1
+    values = hyper_parameters.get("hyperparameters") or {}
+    model_info = hyper_parameters.get("model_info") or {}
+    return model_info.get("out_channels", values.get("out_channels"))
+
+
 def checkpoint_family(checkpoint: dict[str, Any]) -> dict[str, Any]:
     """The family (:func:`model_family`) of a loaded checkpoint, from what its package records."""
     hyper_parameters = checkpoint.get("hyper_parameters") or {}
-    values = hyper_parameters.get("hyperparameters") or {}
-    model_info = hyper_parameters.get("model_info") or {}
     run_info = checkpoint.get("run_info") or {}
     dataset = run_info.get("dataset") or {}
     return model_family(
         dataset_type=dataset.get("type"),
         task_type=hyper_parameters.get("task_type"),
         target_names=(run_info.get("targets") or {}).get("names"),
-        target_count=model_info.get("out_channels", values.get("out_channels")),
+        target_count=served_output_count(hyper_parameters),
         source_units=dataset.get("source_units"),
+        classes=(run_info.get("targets") or {}).get("classes"),
     )
 
 
@@ -391,6 +413,7 @@ def manifest_family(manifest: dict[str, Any]) -> dict[str, Any]:
         target_names=outputs.get("names"),
         target_count=outputs.get("count"),
         source_units=dataset.get("source_units"),
+        classes=outputs.get("classes"),
     )
 
 
@@ -517,13 +540,11 @@ def _signature(
             "molecule_creation": data_info.get("molecule_creation"),
         },
         "outputs": {
-            # Values per served row; an edge classifier's row is the class of its pair
-            "count": (
-                1
-                if (hyper_parameters.get("task_type") or "").lower() == "edge_classification"
-                else model_info.get("out_channels", values.get("out_channels"))
-            ),
+            "count": served_output_count(hyper_parameters),
             "names": targets.get("names"),
+            # A classifier's classes: the classified target, and each class's value range
+            # (training/data_preparation.class_record); None: not a classifier, or not recorded
+            "classes": targets.get("classes"),
             "task_type": hyper_parameters.get("task_type"),
         },
     }
@@ -709,6 +730,32 @@ def _source_line(source: dict[str, Any] | None) -> str:
     return f"{kinds}; install: {pins}"
 
 
+def _classes_lines(classes: dict[str, Any] | None) -> list[str]:
+    """The card's lines on a classifier's classes: what it classifies and each class's range."""
+    if not classes:
+        return []
+    target = classes.get("target") or {}
+    shown = target.get("name") or (
+        f"column {target['column']}" if target.get("column") is not None else "its target"
+    )
+    head = (
+        f"- Classes: {classes.get('count')} classes of {shown} ({target.get('level')}-level "
+        f"`{target.get('attribute')}`)"
+    )
+    if classes.get("kind") != "discretized":
+        return [head + ": the integer values of the target are the classes."]
+    lines = [
+        head + f", discretized with {classes.get('strategy')} bins fitted on the training split; "
+        "a prediction is the class whose range holds the value (`(lower, upper]`, in the "
+        "target's units; the first and last classes are open-ended):"
+    ]
+    for item in classes.get("ranges") or []:
+        lower = "−∞" if item.get("lower") is None else f"{item['lower']:.6g}"
+        upper = "+∞" if item.get("upper") is None else f"{item['upper']:.6g}"
+        lines.append(f"  - class {item['class']}: ({lower}, {upper}]")
+    return lines
+
+
 def model_card(manifest: dict[str, Any]) -> str:
     """``MODEL_CARD.md`` for a package manifest (Hugging Face / Mitchell et al. sections)."""
     signature = manifest.get("signature") or {}
@@ -754,6 +801,7 @@ def model_card(manifest: dict[str, Any]) -> str:
         f"- QM inputs: {_qm_line(inputs.get('qm_input_features'))}",
         f"- Output: {_show(outputs.get('count'))} values per molecule; names: "
         f"{_show(outputs.get('names'))}.",
+        *_classes_lines(outputs.get("classes")),
         f"- Target scaling: {_target_scaling_line(manifest.get('target_scaler'))}",
         f"- Input drift reference: {_drift_line(manifest.get('input_reference'))}",
         f"- Example input: {_show(manifest.get('input_example'))}",

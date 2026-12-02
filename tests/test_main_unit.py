@@ -3610,6 +3610,7 @@ class TestPrepareDataForTask(unittest.TestCase):
             logger=self.mock_logger,
             target_selection_config=None,
             discretize_config=None,
+            record=None,
         )
         self.assertEqual(len(result), 4)
 

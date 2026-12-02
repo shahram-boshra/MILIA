@@ -686,6 +686,7 @@ def prepare_data_for_task(
     logger: logging.Logger,
     target_selection_config: Any | None = None,
     discretize_config: Any | None = None,
+    record: dict[str, Any] | None = None,
 ) -> tuple[Any, Any, Any, int | None]:
     """
     Prepare split data for specific task types using TaskDataPreparer.
@@ -708,6 +709,7 @@ def prepare_data_for_task(
             target source (x, y, edge_attr) and indices
         discretize_config: How float targets become classes (``n_bins``, ``strategy``;
             ``data_preparation.discretize_settings``); ``None``: the defaults
+        record: When given, a classification sets ``record["classes"]`` (what its classes are)
 
     Returns:
         Tuple of (train_data, val_data, test_data, num_classes) where:
@@ -733,6 +735,7 @@ def prepare_data_for_task(
         logger=logger,
         target_selection_config=target_selection_config,
         discretize_config=discretize_config,
+        record=record,
     )
 
 
@@ -3854,6 +3857,7 @@ def _run_standard_training(
         # 2.6 Apply task-specific data preparation
         # Returns num_classes for classification tasks (from discretization n_bins or counted)
         num_classes_override = None
+        prepared: dict[str, Any] = {}  # what a classification's classes are (run_info)
         try:
             # Float targets become classes as in every HPO trial and the HPO final model
             from milia_pipeline.models.training.data_preparation import discretize_settings
@@ -3866,6 +3870,7 @@ def _run_standard_training(
                 logger,
                 target_selection_config,
                 discretize_settings(models_config),
+                record=prepared,
             )
             if num_classes_override is not None:
                 logger.info(
@@ -4118,6 +4123,7 @@ def _run_standard_training(
             model_name=model_info.get("name", model_name),
             hyperparameters=model_info.get("hyperparameters_values"),
             training_seed=training_seed,
+            classes=prepared.get("classes"),
         )
 
         # 7. Create trainer with model_info for target selection

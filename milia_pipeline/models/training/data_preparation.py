@@ -148,6 +148,53 @@ def discretize_settings(models_config: Mapping[str, Any] | None) -> dict[str, An
 # =============================================================================
 
 
+def _selected_name(target_selection_config: Any | None) -> str | None:
+    """The one target name a resolved selection names (a node- or edge-level classification's
+    target), else ``None``."""
+    names = getattr(target_selection_config, "resolved_names", None)
+    return names[0] if names and len(names) == 1 else None
+
+
+def class_record(
+    level: str,
+    attribute: str,
+    column: int | None,
+    name: str | None,
+    count: int,
+    *,
+    strategy: str | None = None,
+    edges: Any = None,
+) -> dict[str, Any]:
+    """What a classification's classes are, as the checkpoint records them.
+
+    ``target``: the classified target (``level``, ``attribute``, ``column`` of a graph target,
+    ``name`` when known). Integer targets are the classes (``"kind": "integer"``). Float targets
+    were discretized (``"kind": "discretized"``) with bins fitted on the training split: the
+    ``strategy`` and its ``edges`` (``count + 1`` values), and per class its value range
+    ``(lower, upper]`` in the target's units, as ``torch.bucketize(value, edges[1:-1])`` assigns
+    it (``DiscretizeTargets``): the first class has no lower bound and the last none upper (a
+    value outside the training range takes the nearest class), shown as ``None``.
+    """
+    record: dict[str, Any] = {
+        "target": {"level": level, "attribute": attribute, "column": column, "name": name},
+        "count": int(count),
+        "kind": "integer" if edges is None else "discretized",
+    }
+    if edges is not None:
+        values = [float(v) for v in (edges.tolist() if hasattr(edges, "tolist") else edges)]
+        record["strategy"] = strategy
+        record["edges"] = values
+        record["ranges"] = [
+            {
+                "class": k,
+                "lower": values[k] if k > 0 else None,
+                "upper": values[k + 1] if k < count - 1 else None,
+            }
+            for k in range(count)
+        ]
+    return record
+
+
 class TaskDataPreparer:
     """
     Task-specific data preparation for graph ML tasks.
@@ -202,6 +249,7 @@ class TaskDataPreparer:
         logger: logging.Logger | None = None,
         target_selection_config: Any | None = None,
         discretize_config: Mapping[str, Any] | None = None,
+        record: dict[str, Any] | None = None,
     ) -> tuple[Any, Any, Any, int | None]:
         """
         Prepare split data for specific task types by applying appropriate transforms.
@@ -221,6 +269,9 @@ class TaskDataPreparer:
             logger: Logger instance (uses module logger if None)
             target_selection_config: Optional TargetSelectionConfig for specifying
                 target source (x, y, edge_attr) and indices. If None, defaults to y.
+            record: When given, a classification sets ``record["classes"]`` to what its classes
+                are (:meth:`_class_targets`: the classified target and, for float targets, the
+                discretization and each class's value range), which the checkpoint records.
 
         Returns:
             Tuple of (train_data, val_data, test_data, num_classes) where:
@@ -269,6 +320,7 @@ class TaskDataPreparer:
                     log,
                     target_selection_config,
                     discretize_config=discretize_config,
+                    record=record,
                 )
             return handler(train_data, val_data, test_data, log, target_selection_config)
 
@@ -333,6 +385,7 @@ class TaskDataPreparer:
         logger: logging.Logger,
         target_selection_config: Any | None = None,
         discretize_config: Mapping[str, Any] | None = None,
+        record: dict[str, Any] | None = None,
     ) -> tuple[Any, Any, Any, int | None]:
         """
         Prepare data for graph classification task.
@@ -369,6 +422,7 @@ class TaskDataPreparer:
             target_selection_config,
             logger,
             discretize_config,
+            record,
         )
 
     @classmethod
@@ -409,6 +463,7 @@ class TaskDataPreparer:
         logger: logging.Logger,
         target_selection_config: Any | None = None,
         discretize_config: Mapping[str, Any] | None = None,
+        record: dict[str, Any] | None = None,
     ) -> tuple[Any, Any, Any, int | None]:
         """
         Prepare data for node classification task.
@@ -450,6 +505,8 @@ class TaskDataPreparer:
             None,
             logger,
             discretize_config,
+            record,
+            _selected_name(target_selection_config),
         )
 
     @classmethod
@@ -573,6 +630,7 @@ class TaskDataPreparer:
         logger: logging.Logger,
         target_selection_config: Any | None = None,
         discretize_config: Mapping[str, Any] | None = None,
+        record: dict[str, Any] | None = None,
     ) -> tuple[Any, Any, Any, int | None]:
         """
         Prepare data for edge classification task.
@@ -614,6 +672,8 @@ class TaskDataPreparer:
             None,
             logger,
             discretize_config,
+            record,
+            _selected_name(target_selection_config),
         )
 
     @classmethod
@@ -833,6 +893,8 @@ class TaskDataPreparer:
         target_selection_config: Any | None,
         logger: logging.Logger,
         discretize_config: Mapping[str, Any] | None = None,
+        record: dict[str, Any] | None = None,
+        target_name: str | None = None,
     ) -> tuple[list, list, list, int]:
         """Single-label classification targets of any level: one column, class indices [0, C).
 
@@ -843,6 +905,11 @@ class TaskDataPreparer:
         range ``CrossEntropyLoss`` takes); float targets are discretized into bins (``discretize_settings``:
         10 quantile bins unless configured) fitted on the training split and applied to every split. A molecule that cannot be
         discretized is refused, never kept with its float values.
+
+        ``record["classes"]`` (when ``record`` is given) says what the classes are
+        (:func:`class_record`): the classified target (level, attribute, column, name; for a node
+        or edge level the column extracted before, named ``target_name``) and, for float targets,
+        the discretization (strategy, fitted edges) and each class's value range.
 
         Returns:
             The three splits (lists) and the number of classes, which the model's output width
@@ -882,6 +949,7 @@ class TaskDataPreparer:
                     task_type=task_type,
                 )
             (column,) = chosen
+            target_name = names[column] if names else None
             if total != 1:
                 for subset in splits:
                     for i, data in enumerate(subset):
@@ -918,6 +986,10 @@ class TaskDataPreparer:
                 )
             num_classes = max(int(label.max()) for label in labels if label.numel()) + 1
             logger.info(f"{task_type}: integer targets are the classes (num_classes={num_classes})")
+            if record is not None:
+                record["classes"] = class_record(
+                    level, attr, column if level == "graph" else None, target_name, num_classes
+                )
             return splits[0], splits[1], splits[2], num_classes
 
         DiscretizeTargets = _get_discretize_targets_class(task_type)
@@ -940,6 +1012,16 @@ class TaskDataPreparer:
             f"{task_type}: '{attr}' discretized into {n_bins} classes fitted on the "
             f"training split ({settings['strategy']})"
         )
+        if record is not None:
+            record["classes"] = class_record(
+                level,
+                attr,
+                column if level == "graph" else None,
+                target_name,
+                n_bins,
+                strategy=settings["strategy"],
+                edges=discretize.get_fitted_bin_edges(attr),
+            )
         return splits[0], splits[1], splits[2], n_bins
 
     @classmethod

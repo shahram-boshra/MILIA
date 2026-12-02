@@ -253,6 +253,7 @@ def collect_run_info(
     model_name: str | None = None,
     hyperparameters: dict[str, Any] | None = None,
     training_seed: int | None = None,
+    classes: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``run_info`` entry of a training run's checkpoints.
 
@@ -265,6 +266,9 @@ def collect_run_info(
         data_split: The split settings (ratios, seed).
         train_graphs: Training molecules; up to five become the input examples (as SMILES and
             as structures).
+        classes: A classification's classes (``data_preparation.class_record``: the classified
+            target, and for float targets the bins and each class's value range); recorded as
+            ``targets.classes``.
     """
     dataset_type = config.get("dataset_type")
     sample = list(itertools.islice(train_graphs, _MAX_SCANNED))  # read once, for both examples
@@ -278,7 +282,7 @@ def collect_run_info(
         "run_info_version": RUN_INFO_VERSION,
         "dataset": {"type": dataset_type, "source_units": _dataset_units(dataset_type)},
         "task_type": task_type,
-        "targets": {"names": names, "count": out_channels},
+        "targets": {"names": names, "count": out_channels, "classes": classes},
         "data_split": dict(data_split) if data_split else None,
         "config_sha256": config_sha256(config),
         "git_commit": _git_commit(),

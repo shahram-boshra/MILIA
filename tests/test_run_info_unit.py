@@ -59,7 +59,7 @@ def test_collect_records_the_run_and_drops_names_that_do_not_fit():
         data_split={"train_ratio": 0.8},
         train_graphs=[Data(smiles="CCO")],
     )
-    assert info["targets"] == {"names": None, "count": 2}  # 3 names for 2 outputs
+    assert info["targets"] == {"names": None, "count": 2, "classes": None}  # 3 names, 2 outputs
     assert info["dataset"] == {
         "type": "DFT",
         "source_units": {"energy": "hartree", "coordinates": "angstrom"},
@@ -176,7 +176,7 @@ def test_milia_training_records_run_info(tmp_path):
 
     best = load_checkpoint_file(tmp_path / "checkpoints" / "best.pt", map_location="cpu")
     recorded = best["run_info"]
-    assert recorded["targets"] == {"names": ["Etot", "gap"], "count": 2}
+    assert recorded["targets"] == {"names": ["Etot", "gap"], "count": 2, "classes": None}
     assert recorded["data_split"] == split and recorded["config_sha256"] == config_sha256(config)
     assert len(recorded["input_example"]) == 5 and "test_metrics" in best
     assert recorded["dataset"]["type"] == "DFT" and recorded["task_type"] == "graph_regression"

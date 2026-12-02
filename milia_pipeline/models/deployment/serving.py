@@ -145,7 +145,9 @@ class PredictResponse(BaseModel):
     the calibration set (a node- or edge-level model's intervals cover all atoms, or pairs, of a
     molecule at once).
     An output whose calibration set was too small for ``1 - alpha`` has no finite bound: its
-    bounds are ``null`` and ``intervals.unbounded`` names it.
+    bounds are ``null`` and ``intervals.unbounded`` names it. ``classes`` (a classifier whose
+    package records them): what a predicted class index stands for, the classified target and,
+    for discretized targets, each class's value range ``(lower, upper]`` (``null``: open-ended).
     """
 
     predictions: list[list[float]] | list[list[list[float]]]
@@ -156,6 +158,7 @@ class PredictResponse(BaseModel):
     atomic_numbers: list[list[int]] | None = None
     atom_pairs: list[list[list[int]]] | None = None
     intervals: dict[str, Any] | None = None
+    classes: dict[str, Any] | None = None
 
 
 def output_level_refusal(task_type: str | None) -> str | None:
@@ -248,6 +251,11 @@ class PackagedPredictor:
     def output_level(self) -> str | None:
         """What one row of the model's outputs describes, from the package's task type."""
         return output_level(self.manifest.get("task_type"))
+
+    @property
+    def classes(self) -> dict[str, Any] | None:
+        """A classifier's classes, as its package records them (``signature.outputs.classes``)."""
+        return ((self.manifest.get("signature") or {}).get("outputs") or {}).get("classes")
 
     @property
     def output_names(self) -> list[str] | None:
@@ -649,6 +657,7 @@ def create_app(package_dir: str | Path, device: torch.device | None = None) -> A
             atomic_numbers=atomic_numbers,
             atom_pairs=atom_pairs,
             intervals=intervals,
+            classes=model.classes,
         )
 
     def drift() -> dict[str, Any]:

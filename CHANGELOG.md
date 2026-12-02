@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A classifier says what its classes are. The data preparation describes them (`data_preparation.class_record`:
+  the classified target — level, attribute, column, name — and, for float targets, the discretization strategy, the
+  bin edges fitted on the training split and each class's value range `(lower, upper]`, the first and last
+  open-ended, as `DiscretizeTargets` assigns them); the run records it (`run_info.targets.classes`), the package's
+  signature carries it (`signature.outputs.classes`), the model card lists each class's range and the server's
+  response returns it (`classes`). A classifier's model family names the classified target and how its classes were
+  made (not the fitted edges); a regressor's family is unchanged.
+
 - The MLflow registry takes edge-level packages: the registered pyfunc model answers as the server does, per
   instance one value per atom pair in each output column (an array), an `atom_pairs` column (`[i, j]`, `i < j`) and
   `atomic_numbers`, with `<output>_lower`/`_upper` arrays for a package calibrated per molecule; a link-prediction
@@ -419,6 +427,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unused dependency).
 
 ### Fixed
+
+- A classification package is served. Its signature recorded the class count as the output count, while a served
+  row is one predicted class, so the server refused to start ("The model returns 1 values per molecule; the
+  package's signature records 10"). The signature and the model family now count one value per row for every
+  classifier (`package.served_output_count`), the family alike, so the gate finds the published versions of a
+  classifier's family.
 
 - `milia --predict` and the model server give MILIA's edge decoder (`EdgeLevelModelWrapper`) the pairs the data
   names (`edge_label_index`). The predictor read the forward signature of the model inside the decoder, which takes
