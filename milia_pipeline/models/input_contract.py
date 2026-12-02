@@ -23,6 +23,12 @@ pre-transforms (``structural_features_config``, ``input_transforms``) and where 
 from (``qm_input_sources``), and no input came from a per-atom value only the dataset holds
 (``dataset_property``: a structure carries coordinates and a charge, not the dataset's QM data).
 A model reading atomic positions accepts structures: they carry the positions.
+
+A model that takes values only its dataset holds (``dataset_property`` inputs) is refused both
+request kinds with one reason (:func:`dataset_input_refusal`): what the values are, that no request
+carries them and MILIA does not compute them for a new molecule, how to predict with the model
+(from a processed dataset) and how to train a servable one (the configuration entries that add
+those inputs). Serving trains on the inputs it can supply ("train like you serve").
 """
 
 from __future__ import annotations
@@ -43,7 +49,9 @@ __all__ = [
     "IDENTIFIER_RECORDS",
     "STRUCTURE_RECORDS",
     "InputContract",
+    "dataset_input_refusal",
     "input_contract",
+    "unserved_reason",
     "model_requires_positions",
 ]
 
@@ -163,7 +171,7 @@ def input_contract(
         geometric = [name for name in qm_features if sources.get(name) == "coordinates"]
         dataset_only = [name for name in qm_features if name not in geometric]
         if dataset_only:
-            refused[IDENTIFIER] = (
+            refused[IDENTIFIER] = dataset_input_refusal(data_info) or (
                 f"the model takes {', '.join(dataset_only)} from its dataset's QM data, which a "
                 f"SMILES or InChI does not carry; {_DATASET_ADVICE}"
             )
@@ -187,8 +195,6 @@ def input_contract(
 
 def _structure_refusal(data_info: Mapping[str, Any]) -> str | None:
     """Why the model cannot take structure inputs, or ``None`` when it can."""
-    from milia_pipeline.molecules.featurization_record import SOURCE_DATASET_PROPERTY
-
     missing = _unrecorded(data_info, STRUCTURE_RECORDS)
     creation = data_info.get("molecule_creation") or {}
     if missing:
@@ -204,14 +210,60 @@ def _structure_refusal(data_info: Mapping[str, Any]) -> str | None:
             "dataset was processed, or the model trained, before MILIA recorded them); re-process "
             f"the dataset and retrain, or {_DATASET_ADVICE}"
         )
-    dataset_inputs = [
+    return dataset_input_refusal(data_info)
+
+
+def dataset_input_refusal(data_info: Mapping[str, Any]) -> str | None:
+    """Why a model trained on values only its dataset holds serves no request, and what to do.
+
+    The values are the ``dataset_property`` entries of ``qm_input_sources``: ``x.<property>`` (a
+    per-atom property of the dataset appended to ``x``, ``node_features_to_add``) and a structural
+    feature reading the dataset's atomic charges (``atomic_charges_property``). A SMILES, InChI or
+    structure carries none of them, and MILIA does not compute them for a new molecule (they come
+    from the dataset's quantum-chemistry calculations). The reason names each value, how to predict
+    with the model (from a processed dataset of the same type) and the configuration entries to
+    leave out to train a model that serves SMILES or structures.
+
+    Returns:
+        The reason, or ``None`` when the model takes no such value.
+    """
+    from milia_pipeline.molecules.featurization_record import SOURCE_DATASET_PROPERTY
+
+    names = [
         name
         for name, source in (data_info.get("qm_input_sources") or {}).items()
         if source == SOURCE_DATASET_PROPERTY
     ]
-    if dataset_inputs:
-        return (
-            f"the model takes {', '.join(dataset_inputs)} from its dataset's QM data, which a "
-            f"structure does not carry; {_DATASET_ADVICE}"
+    if not names:
+        return None
+    dataset = (data_info.get("molecule_creation") or {}).get("dataset_type") or "<dataset>"
+    per_atom = [name.removeprefix("x.") for name in names if name.startswith("x.")]
+    from_charges = [name for name in names if not name.startswith("x.")]
+    values = [f"{name} (its atomic charges)" for name in from_charges]
+    values += [f"x.{name} (its per-atom {name})" for name in per_atom]
+    leave_out = [
+        f"{name.split('.', 1)[1]} from structural_features.{name.split('.', 1)[0]}"
+        for name in from_charges
+    ]
+    if per_atom:
+        leave_out.append(
+            f"{', '.join(per_atom)} from "
+            f"data_config.property_selection.{dataset}.node_features_to_add"
         )
-    return None
+    return (
+        f"the model takes {', '.join(values)} from the {dataset} dataset's QM data: values a "
+        "SMILES, InChI or structure request does not carry and MILIA does not compute for a new "
+        f"molecule. Predict with it from a processed {dataset} dataset (milia --predict "
+        "--test-path <dataset directory>); to serve SMILES or structures, train a model without "
+        f"these inputs (remove {'; remove '.join(leave_out)})"
+    )
+
+
+def unserved_reason(identifier: str, structure: str) -> str:
+    """Why neither SMILES nor structures are served: one reason when both kinds are refused for
+    the same one (a model on dataset values), else each kind's."""
+    if identifier == structure:
+        return f"neither SMILES nor structure instances: {identifier}"
+    return (
+        f"neither SMILES nor structure instances (identifier: {identifier}; structure: {structure})"
+    )

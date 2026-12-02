@@ -415,7 +415,8 @@ def test_inputs_from_the_dataset_refuse_structures_naming_them():
         }
     )
     reason = input_contract(data_info, requires_positions=False).refused[STRUCTURE]
-    assert "atom.atomic_charge from its dataset's QM data" in reason
+    assert "atom.atomic_charge (its atomic charges) from the QDPi dataset's QM data" in reason
+    assert "remove atomic_charge from structural_features.atom" in reason  # how to serve one
     assert "bond.bond_length" not in reason  # a structure carries its coordinates
 
 

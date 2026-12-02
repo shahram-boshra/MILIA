@@ -65,6 +65,51 @@ def test_qm_inputs_from_the_dataset_refuse_identifiers_naming_them():
     assert "atom.atomic_charge, x.Vesp from its dataset's QM data" in contract.refused[IDENTIFIER]
 
 
+DATASET_VALUES = {
+    **RECORDED,
+    "qm_input_features": ["atom.atomic_charge", "x.Vesp"],
+    "qm_input_sources": {"atom.atomic_charge": "dataset_property", "x.Vesp": "dataset_property"},
+    "structural_features_config": {"atom": ["atomic_charge"]},
+    "molecule_creation": {"dataset_type": "DFT", "charges": [0], "featurization": {}},
+}
+
+
+def test_a_model_on_dataset_values_gives_one_reason_that_says_what_to_do():
+    """Refused SMILES and structures for one reason: the values, that no request carries them,
+    how to predict with the model, and the configuration entries to leave out to serve one."""
+    from milia_pipeline.models.input_contract import unserved_reason
+
+    contract = input_contract(DATASET_VALUES, requires_positions=False)
+    assert contract.accepted == [DATASET]
+    reason = contract.refused[IDENTIFIER]
+    assert contract.refused[STRUCTURE] == reason
+    for part in (
+        "atom.atomic_charge (its atomic charges), x.Vesp (its per-atom Vesp) from the DFT dataset",
+        "does not carry and MILIA does not compute for a new molecule",
+        "milia --predict --test-path <dataset directory>",
+        "remove atomic_charge from structural_features.atom",
+        "remove Vesp from data_config.property_selection.DFT.node_features_to_add",
+    ):
+        assert part in reason
+    assert unserved_reason(reason, reason) == f"neither SMILES nor structure instances: {reason}"
+
+
+def test_the_registry_skips_a_model_on_dataset_values_with_the_recorded_reason():
+    pytest.importorskip("mlflow")
+    from milia_pipeline.models.deployment.mlflow_pyfunc import pyfunc_signature
+
+    contract = input_contract(DATASET_VALUES, requires_positions=False)
+    manifest = {
+        "task_type": "graph_regression",
+        "signature": {"inputs": {"kinds": contract.to_dict()}},
+    }
+    with pytest.raises(DeploymentError) as refused:
+        pyfunc_signature(manifest)
+    assert str(refused.value) == (
+        f"the package serves neither SMILES nor structure instances: {contract.refused[STRUCTURE]}"
+    )
+
+
 def test_inputs_from_the_given_coordinates_point_identifiers_to_structures():
     """A geometric input (bond lengths of the given coordinates) is not dataset QM data: a
     structure carries it, an identifier does not."""

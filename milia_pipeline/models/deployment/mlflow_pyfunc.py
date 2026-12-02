@@ -37,7 +37,7 @@ import pandas as pd
 
 from milia_pipeline.exceptions import DeploymentError
 from milia_pipeline.models.capabilities import output_level
-from milia_pipeline.models.input_contract import IDENTIFIER, STRUCTURE
+from milia_pipeline.models.input_contract import IDENTIFIER, STRUCTURE, unserved_reason
 
 __all__ = [
     "PACKAGE_ARTIFACT",
@@ -119,6 +119,12 @@ def pyfunc_signature(manifest: dict[str, Any]) -> Any:
         raise DeploymentError(refusal)
     kinds = served_kinds(manifest)
     if not kinds:
+        refused = (((manifest.get("signature") or {}).get("inputs") or {}).get("kinds") or {}).get(
+            "refused"
+        ) or {}
+        identifier, structure = refused.get(IDENTIFIER), refused.get(STRUCTURE)
+        if identifier and structure:  # the recorded reasons (input contract)
+            raise DeploymentError(f"the package serves {unserved_reason(identifier, structure)}")
         raise DeploymentError(
             "the package serves neither SMILES nor structure instances (accepted input kinds: "
             f"{', '.join(_accepted(manifest)) or 'none'}; a structure needs a verified "

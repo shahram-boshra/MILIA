@@ -68,7 +68,7 @@ from milia_pipeline.exceptions import DeploymentError, InputRefusedError
 from milia_pipeline.models.capabilities import output_level
 from milia_pipeline.models.deployment.drift import DriftMonitor, drift_settings
 from milia_pipeline.models.deployment.package import MAX_SMILES_LENGTH, verify_package
-from milia_pipeline.models.input_contract import IDENTIFIER, STRUCTURE
+from milia_pipeline.models.input_contract import IDENTIFIER, STRUCTURE, unserved_reason
 from milia_pipeline.models.post_training.conformal import json_bounds, unbounded_outputs
 
 __all__ = [
@@ -237,10 +237,7 @@ class PackagedPredictor:
             )
         else:
             reasons.append(str(contract.refused.get(STRUCTURE)))
-        return (
-            f"the model accepts neither SMILES (identifier: {reasons[0]}) nor structure "
-            f"instances (structure: {reasons[1]})"
-        )
+        return f"the model accepts {unserved_reason(*reasons)}"
 
     @property
     def output_level(self) -> str | None:

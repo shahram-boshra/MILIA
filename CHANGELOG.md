@@ -192,6 +192,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A model trained on values only its dataset holds (a per-atom property in `node_features_to_add`, such as DFT's
+  `Vesp`, or the `atomic_charge` feature from the dataset's charges) is refused SMILES and structures with one reason
+  that says what to do, wherever it meets requests (server start, `milia --predict` on SMILES or structure files,
+  the serving image, the model registry, ONNX export): the values and their dataset, that no request carries them and
+  MILIA does not compute them for a new molecule, how to predict with it (`milia --predict --test-path <dataset
+  directory>`) and the configuration entries to leave out to train a model that serves SMILES or structures
+  (`structural_features.atom`, `data_config.property_selection.<dataset>.node_features_to_add`). Before, the server
+  repeated a shorter reason for each request kind and the registry said only "accepted input kinds: dataset; a
+  structure needs a verified structure example".
+
 - Deployment versions and the gate are keyed by model family, not by architecture: `<output_dir>/<family>/<N>/`,
   a family being what the model predicts (dataset type, task type, target names and count, source units;
   `<dataset>-<task>-<digest>`, recorded in `family.json`). `gate.compare_to_current` compares only with the newest
