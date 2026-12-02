@@ -39,8 +39,12 @@ Response::
 A graph-level model (task type ``graph_*``) answers one row of outputs per instance. A node-level
 model (``node_*``) answers, per instance, one row per atom (``predictions[i][j]``: atom ``j`` of
 instance ``i``), with ``"output_level": "node"`` and each instance's ``atomic_numbers`` in that
-order. The app refuses to start for an edge-level model, or a task type naming no level
-(:func:`output_level_refusal`).
+order. An edge-level model (``edge_*``, ``link_prediction``) answers, per instance, one row per
+atom pair (``predictions[i][j]``: pair ``atom_pairs[i][j]`` of instance ``i``, ``i < j`` atom
+indices in the order of its ``atomic_numbers``), with ``"output_level": "edge"``: the molecule's
+bonds, a bond's two directions combined (``models/edge_rows.py``); a structure instance of a
+link-prediction model may name its own ``atom_pairs`` to score (which may or may not be bonds).
+The app refuses to start for a task type naming no level (:func:`output_level_refusal`).
 
 At startup the app featurizes the package's examples (input example, structure example) and
 checks them against the package's signature (:meth:`PackagedPredictor.check_signature`), so a
@@ -92,6 +96,7 @@ DEFAULT_MAX_INSTANCES = 1000  # MILIA_SERVE_MAX_INSTANCES overrides it
 MAX_STRUCTURE_ATOMS = (
     1000  # atoms of one structure instance (the request is bounded before it is built)
 )
+MAX_ATOM_PAIRS = 10000  # atom pairs one structure instance may name (link prediction)
 
 
 class StructureInstance(BaseModel):
@@ -110,6 +115,11 @@ class StructureInstance(BaseModel):
     identifier: str | None = Field(default=None, max_length=MAX_SMILES_LENGTH)
     identifier_type: Literal["inchi", "smiles"] | None = None
     name: str | None = Field(default=None, max_length=200)
+    # Atom pairs a link-prediction model scores instead of the molecule's bonds ([i, j], indices
+    # into atomic_numbers); checked against the atom count when the instance is featurized
+    atom_pairs: list[list[int]] | None = Field(
+        default=None, min_length=1, max_length=MAX_ATOM_PAIRS
+    )
 
 
 class PredictRequest(BaseModel):
@@ -127,11 +137,13 @@ class PredictResponse(BaseModel):
     """Model outputs per instance, in request order.
 
     ``output_level`` ``"graph"``: one row of outputs per instance. ``"node"``: per instance, one
-    row per atom, in the order of its ``atomic_numbers``. ``output_names`` names the columns, when
+    row per atom, in the order of its ``atomic_numbers``. ``"edge"``: per instance, one row per
+    atom pair, the pairs in ``atom_pairs`` (``[i, j]``, ``i < j``). ``output_names`` names the columns, when
     the package's signature records them. ``intervals`` (when the package has a conformal
     calibration): ``alpha``, ``method`` and ``lower``/``upper`` shaped as ``predictions``, each
     covering the true value with probability at least ``1 - alpha`` per target for molecules like
-    the calibration set (a node-level model's intervals cover all atoms of a molecule at once).
+    the calibration set (a node- or edge-level model's intervals cover all atoms, or pairs, of a
+    molecule at once).
     An output whose calibration set was too small for ``1 - alpha`` has no finite bound: its
     bounds are ``null`` and ``intervals.unbounded`` names it.
     """
@@ -140,8 +152,9 @@ class PredictResponse(BaseModel):
     model_name: str
     task_type: str
     output_names: list[str] | None = None
-    output_level: Literal["graph", "node"] = "graph"
+    output_level: Literal["graph", "node", "edge"] = "graph"
     atomic_numbers: list[list[int]] | None = None
+    atom_pairs: list[list[list[int]]] | None = None
     intervals: dict[str, Any] | None = None
 
 
@@ -150,20 +163,12 @@ def output_level_refusal(task_type: str | None) -> str | None:
 
     The task type's prefix names the output level
     (:func:`~milia_pipeline.models.capabilities.output_level`). A graph-level model gives one row
-    per molecule and a node-level one one row per atom, which the response nests per instance
-    (``PredictResponse``). An edge-level model gives one row per bond or atom pair, which the
-    server does not map to its molecule; a task type without a known prefix names no level, so it
-    is refused rather than guessed.
+    per molecule, a node-level one one row per atom and an edge-level one one row per atom pair,
+    which the response nests per instance (``PredictResponse``); a task type without a known
+    prefix names no level, so it is refused rather than guessed.
     """
-    level = output_level(task_type)
-    if level in ("graph", "node"):
+    if output_level(task_type) in ("graph", "node", "edge"):
         return None
-    if level == "edge":
-        return (
-            "the server answers per molecule (one row, or one row per atom), and this "
-            f"edge-level model ({task_type}) gives one row per bond, which it does not map to "
-            "its molecule"
-        )
     return (
         f"task type {task_type!r} names no output level (graph_, node_, edge_ or link_), so the "
         "server cannot tell what one row of its outputs is"
@@ -285,7 +290,16 @@ class PackagedPredictor:
                 f"model was trained on {expected_inputs}. Serve it with the MILIA version that "
                 f"wrote it ({self.manifest.get('milia_version')})."
             )
-        if expected_outputs is not None:
+        if expected_outputs is not None and self.output_level == "edge":
+            (molecule,) = self.predictor.predict_edges([graph])
+            values = np.asarray(molecule["values"])
+            width = values.reshape(len(values), -1).shape[1] if values.size else expected_outputs
+            if width != expected_outputs:
+                raise DeploymentError(
+                    f"The model returns {width} values per atom pair; the package's signature "
+                    f"records {expected_outputs}"
+                )
+        elif expected_outputs is not None:
             per = "atom" if self.output_level == "node" else "molecule"
             rows = graph.num_nodes if per == "atom" else 1
             out = self.predictor.predict_batch([graph], return_numpy=True).reshape(rows, -1)
@@ -351,11 +365,17 @@ class PackagedPredictor:
                 )
             except InputRefusedError as error:
                 refusals += error.refusals
+        named_pairs: dict[int, Any] = {}
         if structures_at:
             structures = []
             for index in structures_at:
                 instance = instances[index]
-                fields = instance.model_dump() if isinstance(instance, BaseModel) else instance
+                fields = dict(
+                    instance.model_dump() if isinstance(instance, BaseModel) else instance
+                )
+                pairs = fields.pop("atom_pairs", None)
+                if pairs is not None:
+                    named_pairs[index] = pairs
                 try:
                     structures.append(StructureInput.from_dict(fields))
                 except ValueError as exc:
@@ -370,12 +390,50 @@ class PackagedPredictor:
                 )
             except InputRefusedError as error:
                 refusals += error.refusals
+        for index, pairs in named_pairs.items():
+            if index in graphs:
+                reason = self._name_pairs(graphs[index], pairs, instances[index])
+                if reason is not None:
+                    refusals.append((index, reason))
         if refusals:
             raise InputRefusedError(sorted(refusals))
         ordered = [graphs[index] for index in range(len(instances))]
         if observe and self.drift is not None:
             self.drift.observe(ordered)
         return ordered
+
+    def _name_pairs(self, graph: Any, pairs: Any, instance: Any) -> str | None:
+        """Set the atom pairs a structure instance names as the pairs its graph's model scores
+        (``edge_label_index``), or say why they cannot be: only a link-prediction model scores
+        named pairs (the others were trained on bonds); each pair is two different atoms of the
+        instance; and the built graph keeps the instance's atom order (a dataset that builds its
+        molecules from an identifier may reorder them, and the pairs would name other atoms)."""
+        if (self.manifest.get("task_type") or "").lower() != "link_prediction":
+            return (
+                f"atom_pairs are scored by a link-prediction model; this "
+                f"{self.manifest.get('task_type')} model scores the molecule's bonds"
+            )
+        fields = instance.model_dump() if isinstance(instance, BaseModel) else instance
+        requested = [int(z) for z in fields.get("atomic_numbers") or []]
+        if graph.z.tolist() != requested:
+            return (
+                "atom_pairs cannot be aligned: the model's dataset builds the molecule in another "
+                "atom order than the instance's atomic_numbers"
+            )
+        bad = [
+            pair
+            for pair in pairs
+            if len(pair) != 2
+            or pair[0] == pair[1]
+            or not all(0 <= int(atom) < len(requested) for atom in pair)
+        ]
+        if bad:
+            return (
+                f"atom_pairs {bad[:5]} are not pairs of two different atoms among its "
+                f"{len(requested)}"
+            )
+        graph.edge_label_index = torch.tensor(pairs, dtype=torch.long).t().contiguous()
+        return None
 
     def unserved_structures_reason(self) -> str:
         """Why structure instances are not served (when :attr:`serves_structures` is false)."""
@@ -388,15 +446,14 @@ class PackagedPredictor:
         )
 
     def predict_instances(self, instances: Sequence[Any], batch_size: int = 32) -> list[Any]:
-        """Model outputs per instance (SMILES or structure), in request order: one row each, or
-        one row per atom for a node-level model (:meth:`per_instance`).
+        """Model outputs per instance (SMILES or structure), in request order: one row each, one
+        row per atom for a node-level model, or one row per atom pair for an edge-level model
+        (:meth:`per_instance`, :meth:`predict_response`).
 
         Raises:
             ValueError, InputRefusedError: As :meth:`featurize`.
         """
-        graphs = self.featurize(instances)
-        predictions = self.predictor.predict_batch(graphs, batch_size=batch_size, return_numpy=True)
-        return self.per_instance(predictions, graphs)
+        return self.predict_response(instances, batch_size)[0]
 
     def per_instance(self, rows: Any, graphs: Sequence[Any], bound: bool = False) -> list[Any]:
         """``rows`` (the model's output rows for ``graphs``) grouped by instance: one row per
@@ -417,8 +474,9 @@ class PackagedPredictor:
         return [as_list(part) for part in np.split(rows, np.cumsum(counts)[:-1])]
 
     def atomic_numbers(self, graphs: Sequence[Any]) -> list[list[int]] | None:
-        """Each instance's atomic numbers in node order, for a node-level model (else ``None``)."""
-        if self.output_level != "node":
+        """Each instance's atomic numbers in node order, for a node- or edge-level model (else
+        ``None``)."""
+        if self.output_level not in ("node", "edge"):
             return None
         return [graph.z.tolist() for graph in graphs]
 
@@ -443,7 +501,11 @@ class PackagedPredictor:
         self, instances: Sequence[Any], batch_size: int = 32
     ) -> tuple[list[Any], dict[str, Any] | None, list[list[int]] | None]:
         """Rows and intervals as :meth:`predict_instances_with_intervals`, and each instance's
-        atomic numbers for a node-level model (:meth:`atomic_numbers`)."""
+        atomic numbers for a node- or edge-level model (:meth:`atomic_numbers`); an edge-level
+        model's scored pairs are :meth:`predict_edge_response`'s."""
+        if self.output_level == "edge":
+            rows, intervals, atomic_numbers, _ = self.predict_edge_response(instances, batch_size)
+            return rows, intervals, atomic_numbers
         graphs = self.featurize(instances)
         if not self.predictor.calibration:
             rows = self.predictor.predict_batch(graphs, batch_size=batch_size, return_numpy=True)
@@ -460,6 +522,51 @@ class PackagedPredictor:
             names = self.output_names
             intervals["unbounded"] = [names[i] if names else i for i in unbounded]
         return self.per_instance(result["mean"], graphs), intervals, self.atomic_numbers(graphs)
+
+    def _edge_calibrated(self) -> bool:
+        """Intervals for an edge-level model: its calibration is per molecule (``edge_rows``)."""
+        return (self.predictor.calibration or {}).get("scope") == "molecule"
+
+    def predict_edge_response(
+        self, instances: Sequence[Any], batch_size: int = 32
+    ) -> tuple[list[Any], dict[str, Any] | None, list[list[int]], list[list[list[int]]]]:
+        """An edge-level model's rows per instance, one per atom pair (``Predictor.predict_edges``:
+        a bond's two directions combined), their intervals when the package is calibrated per
+        molecule, each instance's atomic numbers, and its pairs (``[i, j]``, ``i < j``).
+
+        Raises:
+            ValueError, InputRefusedError: As :meth:`featurize`.
+        """
+        graphs = self.featurize(instances)
+        calibrated = self._edge_calibrated()
+        molecules = self.predictor.predict_edges(
+            graphs, batch_size=batch_size, intervals=calibrated
+        )
+
+        def rows_of(values: Any, bound: bool = False) -> list[Any]:
+            values = np.asarray(values, dtype=float)
+            if values.size == 0:
+                return []
+            values = values.reshape(len(values), -1)
+            return json_bounds(values) if bound else values.tolist()
+
+        rows = [rows_of(m["values"]) for m in molecules]
+        pairs = [np.asarray(m["pairs"]).astype(int).tolist() for m in molecules]
+        intervals = None
+        if calibrated:
+            intervals = {
+                "alpha": self.predictor.calibration["alpha"],
+                "method": self.predictor.calibration["method"],
+                "lower": [rows_of(m["lower"], bound=True) for m in molecules],
+                "upper": [rows_of(m["upper"], bound=True) for m in molecules],
+            }
+            unbounded = unbounded_outputs(
+                *(np.concatenate([m[key] for m in molecules]) for key in ("lower", "upper"))
+            )
+            if unbounded:
+                names = self.output_names
+                intervals["unbounded"] = [names[i] if names else i for i in unbounded]
+        return rows, intervals, self.atomic_numbers(graphs), pairs
 
 
 def _max_instances() -> int:
@@ -514,9 +621,15 @@ def create_app(package_dir: str | Path, device: torch.device | None = None) -> A
             )
         try:
             # Featurization and the forward pass are CPU-bound: run them off the event loop.
-            rows, intervals, atomic_numbers = await run_in_threadpool(
-                model.predict_response, request.instances
-            )
+            atom_pairs = None
+            if model.output_level == "edge":
+                rows, intervals, atomic_numbers, atom_pairs = await run_in_threadpool(
+                    model.predict_edge_response, request.instances
+                )
+            else:
+                rows, intervals, atomic_numbers = await run_in_threadpool(
+                    model.predict_response, request.instances
+                )
         except InputRefusedError as exc:
             raise HTTPException(
                 status_code=422,
@@ -534,6 +647,7 @@ def create_app(package_dir: str | Path, device: torch.device | None = None) -> A
             output_names=model.output_names,
             output_level=model.output_level,
             atomic_numbers=atomic_numbers,
+            atom_pairs=atom_pairs,
             intervals=intervals,
         )
 

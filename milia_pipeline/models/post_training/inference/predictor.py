@@ -568,6 +568,13 @@ class Predictor:
                 if batch_consumed and "batch" in candidate_kwargs:
                     kwargs["batch"] = candidate_kwargs["batch"]
 
+            # The pairs to score are the edge decoder's argument (EdgeLevelModelWrapper), which
+            # wraps the model whose signature is read above
+            if "edge_label_index" in candidate_kwargs and "edge_label_index" in (
+                inspect.signature(self.model.forward).parameters
+            ):
+                kwargs["edge_label_index"] = candidate_kwargs["edge_label_index"]
+
             # A model built without edge features (PNA/GAT without edge_dim) must not get them,
             # whatever its forward signature accepts.
             built = attached_capabilities(actual_model)

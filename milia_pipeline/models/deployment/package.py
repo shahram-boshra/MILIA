@@ -517,7 +517,12 @@ def _signature(
             "molecule_creation": data_info.get("molecule_creation"),
         },
         "outputs": {
-            "count": model_info.get("out_channels", values.get("out_channels")),
+            # Values per served row; an edge classifier's row is the class of its pair
+            "count": (
+                1
+                if (hyper_parameters.get("task_type") or "").lower() == "edge_classification"
+                else model_info.get("out_channels", values.get("out_channels"))
+            ),
             "names": targets.get("names"),
             "task_type": hyper_parameters.get("task_type"),
         },

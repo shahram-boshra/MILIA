@@ -164,37 +164,87 @@ def test_from_checkpoint_reads_the_recorded_target_names(tmp_path):
         "Graph_Regression",
         "node_regression",
         "node_embedding",
+        "edge_regression",
+        "edge_classification",
+        "link_prediction",
     ],
 )
-def test_graph_and_node_level_models_are_served(task_type):
+def test_graph_node_and_edge_level_models_are_served(task_type):
     assert output_level_refusal(task_type) is None
 
 
 @pytest.mark.parametrize(
     ("task_type", "reason"),
     [
-        ("edge_regression", "edge-level model (edge_regression) gives one row per bond"),
-        ("link_prediction", "one row per bond"),
         ("regression", "names no output level"),
         (None, "names no output level"),
     ],
 )
-def test_other_output_levels_are_refused_with_the_reason(task_type, reason):
-    refusal = output_level_refusal(task_type)
-    assert reason in refusal
-    if task_type and task_type.startswith(("edge_", "link_")):
-        assert "which it does not map to its molecule" in refusal
+def test_a_task_type_naming_no_level_is_refused_with_the_reason(task_type, reason):
+    assert reason in output_level_refusal(task_type)
 
 
-def test_an_edge_level_package_is_not_served(tmp_path):
+def test_an_edge_level_package_is_served_one_row_per_atom_pair(tmp_path):
+    """Per instance: its bonds (``i < j``, a bond's two directions combined), one row each with
+    the model's outputs, its atomic numbers; no intervals without a calibration."""
     from milia_pipeline.models.deployment.package import package_checkpoint
     from milia_pipeline.models.deployment.serving import PackagedPredictor, require_servable
 
     package = package_checkpoint(_checkpoint(tmp_path, "edge_regression"), tmp_path / "package")
-    with pytest.raises(DeploymentError, match="edge-level model"):
-        PackagedPredictor.from_package(package)
-    with pytest.raises(DeploymentError, match="'local' target"):
-        require_servable(package)
+    require_servable(package)
+    served = PackagedPredictor.from_package(package)
+    assert served.unservable_reason() is None and served.output_level == "edge"
+    rows, intervals, atomic_numbers, pairs = served.predict_edge_response(["CCO", "CC"])
+    graphs = served.featurize(["CCO", "CC"], observe=False)
+    for graph, instance_rows, instance_pairs, numbers in zip(
+        graphs, rows, pairs, atomic_numbers, strict=True
+    ):
+        bonds = {tuple(sorted(edge)) for edge in graph.edge_index.t().tolist()}
+        assert sorted(map(tuple, instance_pairs)) == sorted(bonds)
+        assert all(i < j for i, j in instance_pairs)
+        assert len(instance_rows) == len(bonds) and all(len(row) == 2 for row in instance_rows)
+        assert numbers == graph.z.tolist()
+    assert intervals is None and served.output_names == ["a", "b"]
+    assert served.predict_instances(["CCO"]) == rows[:1]
+
+
+def test_the_registry_says_why_it_does_not_take_an_edge_level_package(tmp_path):
+    pytest.importorskip("mlflow")
+    from milia_pipeline.models.deployment.mlflow_pyfunc import pyfunc_signature
+    from milia_pipeline.models.deployment.package import package_checkpoint, verify_package
+
+    package = package_checkpoint(_checkpoint(tmp_path, "edge_regression"), tmp_path / "package")
+    with pytest.raises(DeploymentError, match="one row per atom pair, which the MILIA server"):
+        pyfunc_signature(verify_package(package)[1])
+
+
+def _pairs_reason(task_type, pairs, built=(8, 1, 1), requested=(8, 1, 1)):
+    from torch_geometric.data import Data
+
+    from milia_pipeline.models.deployment.serving import PackagedPredictor
+
+    graph = Data(z=torch.tensor(built), edge_index=torch.tensor([[0, 1], [1, 0]]))
+    served = PackagedPredictor(predictor=None, manifest={"task_type": task_type})
+    instance = {"atomic_numbers": list(requested), "coordinates": [[0.0] * 3] * len(requested)}
+    return served._name_pairs(graph, pairs, instance), graph
+
+
+def test_a_link_prediction_instance_scores_the_atom_pairs_it_names():
+    reason, graph = _pairs_reason("link_prediction", [[1, 2], [0, 1]])
+    assert reason is None
+    assert graph.edge_label_index.tolist() == [[1, 0], [2, 1]]
+
+
+@pytest.mark.parametrize(
+    ("task_type", "pairs", "built", "reason"),
+    [
+        ("edge_regression", [[0, 1]], (8, 1, 1), "scores the molecule's bonds"),
+        ("link_prediction", [[0, 0], [0, 3]], (8, 1, 1), "not pairs of two different atoms"),
+        ("link_prediction", [[0, 1]], (1, 8, 1), "another atom order"),
+    ],
+)
+def test_atom_pairs_are_refused_with_the_reason(task_type, pairs, built, reason):
+    assert reason in _pairs_reason(task_type, pairs, built=built)[0]
 
 
 def test_a_graph_level_package_is_served_with_its_output_names(tmp_path):

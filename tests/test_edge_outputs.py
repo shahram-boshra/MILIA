@@ -256,3 +256,23 @@ def test_edge_rows_carry_the_interval_of_their_calibration(tmp_path):
     predictor.calibration = {**predictor.calibration, "scope": None}
     with pytest.raises(ValueError, match="calibration per molecule"):
         predictor.predict_edges(_molecules(), intervals=True)
+
+
+def test_a_built_link_predictor_scores_the_pairs_the_data_names(tmp_path):
+    """MILIA's own link-prediction model (``EdgeLevelModelWrapper`` around a GCN) gets the pairs
+    to score from the data (``edge_label_index``), as training gives them, not only its bonds."""
+    from milia_pipeline.models.factory.model_factory import ModelFactory
+
+    graphs = _molecules()
+    model, _ = ModelFactory().create_model_with_info(
+        "GCN",
+        {"in_channels": 1, "hidden_channels": 8, "num_layers": 2},
+        "link_prediction",
+        graphs[0],
+    )
+    for graph in graphs:
+        graph.edge_label_index = torch.tensor([[1, 0, 1], [2, 1, 0]])  # (1, 2) is no bond
+    predictor = Predictor(model=model, working_root_dir=tmp_path, task_type="link_prediction")
+    for molecule in predictor.predict_edges(graphs, batch_size=2):
+        np.testing.assert_array_equal(molecule["pairs"], [[1, 2], [0, 1]])
+        assert molecule["values"].shape == (2, 1)

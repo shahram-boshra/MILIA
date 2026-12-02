@@ -18,6 +18,7 @@ same rows.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 import torch
@@ -47,7 +48,8 @@ def pair_scores(raw: torch.Tensor, task: str) -> torch.Tensor:
     """Per scored pair, the values its two directions are averaged in (``[E, k]``): regression
     outputs; class probabilities (softmax over the classes); a binary output's probability
     (sigmoid)."""
-    scores = raw.reshape(raw.size(0), -1).float()
+    width = math.prod(raw.shape[1:]) if raw.dim() > 1 else 1  # also with no pairs scored
+    scores = raw.reshape(raw.size(0), width).float()
     if not is_probability_task(task):
         return scores
     return scores.sigmoid() if scores.size(1) == 1 else scores.softmax(dim=-1)

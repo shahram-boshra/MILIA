@@ -131,6 +131,42 @@ def test_predict_routes_for_every_target_return_the_same_rows(served, package):
         assert torch.allclose(torch.tensor(body["predictions"]), torch.tensor(expected))
 
 
+def test_an_edge_level_model_answers_one_row_per_atom_pair(tmp_path):
+    """Over HTTP, per instance: its atom pairs (``i < j``), one row each, its atomic numbers."""
+    torch.manual_seed(0)
+    in_channels = convert_to_pyg("CCO", format="smiles").x.shape[1]
+    model, info = ModelFactory().create_model_with_info(
+        name="GCN",
+        hyperparameters={"in_channels": in_channels, "hidden_channels": 8, "num_layers": 2},
+        task_type="link_prediction",
+    )
+    checkpoint = CheckpointManager(working_root_dir=tmp_path).save(
+        tmp_path / "checkpoints" / "best.pt",
+        model,
+        hyper_parameters={
+            "model_name": "GCN",
+            "task_type": "link_prediction",
+            "hyperparameters": info["hyperparameters_values"],
+            "model_info": info,
+        },
+        data_info=IDENTIFIER_DATA_INFO,
+    )
+    package = package_checkpoint(checkpoint, tmp_path / "package")
+    expected = PackagedPredictor.from_package(package).predict_edge_response(["CCO", "CC"])
+    server, thread, base = _serve(create_app(package))
+    try:
+        response = requests.post(base + "/predict", json={"instances": ["CCO", "CC"]}, timeout=60)
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["output_level"] == "edge"
+    assert body["atom_pairs"] == expected[3] and body["atomic_numbers"] == expected[2]
+    assert [len(rows) for rows in body["predictions"]] == [len(p) for p in expected[3]]
+    assert all(0 <= row[0] <= 1 for rows in body["predictions"] for row in rows)  # probabilities
+
+
 @pytest.mark.parametrize(
     ("body", "detail"),
     [

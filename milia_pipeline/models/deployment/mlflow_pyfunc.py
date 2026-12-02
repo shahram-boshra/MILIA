@@ -54,7 +54,8 @@ __all__ = [
 PACKAGE_ARTIFACT = "package"
 SMILES_COLUMN = "smiles"
 ATOMIC_NUMBERS_COLUMN = "atomic_numbers"
-# StructureInstance's fields, in its order (serving.py)
+# StructureInstance's fields, in its order (serving.py), but atom_pairs (pairs an edge-level model
+# scores, served by the MILIA server)
 STRUCTURE_COLUMNS = (
     "atomic_numbers",
     "coordinates",
@@ -117,6 +118,12 @@ def pyfunc_signature(manifest: dict[str, Any]) -> Any:
     refusal = output_level_refusal(manifest.get("task_type"))
     if refusal is not None:
         raise DeploymentError(refusal)
+    if output_level(manifest.get("task_type")) == "edge":
+        raise DeploymentError(
+            "the registered model's frame has one value, or one per atom, per output column; "
+            f"this edge-level model ({manifest.get('task_type')}) gives one row per atom pair, "
+            "which the MILIA server answers (milia serve) and the registry does not"
+        )
     kinds = served_kinds(manifest)
     if not kinds:
         refused = (((manifest.get("signature") or {}).get("inputs") or {}).get("kinds") or {}).get(
