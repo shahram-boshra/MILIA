@@ -20,13 +20,16 @@ plugins:
   # When false, all plugin-related operations are skipped
   enabled: true
 
-  # List of directories to search for plugins
-  # Paths can be absolute or relative to the project root
+  # Scan the built-in container milia_pipeline/plugins/transformations (found through the
+  # installed package, from any working directory)
+  include_builtin: true
+
+  # Your plugin directories: absolute, ~/..., or relative to this configs/ directory.
   # Each directory should contain plugin packages with plugin.yaml metadata
-  plugin_paths:
-    - milia_pipeline/plugins/transformations  # Local transform plugins container (default)
-    # - ~/.milia/plugins             # User-specific plugins
-    # - /opt/milia/shared_plugins    # System-wide shared plugins
+  plugin_paths: []
+  #   - ~/.milia/plugins             # User-specific plugins
+  #   - /opt/milia/shared_plugins    # System-wide shared plugins
+  #   - ../my_plugins                # the directory next to configs/
 
   # Plugin Discovery Settings
   # Automatically discover plugins in plugin_paths during startup

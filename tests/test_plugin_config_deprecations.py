@@ -74,7 +74,9 @@ def test_the_paths_alias_still_works(tmp_path):
         ),
         pytest.warns(FutureWarning, match=r"plugins\.paths is deprecated.*use plugin_paths"),
     ):
-        _run_main_plugin_setup({"enabled": True, "paths": [str(tmp_path)]})
+        _run_main_plugin_setup(
+            {"enabled": True, "include_builtin": False, "paths": [str(tmp_path)]}
+        )
     assert calls == [[tmp_path]]
 
 

@@ -6,8 +6,9 @@ Scaffold for adding your own **transformation** plugin, symmetric with
 ## Steps
 
 1. Copy this `user_template/` directory to a new one named for your category, e.g.
-   `milia_pipeline/plugins/transformations/my_transforms/` (or any directory you register via the
-   `plugins.plugin_paths` config key — it need not live inside the package tree).
+   `milia_pipeline/plugins/transformations/my_transforms/`, or a new directory inside one you list
+   in `plugins.plugin_paths` (absolute, `~/...`, or relative to `configs/`; it need not live inside
+   the package tree).
 2. Rename the template files:
    - `__init__.py.template` → `__init__.py`
    - `plugin.yaml.template` → `plugin.yaml`

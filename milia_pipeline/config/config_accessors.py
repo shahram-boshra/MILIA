@@ -4813,17 +4813,23 @@ def ensure_descriptor_plugins_discovered(desc_config: dict[str, Any] | None = No
             _DESCRIPTOR_PLUGINS_DISCOVERED = True
             return
 
-        from pathlib import Path
+        from milia_pipeline.plugins import get_descriptor_plugins_directory
+        from milia_pipeline.plugins._plugin_paths import (
+            configuration_root,
+            package_parent_base,
+            resolve_plugin_paths,
+        )
 
-        # …/milia_pipeline/config/config_accessors.py -> project root is parents[2]
-        package_root = Path(__file__).resolve().parents[2]
-        resolved_paths: list[Path] = []
-        for raw in plugins_config.get("plugin_paths", []) or []:
-            p = Path(raw).expanduser()
-            if not p.is_absolute():
-                p = (package_root / raw).resolve()
-            if p.is_dir():
-                resolved_paths.append(p)
+        # The built-in container (include_builtin) plus plugin_paths, relative ones resolved
+        # against the configuration root (formerly the directory holding the package)
+        resolved_paths = resolve_plugin_paths(
+            plugins_config.get("plugin_paths", []) or [],
+            configuration_root(),
+            builtin=get_descriptor_plugins_directory(),
+            include_builtin=bool(plugins_config.get("include_builtin", True)),
+            legacy_bases=(package_parent_base(),),
+            kind="descriptor",
+        )
 
         if resolved_paths:
             from milia_pipeline.descriptors.descriptor_plugin_system import (

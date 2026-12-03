@@ -374,6 +374,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deprecated
 
+- A relative transform or descriptor `plugin_paths` entry that exists only under its former base (the working directory
+  for transform plugins, the directory holding the package for descriptor plugins) is still used, with a
+  `DeprecationWarning` naming the configuration root; from 2.0.0 relative paths resolve against the configuration root
+  only (as for model plugins).
 - Six command-line flags that were accepted but never read: `--handler-strict-validation`,
   `--handler-compatibility-check` (use `--validate-handlers`), `--debug-handlers`, `--debug-transforms` (use
   `--log-level DEBUG`), `--descriptor-mode` (use `--descriptor-categories` or `molecular_descriptors.categories`) and
@@ -437,6 +441,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unused dependency).
 
 ### Fixed
+
+- Transform plugins are found when MILIA runs from a directory other than the project root. A relative
+  `plugins.plugin_paths` entry resolved against the working directory, so the shipped
+  `milia_pipeline/plugins/transformations` was "not a directory" elsewhere and no transform plugin was discovered;
+  a relative descriptor plugin path resolved against the directory holding the package. Transform, descriptor and
+  model plugins now share one rule (`milia_pipeline/plugins/_plugin_paths.py`): `include_builtin` adds the system's
+  built-in container, found through the package; a configured path is `~`-expanded, absolute as given, else relative to
+  the configuration root (`configs/`). The shipped `configs/plugins.yaml` and `configs/descriptors.yaml` use
+  `include_builtin: true` and an empty `plugin_paths`; an entry naming the built-in container is dropped with a message.
+  `--plugin-path` stays relative to the working directory (a command-line value).
 
 - Training uses the shipped epoch count and batch size. `configs/models.yaml` set `epochs: 3` and `batch_size: 8`
   under `models.hyperparameters`, which no training path reads, so a run without `--epochs` trained up to 100

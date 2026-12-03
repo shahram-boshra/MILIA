@@ -15,19 +15,22 @@ is resolved as follows:
 
 The built-in container (``milia_pipeline/plugins/models``) is added first when
 ``include_builtin`` is set. Every path is ``resolve()``d and each directory is
-returned once, in order.
+returned once, in order. The rule is shared with the transform and descriptor plugin
+systems (``milia_pipeline.plugins._plugin_paths``).
 """
 
 from __future__ import annotations
 
-import logging
-import warnings
 from collections.abc import Iterable
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
+from milia_pipeline.plugins._plugin_paths import (
+    LEGACY_RESOLUTION_REMOVAL_VERSION,
+    resolve_plugin_paths,
+    working_directory_base,
+)
 
-CWD_FALLBACK_REMOVAL_VERSION = "2.0.0"
+CWD_FALLBACK_REMOVAL_VERSION = LEGACY_RESOLUTION_REMOVAL_VERSION
 
 
 def builtin_model_plugins_directory() -> Path:
@@ -37,42 +40,11 @@ def builtin_model_plugins_directory() -> Path:
     return get_model_plugins_directory().resolve()
 
 
-def _resolve_user_path(raw: str, config_root: Path) -> Path | None:
-    """Resolve one ``plugin_paths`` entry; ``None`` if it is not an existing directory."""
-    path = Path(raw).expanduser()
-    if path.is_absolute():
-        candidate = path
-    else:
-        candidate = config_root / path
-        if not candidate.exists():
-            legacy = Path.cwd() / path
-            if legacy.is_dir():
-                message = (
-                    f"Model plugin path {raw!r} was found relative to the working directory "
-                    f"({legacy.resolve()}), not to the configuration root ({config_root}). "
-                    f"Relative plugin_paths resolve against the configuration root; the "
-                    f"working-directory fallback will be removed in MILIA "
-                    f"{CWD_FALLBACK_REMOVAL_VERSION}. Use a path relative to {config_root} "
-                    f"or an absolute path."
-                )
-                warnings.warn_explicit(
-                    message, DeprecationWarning, filename=str(config_root), lineno=0
-                )
-                logger.warning(message)
-                candidate = legacy
-
-    if not candidate.is_dir():
-        reason = "is not a directory" if candidate.exists() else "does not exist"
-        logger.warning(f"Model plugin path {raw!r} skipped: {candidate} {reason}")
-        return None
-    return candidate.resolve()
-
-
 def resolve_model_plugin_paths(
     plugin_paths: Iterable[str], config_root: Path, include_builtin: bool = True
 ) -> list[Path]:
     """
-    The directories to scan for model plugins.
+    The directories to scan for model plugins (the rule of ``milia_pipeline.plugins._plugin_paths``).
 
     Args:
         plugin_paths: The configured user paths.
@@ -83,11 +55,11 @@ def resolve_model_plugin_paths(
     Returns:
         Existing, resolved directories without duplicates, in order.
     """
-    root = Path(config_root).expanduser().resolve()
-    candidates: list[Path] = [builtin_model_plugins_directory()] if include_builtin else []
-    for raw in plugin_paths:
-        resolved = _resolve_user_path(raw, root)
-        if resolved is not None:
-            candidates.append(resolved)
-
-    return list(dict.fromkeys(candidates))
+    return resolve_plugin_paths(
+        plugin_paths,
+        config_root,
+        builtin=builtin_model_plugins_directory(),
+        include_builtin=include_builtin,
+        legacy_bases=(working_directory_base(),),
+        kind="model",
+    )

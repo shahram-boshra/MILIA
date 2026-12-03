@@ -1144,9 +1144,11 @@ class TestPluginDiscovery(unittest.TestCase):
     @patch("main.PLUGIN_SYSTEM_AVAILABLE", True)
     @patch("milia_pipeline.config.config_loader.load_config")
     def test_plugin_discovery_no_paths(self, mock_load_config):
-        """Test plugin discovery with no paths configured"""
+        """Test plugin discovery with no directory: no built-in container and no paths"""
         logger = Mock()
-        mock_load_config.return_value = {"plugins": {"enabled": True, "plugin_paths": []}}
+        mock_load_config.return_value = {
+            "plugins": {"enabled": True, "include_builtin": False, "plugin_paths": []}
+        }
 
         # Should log warning and return early
         _discover_and_register_plugins(logger)

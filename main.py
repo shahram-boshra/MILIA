@@ -950,26 +950,36 @@ def _discover_and_register_plugins(logger=None):
 
         logger.info("Plugin system enabled in configuration")
 
-        # Read plugin paths from configuration
+        # Plugin directories: the built-in container (include_builtin) plus plugin_paths,
+        # relative ones resolved against the configuration root, not the working directory
         plugin_paths_config = plugins_config.get("plugin_paths", [])
         # Also try 'paths' as alternative key (for backward compatibility)
         if not plugin_paths_config:
             plugin_paths_config = plugins_config.get("paths", [])
 
-        if not plugin_paths_config:
-            logger.warning("No plugin paths configured in config.yaml")
-            logger.info("Add plugin paths under 'plugins.plugin_paths' to discover plugins")
+        from milia_pipeline.plugins import get_transform_plugins_directory
+        from milia_pipeline.plugins._plugin_paths import (
+            configuration_root,
+            resolve_plugin_paths,
+            working_directory_base,
+        )
+
+        plugin_paths = resolve_plugin_paths(
+            plugin_paths_config,
+            configuration_root(),
+            builtin=get_transform_plugins_directory(),
+            include_builtin=bool(plugins_config.get("include_builtin", True)),
+            legacy_bases=(working_directory_base(),),
+            kind="transform",
+        )
+        if not plugin_paths:
+            logger.warning(
+                "No plugin directories: include_builtin is off and plugin_paths is empty"
+            )
             logger.info("=" * 60)
             return
-
-        # Expand user paths (~ expansion) and convert to Path objects
-        from pathlib import Path
-
-        plugin_paths = []
-        for path_str in plugin_paths_config:
-            expanded_path = Path(path_str).expanduser()
-            plugin_paths.append(expanded_path)
-            logger.debug(f"Plugin path configured: {expanded_path}")
+        for plugin_path in plugin_paths:
+            logger.debug(f"Plugin path configured: {plugin_path}")
 
         # ====================================================================
         # STEP 3: Get Plugin System Configuration

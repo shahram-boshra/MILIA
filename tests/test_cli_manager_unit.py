@@ -3786,12 +3786,12 @@ class TestDescriptorConfigValidation(unittest.TestCase):
         self.assertTrue(any("no descriptors" in issue for issue in issues))
 
     def test_validate_descriptor_config_plugins_enabled_no_paths(self):
-        """Test validation fails with plugins enabled but no paths"""
+        """Test validation fails with plugins enabled, no built-in container and no paths"""
         config = {
             "descriptors": {
                 "enabled": True,
                 "selection_mode": "all",
-                "plugins": {"enabled": True, "plugin_paths": []},
+                "plugins": {"enabled": True, "include_builtin": False, "plugin_paths": []},
             }
         }
         is_valid, issues = self.cli.validate_descriptor_config(config)

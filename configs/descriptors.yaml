@@ -21,11 +21,14 @@ molecular_descriptors:
     # Enable descriptor-plugin discovery/loading
     enabled: true
 
-    # Directories scanned for descriptor plugins (each holds <plugin>/plugin.yaml).
-    # Package-relative default container; add external paths (absolute or ~-expanded) below.
-    plugin_paths:
-      - milia_pipeline/plugins/descriptors  # First-party container (addcore_3d, example_descriptors)
-      # - ~/.milia/plugins/descriptors       # User-specific descriptor plugins
+    # Scan the built-in container milia_pipeline/plugins/descriptors (addcore_3d,
+    # example_descriptors), found through the installed package
+    include_builtin: true
+
+    # Your descriptor plugin directories (each holds <plugin>/plugin.yaml): absolute, ~/...,
+    # or relative to this configs/ directory
+    plugin_paths: []
+    #   - ~/.milia/plugins/descriptors       # User-specific descriptor plugins
 
     # Discover plugins in plugin_paths at initialization
     auto_discover: true

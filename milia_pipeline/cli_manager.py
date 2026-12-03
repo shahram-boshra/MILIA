@@ -2776,9 +2776,13 @@ For more information, see: https://docs.example.com/milia-cli
 
         # Validate plugin configuration
         if desc_config.get("plugins", {}).get("enabled", False):
-            plugin_paths = desc_config.get("plugins", {}).get("plugin_paths", [])
-            if not plugin_paths:
-                issues.append("Descriptor plugins enabled but no plugin_paths specified")
+            descriptor_plugins = desc_config.get("plugins", {})
+            if not descriptor_plugins.get("plugin_paths") and not descriptor_plugins.get(
+                "include_builtin", True
+            ):
+                issues.append(
+                    "Descriptor plugins enabled but include_builtin is off and no plugin_paths"
+                )
 
         # Validate computation settings
         computation = desc_config.get("computation", {})

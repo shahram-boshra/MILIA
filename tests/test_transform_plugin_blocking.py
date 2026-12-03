@@ -143,6 +143,7 @@ def test_configured_disabled_plugin_never_runs(registry, plugin, auto_discover):
     config = {
         "plugins": {
             "enabled": True,
+            "include_builtin": False,  # this plugin's directory only
             "plugin_paths": [str(plugin["root"])],
             "auto_discover": auto_discover,
             "disabled_plugins": [plugin["plugin"]],

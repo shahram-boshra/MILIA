@@ -9,9 +9,10 @@ symmetric with ``../descriptors/`` and ``../models/`` — one kind-container per
 Each immediate sub-directory is one transform plugin category holding a ``plugin.yaml`` manifest
 plus a ``transforms`` module and an ``__init__.py`` that registers its transform classes. The
 transform ``PluginRegistry`` discovers plugins by scanning this directory for ``*/plugin.yaml``
-(one level); the default search path is resolved package-relative via
-``milia_pipeline.plugins.get_transform_plugins_directory()`` and is configurable through the
-``plugins.plugin_paths`` key.
+(one level); this built-in container is resolved package-relative via
+``milia_pipeline.plugins.get_transform_plugins_directory()`` and scanned when
+``plugins.include_builtin`` is set; ``plugins.plugin_paths`` adds directories (absolute, ``~/...``,
+or relative to ``configs/``).
 
 To add a transform plugin, copy ``user_template/`` to a new ``<category>/`` directory (or register
 an external directory via ``plugins.plugin_paths``). See ``user_template/README.md``.

@@ -463,7 +463,8 @@ class PluginConfigSchema(BaseModel):
     """
 
     enabled: bool = False
-    plugin_paths: list[str] = Field(default_factory=list)
+    include_builtin: bool = True  # the built-in container milia_pipeline/plugins/transformations
+    plugin_paths: list[str] = Field(default_factory=list)  # relative: to the configuration root
     auto_discover: bool = True
     auto_validate: bool = True
     validation_level: str = "standard"  # strict, standard, permissive, disabled
@@ -1557,8 +1558,8 @@ class PluginSchemaValidator:
                 f"'plugin_paths' must be a list, got {type(plugin_paths).__name__}"
             )
         else:
-            if not plugin_paths:
-                result["warnings"].append("No plugin paths specified")
+            if not plugin_paths and not plugin_config.get("include_builtin", True):
+                result["warnings"].append("include_builtin is off and no plugin paths specified")
             else:
                 # Validate each path is a string
                 invalid_paths = [p for p in plugin_paths if not isinstance(p, str)]
