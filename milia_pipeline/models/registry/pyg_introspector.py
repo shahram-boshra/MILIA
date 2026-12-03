@@ -17,6 +17,7 @@ Author: Milia Team
 Version: 1.1.0
 """
 
+import functools
 import importlib
 import inspect
 import logging
@@ -254,151 +255,70 @@ def model_accepts_kwargs(model_class: type) -> bool:
 
 
 # =============================================================================
-# KNOWN CONV LAYER KWARGS
+# CONV LAYER KWARGS: READ FROM THE CONV CLASS A MODEL BUILDS
 # =============================================================================
-# These are parameters that can be passed through **kwargs to underlying
-# Conv layers in PyG BasicGNN models. This list is based on the official
-# PyG documentation and source code.
-#
-# Evidence:
-# - GCNConv: add_self_loops, normalize, improved, cached, bias
-#   https://pytorch-geometric.readthedocs.io/en/latest/generated/torch_geometric.nn.conv.GCNConv.html
-# - GATConv: add_self_loops, negative_slope, dropout, bias, heads, concat, edge_dim, fill_value, residual
-#   https://pytorch-geometric.readthedocs.io/en/latest/generated/torch_geometric.nn.conv.GATConv.html
-# - SAGEConv: normalize, bias, aggr, project, root_weight (NO add_self_loops!)
-#   https://pytorch-geometric.readthedocs.io/en/latest/generated/torch_geometric.nn.conv.SAGEConv.html
-# - GINConv: eps, train_eps
-#   https://pytorch-geometric.readthedocs.io/en/latest/generated/torch_geometric.nn.conv.GINConv.html
-#
-# DYNAMIC: This set is comprehensive but not exhaustive - unknown kwargs
-#          will be filtered out by the model itself if not applicable.
-# PRODUCTION-READY: Based on official PyG documentation.
-# FUTURE-PROOF: New conv kwargs can be added to this set without code changes.
+# A model that takes **kwargs forwards them to the message-passing layer it builds. PyG
+# documents a BasicGNN's **kwargs as "Additional arguments of" its conv, and `init_conv` names
+# that class (GCN: `return GCNConv(in_channels, out_channels, **kwargs)`); models outside
+# BasicGNN name it in `__init__` (NeuralFingerprint → MFConv, LightGCN → LGConv). The keys a
+# model accepts are that conv's constructor parameters and, when the conv forwards its own
+# **kwargs, MessagePassing's (aggr, flow, node_dim, ...). Read from PyG's code, they follow
+# every PyG release and every registered model; a model that builds no conv (MLP) or takes
+# no **kwargs accepts none, so a key meant for another model's conv never reaches it.
 # =============================================================================
-KNOWN_CONV_KWARGS = {
-    # Self-loop control (critical for edge_attr compatibility)
-    "add_self_loops",
-    # Normalization
-    "normalize",
-    "improved",  # GCN improved formulation
-    # Caching
-    "cached",
-    # Bias
-    "bias",
-    # GAT-specific
-    "negative_slope",
-    "heads",
-    "concat",
-    "fill_value",  # For self-loop edge features
-    "residual",  # Residual connections
-    # SAGE-specific
-    "aggr",
-    "project",
-    "root_weight",
-    # GIN-specific
-    "eps",
-    "train_eps",
-    # Edge handling
-    "edge_dim",
-    # MessagePassing base kwargs
-    "flow",
-    "node_dim",
-}
-
-# =============================================================================
-# MODEL-SPECIFIC CONV KWARGS MAPPING (Fix 19)
-# =============================================================================
-# Each model's Conv layer accepts only specific kwargs. Passing an invalid kwarg
-# (e.g., normalize=True to GAT) causes MessagePassing.__init__() to fail with:
-# "got an unexpected keyword argument"
-#
-# This mapping specifies EXACTLY which kwargs each model's Conv layer accepts,
-# based on official PyG documentation.
-#
-# DYNAMIC: Uses model name to filter kwargs at runtime
-# PRODUCTION-READY: Based on official PyG 2.6 documentation
-# FUTURE-PROOF: New models can be added by extending this mapping
-# =============================================================================
-MODEL_SPECIFIC_CONV_KWARGS = {
-    # GCNConv: https://pytorch-geometric.readthedocs.io/en/latest/generated/torch_geometric.nn.conv.GCNConv.html
-    "GCN": {
-        "add_self_loops",
-        "normalize",
-        "improved",
-        "cached",
-        "bias",
-    },
-    # GATConv: https://pytorch-geometric.readthedocs.io/en/latest/generated/torch_geometric.nn.conv.GATConv.html
-    # NOTE: GATConv does NOT have 'normalize' parameter!
-    "GAT": {
-        "add_self_loops",
-        "negative_slope",
-        "heads",
-        "concat",
-        "edge_dim",
-        "fill_value",
-        "bias",
-        "residual",
-    },
-    # SAGEConv: https://pytorch-geometric.readthedocs.io/en/latest/generated/torch_geometric.nn.conv.SAGEConv.html
-    # NOTE: SAGEConv DOES have 'normalize' but NOT 'add_self_loops'!
-    "GraphSAGE": {
-        "normalize",
-        "aggr",
-        "project",
-        "root_weight",
-        "bias",
-    },
-    # GINConv: https://pytorch-geometric.readthedocs.io/en/latest/generated/torch_geometric.nn.conv.GINConv.html
-    "GIN": {
-        "eps",
-        "train_eps",
-    },
-    # PNA: https://pytorch-geometric.readthedocs.io/en/latest/generated/torch_geometric.nn.conv.PNAConv.html
-    # PNA requires aggregators, scalers, and deg - these are MANDATORY for PNAConv
-    # They pass through BasicGNN's **kwargs to PNAConv.init_conv()
-    # NOTE: PNA does NOT support add_self_loops (unlike GCN/GAT/GraphSAGE)
-    "PNA": {
-        "edge_dim",
-        "aggregators",  # Required: List[str] - e.g., ['mean', 'min', 'max', 'std']
-        "scalers",  # Required: List[str] - e.g., ['identity', 'amplification', 'attenuation']
-        "deg",  # Required: Tensor - degree histogram from training data
-        "towers",  # Optional: Number of towers (default: 1)
-        "pre_layers",  # Optional: Transformation layers before aggregation (default: 1)
-        "post_layers",  # Optional: Transformation layers after aggregation (default: 1)
-        "divide_input",  # Optional: Whether to split input between towers (default: False)
-        "train_norm",  # Optional: Whether normalization params are trainable (default: False)
-    },
-}
+_CHANNEL_PARAMETERS = frozenset({"self", "in_channels", "out_channels"})
 
 
-def get_model_conv_kwargs(model_name: str) -> set:
+def _named_parameters(function: Any) -> tuple[frozenset[str], bool]:
+    """A callable's named parameters (channels excluded) and whether it takes **kwargs."""
+    try:
+        parameters = inspect.signature(function).parameters.values()
+    except (TypeError, ValueError):
+        return frozenset(), False
+    variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+    names = frozenset(p.name for p in parameters if p.kind not in variadic)
+    forwards = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters)
+    return names - _CHANNEL_PARAMETERS, forwards
+
+
+def conv_layer_classes(model_class: type) -> tuple[type, ...]:
+    """The message-passing classes a model's constructor builds (``init_conv`` or ``__init__``).
+
+    Read from the global names the constructor's code refers to, so GAT gives GATConv and
+    GATv2Conv (it builds one of them) and MLP gives none.
     """
-    Get the set of valid conv kwargs for a specific model.
+    from torch_geometric.nn import MessagePassing
 
-    DYNAMIC: Returns model-specific kwargs if known, falls back to full set
-    PRODUCTION-READY: Prevents invalid kwargs from reaching Conv layers
-    FUTURE-PROOF: New models automatically get full set (safe fallback)
+    classes: list[type] = []
+    for builder in ("init_conv", "__init__"):
+        function = inspect.unwrap(getattr(model_class, builder, None) or (lambda: None))
+        code = getattr(function, "__code__", None)
+        namespace = getattr(function, "__globals__", {})
+        for symbol in code.co_names if code is not None else ():
+            value = namespace.get(symbol)
+            if (
+                isinstance(value, type)
+                and issubclass(value, MessagePassing)
+                and value is not MessagePassing
+                and value not in classes
+            ):
+                classes.append(value)
+    return tuple(classes)
 
-    Args:
-        model_name: Model name (e.g., 'GCN', 'GAT', 'GraphSAGE')
 
-    Returns:
-        Set of valid conv kwargs for this model
-    """
-    # Normalize model name for lookup (fully uppercase for case-insensitive comparison)
-    normalized_name = model_name.upper()
+@functools.cache
+def conv_kwargs(model_class: type) -> frozenset[str]:
+    """The keyword arguments a model forwards through **kwargs to the conv it builds."""
+    if not model_accepts_kwargs(model_class):
+        return frozenset()
+    from torch_geometric.nn import MessagePassing
 
-    # Check various name formats
-    for name, kwargs in MODEL_SPECIFIC_CONV_KWARGS.items():
-        if name.upper() == normalized_name or normalized_name.startswith(name.upper()):
-            return kwargs
-
-    # Fall back to full set for unknown models (safe but may cause issues)
-    logger.debug(
-        f"No model-specific conv kwargs for '{model_name}', using full KNOWN_CONV_KWARGS set"
-    )
-    return KNOWN_CONV_KWARGS
+    base, _ = _named_parameters(MessagePassing.__init__)
+    accepted: set[str] = set()
+    for conv in conv_layer_classes(model_class):
+        names, forwards = _named_parameters(conv.__init__)
+        accepted |= names | (base if forwards else frozenset())
+    return frozenset(accepted)
 
 
 def introspect_forward_signature(model_class: type) -> dict[str, ParameterInfo]:
@@ -1387,7 +1307,8 @@ def validate_params_against_signature(model_class: type, params: dict[str, Any])
     """
     errors = []
     signature_params = introspect_model_signature(model_class)
-    valid_param_names = set(signature_params.keys())
+    # a key the model forwards through **kwargs is checked against the conv that receives it
+    valid_param_names = set(signature_params.keys()) | conv_kwargs(model_class)
 
     # Check for unknown parameters
     for param_name in params:

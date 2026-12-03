@@ -56,7 +56,7 @@ from ..registry.model_registry import ModelRegistry
 # Dynamic introspection replaces static model_categories (Phase 4 Migration)
 from ..registry.pyg_introspector import (
     ModelMetadata,  # Alias for DynamicModelMetadata
-    get_model_conv_kwargs,  # NEW (Fix 19): Model-specific conv kwargs filtering
+    conv_kwargs,
     validate_params_against_signature,
 )
 
@@ -2738,34 +2738,22 @@ class ModelFactory:
         conv_kwargs_passed = {}  # Track conv kwargs being passed through
 
         # =====================================================================
-        # NEW: Check if model accepts **kwargs for Conv layer parameters
+        # Conv layer parameters a model forwards through **kwargs
         # =====================================================================
-        # PyG BasicGNN models (GCN, GAT, GraphSAGE, GIN) accept **kwargs which
-        # are passed through to their underlying Conv layers. This allows config
-        # parameters like add_self_loops=False to reach the Conv layer.
-        #
-        # Evidence from PyG source (basic_gnn.py):
-        #     class GCN(BasicGNN):
-        #         '''**kwargs (optional): Additional arguments of GCNConv.'''
-        #         def init_conv(self, in_channels, out_channels, **kwargs):
-        #             return GCNConv(in_channels, out_channels, **kwargs)
-        #
-        # DYNAMIC: Uses introspected accepts_kwargs flag from metadata
-        # PRODUCTION-READY: Only passes known conv kwargs, not arbitrary params
-        # FUTURE-PROOF: KNOWN_CONV_KWARGS can be extended without code changes
+        # PyG BasicGNN models (GCN, GAT, GraphSAGE, GIN, EdgeCNN, PNA) and others such as
+        # NeuralFingerprint pass **kwargs to the conv they build ("Additional arguments of
+        # GCNConv"). `conv_kwargs` reads the keys that conv accepts from PyG itself, so a key
+        # such as add_self_loops=False reaches GCNConv and never EdgeConv, which rejects it.
         # =====================================================================
-        model_accepts_kwargs_flag = getattr(metadata, "accepts_kwargs", False)
-
-        # FIX 19: Get model-specific conv kwargs to prevent passing invalid params
-        # e.g., 'normalize' is valid for GCN/GraphSAGE but NOT for GAT
-        model_conv_kwargs = get_model_conv_kwargs(metadata.name)
+        model_class = self.registry.get_model(metadata.name)
+        model_conv_kwargs = conv_kwargs(model_class) if model_class is not None else frozenset()
 
         for param, value in hyperparameters.items():
             if param in schema_params:
                 # Parameter is in model's explicit schema
                 filtered_params[param] = value
-            elif model_accepts_kwargs_flag and param in model_conv_kwargs:
-                # Parameter is a known Conv layer kwarg for THIS MODEL and model accepts **kwargs
+            elif param in model_conv_kwargs:
+                # a parameter of the conv this model builds, forwarded through its **kwargs
                 filtered_params[param] = value
                 conv_kwargs_passed[param] = value
             else:

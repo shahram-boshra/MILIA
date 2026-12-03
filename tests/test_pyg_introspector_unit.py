@@ -569,45 +569,43 @@ class TestGetRequiredDataAttributes:
 
 
 class TestConvKwargs:
-    """Tests for get_model_conv_kwargs() and KNOWN_CONV_KWARGS."""
-
-    def test_known_conv_kwargs_is_set(self):
-        intro = pytest.importorskip(_MODULE_PATH)
-        assert isinstance(intro.KNOWN_CONV_KWARGS, set)
-        assert "add_self_loops" in intro.KNOWN_CONV_KWARGS
-
-    def test_model_specific_keys(self):
-        intro = pytest.importorskip(_MODULE_PATH)
-        assert "GCN" in intro.MODEL_SPECIFIC_CONV_KWARGS
-        assert "GAT" in intro.MODEL_SPECIFIC_CONV_KWARGS
-        assert "GraphSAGE" in intro.MODEL_SPECIFIC_CONV_KWARGS
+    """Tests for conv_kwargs(): the keys a model forwards are read from the conv it builds."""
 
     def test_gcn_conv_kwargs(self):
         intro = pytest.importorskip(_MODULE_PATH)
-        kwargs = intro.get_model_conv_kwargs("GCN")
+        from torch_geometric.nn.models import GCN
+
+        kwargs = intro.conv_kwargs(GCN)
         assert "add_self_loops" in kwargs
         assert "normalize" in kwargs
 
     def test_gat_no_normalize(self):
         intro = pytest.importorskip(_MODULE_PATH)
-        kwargs = intro.get_model_conv_kwargs("GAT")
+        from torch_geometric.nn.models import GAT
+
+        kwargs = intro.conv_kwargs(GAT)
         assert "normalize" not in kwargs
         assert "heads" in kwargs
 
     def test_graphsage_no_add_self_loops(self):
         intro = pytest.importorskip(_MODULE_PATH)
-        kwargs = intro.get_model_conv_kwargs("GraphSAGE")
+        from torch_geometric.nn.models import GraphSAGE
+
+        kwargs = intro.conv_kwargs(GraphSAGE)
         assert "add_self_loops" not in kwargs
         assert "normalize" in kwargs
 
-    def test_unknown_falls_back_to_full_set(self):
+    def test_model_without_conv_forwards_nothing(self):
         intro = pytest.importorskip(_MODULE_PATH)
-        kwargs = intro.get_model_conv_kwargs("UnknownModel")
-        assert kwargs == intro.KNOWN_CONV_KWARGS
+        from torch_geometric.nn.models import MLP
+
+        assert intro.conv_kwargs(MLP) == frozenset()
 
     def test_pna_has_aggregators(self):
         intro = pytest.importorskip(_MODULE_PATH)
-        kwargs = intro.get_model_conv_kwargs("PNA")
+        from torch_geometric.nn.models import PNA
+
+        kwargs = intro.conv_kwargs(PNA)
         assert "aggregators" in kwargs
         assert "deg" in kwargs
 

@@ -647,11 +647,13 @@ class TestValidateConfiguration(unittest.TestCase):
     def test_valid_configuration_no_error(self):
         _create_handler_instance().validate_configuration()
 
-    def test_no_scalar_targets_logs_warning(self):
+    def test_no_scalar_targets_is_not_the_handlers_warning(self):
+        # a handler also featurizes structures for prediction (no labels by design); the dataset
+        # build warns about missing targets (test_conv_kwargs.py)
         handler = _create_handler_instance(scalar_graph_targets=[])
         handler.validate_configuration()
         warning_calls = [str(c) for c in handler.logger.warning.call_args_list]
-        self.assertTrue(any("scalar" in c.lower() or "target" in c.lower() for c in warning_calls))
+        self.assertFalse(any("scalar graph targets" in c.lower() for c in warning_calls))
 
     def test_missing_scalar_graph_targets_attr_raises(self):
         handler = _create_handler_instance()

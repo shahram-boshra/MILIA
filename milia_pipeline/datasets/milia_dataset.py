@@ -7014,6 +7014,10 @@ class miliaDataset(InMemoryDataset):
         """
         try:
             self.logger.info("Starting miliaDataset processing (chunked mode)...")
+            if not self._processing_config.scalar_graph_targets:
+                self.logger.warning(
+                    f"No scalar graph targets configured for {self._dataset_config.dataset_type} dataset"
+                )
 
             raw_npz_path_for_processing: Path = Path(self.raw_paths[0])
 

@@ -428,6 +428,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- EdgeCNN and NeuralFingerprint (and LightGCN) build with the shipped configuration. `configs/models.yaml`'s shared
+  `add_self_loops` and `normalize` are GCNConv parameters; a hand-written table forwarded them through `**kwargs` to
+  every model it did not list, whose conv rejected them ("MessagePassing.__init__() got an unexpected keyword argument
+  'add_self_loops'"). The keys a model forwards are now read from the conv class its constructor builds
+  (`pyg_introspector.conv_kwargs`: the conv's parameters and, when it forwards its own `**kwargs`,
+  `MessagePassing`'s), for every registered model and PyG release; the tables `KNOWN_CONV_KWARGS`,
+  `MODEL_SPECIFIC_CONV_KWARGS` and `get_model_conv_kwargs` are removed.
+- A model rebuilt with conv parameters no longer warns that they are unknown (`Signature validation warnings for
+  'GCN': ["Unknown parameter: 'add_self_loops'", …]`): the signature check accepts what the model forwards to its
+  conv and still reports a key no part of the model takes.
+- Serving structures no longer warns `No scalar graph targets configured for <dataset> dataset`: a structure built
+  for prediction has no labels by design. The dataset build warns instead (`miliaDataset.process`).
+
 - A classification package is served. Its signature recorded the class count as the output count, while a served
   row is one predicted class, so the server refused to start ("The model returns 1 values per molecule; the
   package's signature records 10"). The signature and the model family now count one value per row for every

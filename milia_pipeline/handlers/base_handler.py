@@ -1486,16 +1486,8 @@ class DatasetHandler(ABC):
     def validate_configuration(self) -> None:
         """Validate dataset-specific configuration with enhancements."""
         try:
-            # validated before each molecule is converted: warned once per handler
-            if not self.processing_config.scalar_graph_targets and not getattr(
-                self, "_warned_no_scalar_targets", False
-            ):
-                self._warned_no_scalar_targets = True
-                self.logger.warning(
-                    f"No scalar graph targets configured for {self.get_dataset_type()} dataset"
-                )
-
-            # Additional configuration validation
+            # Whether targets are configured is the dataset build's concern (MiliaDataset.process):
+            # a handler also featurizes structures for prediction, which carry no labels by design.
             self._validate_processing_config()
             self._validate_filter_config()
 
