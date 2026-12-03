@@ -47,8 +47,11 @@ filter_config:
   #     - P
   #     - Cl
 
-  # DMC-specific filtering (only applied when dataset_type = "DMC")
-  # Filter based on DMC uncertainty
+  # Uncertainty filter (datasets with a per-molecule uncertainty: DMC). Opt-in, no default.
+  # DMC's `std` is the statistical error bar of Etot, in Hartree (VQM24: Table III; the paper
+  # reports average error bars of 0.4 mHa). A molecule whose std exceeds max_uncertainty is
+  # excluded and counted as filtered; a missing or invalid std is refused by validation.
+  # The value is your data policy, in Hartree; --max-uncertainty sets it from the command line.
   # dmc_uncertainty_filter:
-  #   max_uncertainty: 0.05  # Exclude molecules with std > 0.05 Hartree
-  #   filter_invalid_uncertainties: true  # Remove NaN/infinite uncertainties
+  #   max_uncertainty: <Hartree>
+  # (Replaces dmc_config.uncertainty_handling.max_uncertainty_threshold, deprecated until 2.0.0.)

@@ -939,14 +939,14 @@ class TestValidateUncertaintyData(unittest.TestCase):
     @patch(
         "milia_pipeline.handlers.implementations.dmc.validate_uncertainty_data", return_value=0.5
     )
-    def test_exceeds_threshold_raises_dmc_handler_error(self, mock_validate):
-        """Uncertainty exceeding threshold raises DatasetSpecificHandlerError."""
+    def test_exceeding_the_threshold_is_not_a_validation_error(self, mock_validate):
+        """A valid uncertainty above the deprecated threshold passes validation: the threshold
+        is applied by the filter stage (max_uncertainty), which counts the molecule as filtered."""
         uc = _make_uncertainty_config(max_uncertainty_threshold=0.1)
         dc = _make_dataset_config(is_uncertainty_enabled=True, uncertainty_config=uc)
         handler = _make_handler(dataset_config=dc)
         props = {"std": 0.5}
-        with self.assertRaises(DatasetSpecificHandlerError):
-            handler._validate_uncertainty_data(props, 0, "test")
+        handler._validate_uncertainty_data(props, 0, "test")
 
     @patch(
         "milia_pipeline.handlers.implementations.dmc.validate_uncertainty_data",

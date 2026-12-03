@@ -374,6 +374,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deprecated
 
+- `dmc_config.uncertainty_handling.max_uncertainty_threshold`: the uncertainty threshold has one home,
+  `filter_config.dmc_uncertainty_filter.max_uncertainty` (`--max-uncertainty`). A value set here still applies through
+  that filter with a `FutureWarning` (once per run) until 2.0.0; both set to different values is refused.
+
 - `HPOManager.train_final_model()`: a second training path whose checkpoint records no run information, target
   scaling, input reference or featurization. It emits a `FutureWarning` and will be removed in 2.0.0; train the final model with
   `milia --train --hpo`, or apply the best parameters with `apply_best_params` and run `milia --train`.
@@ -444,6 +448,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unused dependency).
 
 ### Fixed
+
+- DMC processing applies the dataset's uncertainty section. The pipeline's dataset configuration read
+  `data.dmc_uncertainty`, a key no configuration has, so `dmc_config.uncertainty_handling` was ignored: no molecule
+  carried its uncertainty, `std` was not validated and no threshold applied. It now reads the section of any dataset
+  that declares `uncertainty_handling`, and the uncertainty is kept whether or not `use_for_loss_weighting` is set (that
+  setting is for training).
+
+- The uncertainty threshold excludes molecules. `filter_config.dmc_uncertainty_filter.max_uncertainty`
+  (`--max-uncertainty`) was validated but no filter compared a molecule with it; the filter stage now excludes a
+  molecule whose uncertainty exceeds it (DMC: `std`, the error bar of `Etot`, in Hartree), counted as filtered like the
+  atom-count filters. The dataset's former threshold rejected a molecule as a handler error instead; it now applies
+  through the same filter (see Deprecated). On a dataset without a per-molecule uncertainty the setting has no effect
+  and says so once. The shipped example threshold, which had no stated basis, is removed: the value is the user's data
+  policy (no default).
 
 - An HPO study's final model (`--train --hpo`, `--hpo-finalize`) is trained by standard training with the study's best
   parameters applied to a copy of the configuration (`milia_pipeline.models.hpo.best_params.apply_best_params`:

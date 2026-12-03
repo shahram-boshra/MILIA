@@ -1699,13 +1699,14 @@ def is_uncertainty_enabled() -> bool:
     """
     Checks if uncertainty handling is enabled for the current dataset.
 
+    The uncertainty is kept (stored on each graph, validated, filtered) whenever the dataset
+    declares ``uncertainty_handling`` and its ``uncertainty_handling`` section is configured;
+    ``use_for_loss_weighting`` is a training setting and does not switch it.
+
     Returns:
-        bool: True if uncertainty handling is enabled (DMC dataset), False otherwise
+        bool: True if uncertainty handling is enabled, False otherwise
     """
-    uncertainty_config = get_uncertainty_config()
-    return uncertainty_config is not None and uncertainty_config.get(
-        "use_for_loss_weighting", False
-    )
+    return bool(get_uncertainty_config())
 
 
 # Structural Features Configuration
@@ -4279,7 +4280,7 @@ def create_filter_config_container() -> FilterConfig:
         HandlerConfigurationError: If filter configuration is invalid
     """
     try:
-        from milia_pipeline.config.config_containers import FilterConfig
+        from milia_pipeline.config.config_containers import FilterConfig, resolve_uncertainty_filter
 
         filter_config = get_filter_config()
 
@@ -4287,9 +4288,12 @@ def create_filter_config_container() -> FilterConfig:
             max_atoms=filter_config.get("max_atoms"),
             min_atoms=filter_config.get("min_atoms"),
             heavy_atom_filter=filter_config.get("heavy_atom_filter"),
-            dmc_uncertainty_filter=filter_config.get("dmc_uncertainty_filter"),
-            dmc_uncertainty_threshold=filter_config.get("dmc_uncertainty_threshold"),
+            dmc_uncertainty_filter=resolve_uncertainty_filter(
+                filter_config.get("dmc_uncertainty_filter"), get_uncertainty_config()
+            ),
         )
+    except ConfigurationError:
+        raise  # a contradictory configuration is refused
     except Exception as e:
         raise HandlerConfigurationError(
             message=f"Failed to create filter configuration container: {str(e)}",

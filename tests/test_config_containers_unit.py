@@ -212,7 +212,8 @@ class TestDatasetConfig:
             DatasetConfig(dataset_type="INVALID")
 
     def test_post_init_uncertainty_auto_compute(self):
-        """Test auto-computation of uncertainty_enabled flag."""
+        """A configured uncertainty section enables uncertainty handling; loss weighting does not
+        switch it (a training setting)."""
         config = DatasetConfig(
             dataset_type="DMC", uncertainty_config={"use_for_loss_weighting": True}
         )
@@ -221,7 +222,9 @@ class TestDatasetConfig:
         config2 = DatasetConfig(
             dataset_type="DMC", uncertainty_config={"use_for_loss_weighting": False}
         )
-        assert config2.is_uncertainty_enabled is False
+        assert config2.is_uncertainty_enabled is True
+
+        assert DatasetConfig(dataset_type="DMC").is_uncertainty_enabled is False
 
     def test_post_init_none_handler_config(self):
         """Test that None handler_config is initialized to empty dict."""
@@ -315,11 +318,11 @@ class TestDatasetConfig:
         """Test validation for DMC with incomplete uncertainty config."""
         config = DatasetConfig(
             dataset_type="DMC",
-            uncertainty_config={"threshold": 0.5},  # Missing 'use_for_loss_weighting'
+            uncertainty_config={"threshold": 0.5},  # Missing 'uncertainty_field_name'
         )
         is_valid, errors = config.validate_handler_compatibility()
         assert is_valid is False
-        assert any("use_for_loss_weighting" in err for err in errors)
+        assert any("uncertainty_field_name" in err for err in errors)
 
     def test_frozen_immutability(self):
         """Test that DatasetConfig is frozen and immutable."""

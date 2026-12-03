@@ -345,10 +345,10 @@ class DatasetConfig(BaseModel, frozen=True):
             # Auto-compute uncertainty enabled if not explicitly set
             uncertainty_config = data.get("uncertainty_config")
             is_uncertainty_enabled = data.get("is_uncertainty_enabled", False)
+            # The uncertainty is kept whenever its section is configured; whether it weights
+            # the loss (use_for_loss_weighting) is a training setting, not this switch
             if uncertainty_config and not is_uncertainty_enabled:
-                uncertainty_enabled = bool(uncertainty_config.get("use_for_loss_weighting", False))
-                if uncertainty_enabled:
-                    data["is_uncertainty_enabled"] = uncertainty_enabled
+                data["is_uncertainty_enabled"] = True
 
             # Initialize dict fields if None or missing
             if data.get("handler_config") is None:
@@ -460,7 +460,7 @@ class DatasetConfig(BaseModel, frozen=True):
                 errors.append("uncertainty_config required when uncertainty is enabled")
 
             if self.uncertainty_config:
-                required_uncertainty_keys = ["use_for_loss_weighting"]
+                required_uncertainty_keys = ["uncertainty_field_name"]
                 for key in required_uncertainty_keys:
                     if key not in self.uncertainty_config:
                         errors.append(f"Missing required uncertainty config key: {key}")
@@ -1827,18 +1827,16 @@ def create_dataset_config_from_global(logger: logging.Logger | None = None) -> D
         # Direct YAML access - dataset_type already canonical from config_loader
         dataset_type = config.get("dataset_type", "DFT")
 
-        # Get uncertainty configuration for DMC
-        data_config = config.get("data", {})
-        uncertainty_config = (
-            data_config.get("dmc_uncertainty", {}) if dataset_type == "DMC" else None
-        )
-        uncertainty_enabled = (
-            uncertainty_config.get("use_for_loss_weighting", False) if uncertainty_config else False
-        )
+        # The dataset's uncertainty section (<dataset>_config.uncertainty_handling) when the
+        # dataset declares the uncertainty_handling feature; one reader for every caller
+        from milia_pipeline.config.config_accessors import get_uncertainty_config
+
+        uncertainty_config = get_uncertainty_config() or None
+        uncertainty_enabled = bool(uncertainty_config)
 
         # Create handler-specific configuration
         handler_config = {}
-        if dataset_type == "DMC" and uncertainty_config:
+        if uncertainty_config:
             handler_config["uncertainty_handling"] = uncertainty_config
 
         # Migration configuration
@@ -1864,6 +1862,57 @@ def create_dataset_config_from_global(logger: logging.Logger | None = None) -> D
             handler_config={},
             migration_config={"phase": "fallback", "compatibility_mode": True},
         )
+
+
+def resolve_uncertainty_filter(
+    uncertainty_filter: dict[str, Any] | None,
+    uncertainty_config: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """
+    ``filter_config.dmc_uncertainty_filter`` with the deprecated dataset threshold applied.
+
+    The uncertainty threshold has one home, ``filter_config.dmc_uncertainty_filter.max_uncertainty``
+    (in the uncertainty's units, Hartree for DMC), applied by the filter stage. The former
+    ``<dataset>_config.uncertainty_handling.max_uncertainty_threshold`` still applies through it with
+    a ``FutureWarning`` until 2.0.0.
+
+    Args:
+        uncertainty_filter: The configured ``filter_config.dmc_uncertainty_filter``.
+        uncertainty_config: The dataset's ``uncertainty_handling`` section (or ``None``).
+
+    Returns:
+        The uncertainty filter to apply.
+
+    Raises:
+        ConfigurationError: Both thresholds are set and differ.
+    """
+    threshold = (uncertainty_config or {}).get("max_uncertainty_threshold")
+    if threshold is None:
+        return uncertainty_filter
+
+    from milia_pipeline.exceptions import ConfigurationError
+    from milia_pipeline.models._deprecations import (
+        MAX_UNCERTAINTY_THRESHOLD_DEPRECATION,
+        warn_deprecated_once,
+    )
+
+    warn_deprecated_once(MAX_UNCERTAINTY_THRESHOLD_DEPRECATION)
+    resolved = dict(uncertainty_filter or {})
+    current = resolved.get("max_uncertainty")
+    if current is None:
+        resolved["max_uncertainty"] = threshold
+    elif current != threshold:
+        raise ConfigurationError(
+            message=(
+                f"Two uncertainty thresholds: filter_config.dmc_uncertainty_filter.max_uncertainty "
+                f"= {current} and the deprecated uncertainty_handling.max_uncertainty_threshold = "
+                f"{threshold}. Keep max_uncertainty and remove max_uncertainty_threshold."
+            ),
+            config_key="filter_config.dmc_uncertainty_filter.max_uncertainty",
+            actual_value=f"{current} vs {threshold}",
+            expected_value="one threshold",
+        )
+    return resolved
 
 
 def create_filter_config_from_global(logger: logging.Logger | None = None) -> FilterConfig:
@@ -1896,15 +1945,23 @@ def create_filter_config_from_global(logger: logging.Logger | None = None) -> Fi
                 "uncertainty_filter": filter_config_data["dmc_uncertainty_filter"]
             }
 
+        from milia_pipeline.config.config_accessors import get_uncertainty_config
+
         return FilterConfig(
             max_atoms=filter_config_data.get("max_atoms"),
             min_atoms=filter_config_data.get("min_atoms"),
             heavy_atom_filter=filter_config_data.get("heavy_atom_filter"),
-            dmc_uncertainty_filter=filter_config_data.get("dmc_uncertainty_filter"),
+            dmc_uncertainty_filter=resolve_uncertainty_filter(
+                filter_config_data.get("dmc_uncertainty_filter"), get_uncertainty_config()
+            ),
             handler_filters=handler_filters,
         )
 
     except Exception as e:
+        from milia_pipeline.exceptions import ConfigurationError
+
+        if isinstance(e, ConfigurationError):
+            raise  # a contradictory configuration is refused, not replaced by no filters
         if logger:
             logger.warning(f"Failed to create FilterConfig from global config: {e}")
         return FilterConfig()

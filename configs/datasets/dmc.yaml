@@ -25,8 +25,9 @@ dmc_config:
     uncertainty_field_name: std
     # Use uncertainties for loss weighting during training
     use_for_loss_weighting: true
-    # Filter molecules with uncertainty above threshold
-    max_uncertainty_threshold: null # null or e.g., 0.1 to filter high-uncertainty molecules
+    # Deprecated (removed in 2.0.0): set filter_config.dmc_uncertainty_filter.max_uncertainty
+    # (Hartree) instead; a value here still applies through that filter, with a warning
+    max_uncertainty_threshold: null
     # Uncertainty weighting strategy
     uncertainty_weighting: "inverse_variance"  # Options: "inverse_variance", "uniform"
 

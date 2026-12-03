@@ -1012,7 +1012,10 @@ class CLIManager:
             type=float,
             default=None,
             metavar="VALUE",
-            help="Maximum DMC uncertainty threshold (overrides config)",
+            help=(
+                "Exclude molecules whose uncertainty exceeds VALUE (DMC: std, Hartree); "
+                "overrides filter_config.dmc_uncertainty_filter.max_uncertainty"
+            ),
         )
 
         filters.add_argument(

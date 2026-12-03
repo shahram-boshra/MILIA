@@ -848,19 +848,8 @@ class DMCDatasetHandler(DatasetHandler):
                         property_name=uncertainty_field,
                         details="Uncertainty validation returned None",
                     )
-
-                # Check threshold if configured
-                max_threshold = self.dataset_config.uncertainty_config.get(
-                    "max_uncertainty_threshold"
-                )
-                if max_threshold is not None and validated_uncertainty > max_threshold:
-                    raise DatasetSpecificHandlerError(
-                        dataset_type="DMC",
-                        message=f"DMC uncertainty {validated_uncertainty} exceeds threshold {max_threshold}",
-                        operation="uncertainty_validation",
-                        property_name=uncertainty_field,
-                        details=f"Uncertainty: {validated_uncertainty}, Threshold: {max_threshold}",
-                    )
+                # A threshold is a filter decision (filter stage, max_uncertainty), not a
+                # validity check: a valid uncertainty above it is excluded and counted there
 
             except ValueError as e:
                 raise DatasetSpecificHandlerError(

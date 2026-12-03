@@ -98,8 +98,10 @@ Exceptions:
 """
 
 import logging
+import math
 from typing import Any
 
+import torch
 from torch_geometric.data import Data
 
 from milia_pipeline.config.config_constants import get_heavy_atom_symbols_to_z
@@ -1149,6 +1151,87 @@ def apply_heavy_atom_filters(
         ) from e
 
 
+def apply_uncertainty_threshold_filter(
+    pyg_data: Data,
+    dataset_config: DatasetConfig,
+    filter_config: FilterConfig,
+    logger: logging.Logger | None = None,
+) -> None:
+    """
+    Excludes a molecule whose label uncertainty exceeds ``max_uncertainty``.
+
+    For a dataset that declares ``uncertainty_handling`` (DMC: ``std``, the statistical error bar
+    of ``Etot`` in Hartree), the handler stores each molecule's uncertainty as
+    ``pyg_data.uncertainty``. ``filter_config.dmc_uncertainty_filter.max_uncertainty`` (same
+    units, opt-in; no default) excludes a molecule above it, as the atom-count filters do: a
+    rejection is counted as a filtered molecule. A molecule whose uncertainty cannot be compared
+    (absent or not finite) is excluded too. The dataset's validation already refuses a missing
+    or invalid uncertainty, so this is a guard, not a second validation.
+
+    Args:
+        pyg_data: The PyG Data object representing the molecule.
+        dataset_config: Dataset configuration container.
+        filter_config: Filter configuration container.
+        logger: The logger instance for recording messages.
+
+    Raises:
+        MoleculeFilterRejectedError: The molecule's uncertainty exceeds the threshold or cannot
+            be compared with it.
+    """
+    if logger is None:
+        logger = logging.getLogger(__name__)
+
+    threshold = (filter_config.dmc_uncertainty_filter or {}).get("max_uncertainty")
+    if threshold is None or not _get_dataset_feature(
+        dataset_config.dataset_type, "uncertainty_handling"
+    ):
+        return
+
+    mol_idx: int | str = getattr(pyg_data, "original_mol_idx", "N/A")
+    inchi: str = getattr(pyg_data, "inchi", "N/A")
+    uncertainty = getattr(pyg_data, "uncertainty", None)
+    value: float | None = None
+    limit = float(threshold)
+    if uncertainty is not None:
+        try:
+            if isinstance(uncertainty, torch.Tensor):
+                # Compared in the stored precision (the handler stores float32): the threshold
+                # rounded to that dtype, so a value equal to it is kept
+                value = float(uncertainty.reshape(-1)[0])
+                limit = float(torch.tensor(threshold, dtype=uncertainty.dtype))
+            else:
+                value = float(uncertainty)
+        except (TypeError, ValueError, IndexError):
+            value = None
+
+    if value is None or not math.isfinite(value):
+        raise MoleculeFilterRejectedError(
+            molecule_index=mol_idx,
+            inchi=inchi,
+            reason=(
+                "Molecule excluded due to 'max_uncertainty' filter: no finite uncertainty to "
+                f"compare with max_uncertainty={threshold}"
+            ),
+            filter_name="max_uncertainty",
+            filter_value=threshold,
+        )
+    if value > limit:
+        raise MoleculeFilterRejectedError(
+            molecule_index=mol_idx,
+            inchi=inchi,
+            reason=(
+                f"Molecule excluded due to 'max_uncertainty' filter: uncertainty {value:.6g} "
+                f"exceeds max_uncertainty={threshold}"
+            ),
+            filter_name="max_uncertainty",
+            filter_value=threshold,
+        )
+    logger.debug(f"Molecule {mol_idx} passed the uncertainty filter ({value:.6g} <= {threshold})")
+
+
+_NO_EFFECT_WARNED: set[str] = set()
+
+
 def validate_filter_configuration(
     dataset_config: DatasetConfig | None = None,
     filter_config: FilterConfig | None = None,
@@ -1261,6 +1344,15 @@ def validate_filter_configuration(
                         details="uncertainty_config is required when uncertainty filters are active. "
                         "Ensure molecules have 'uncertainty' or 'std' attributes populated.",
                     )
+        elif (filter_config.dmc_uncertainty_filter or {}).get("max_uncertainty") is not None:
+            message = (
+                f"filter_config.dmc_uncertainty_filter.max_uncertainty has no effect: the "
+                f"{dataset_config.dataset_type} dataset has no per-molecule uncertainty "
+                "(feature uncertainty_handling)"
+            )
+            if message not in _NO_EFFECT_WARNED:  # once per run, not once per molecule
+                _NO_EFFECT_WARNED.add(message)
+                logger.warning(message)
 
         # Validate heavy atom filter configuration
         if filter_config.heavy_atom_filter:
@@ -1607,6 +1699,7 @@ def apply_pre_filters(
         # Apply common filters (not dataset-specific)
         apply_atom_count_filters(pyg_data, filter_config, logger)
         apply_heavy_atom_filters(pyg_data, filter_config, logger)
+        apply_uncertainty_threshold_filter(pyg_data, dataset_config, filter_config, logger)
 
         # Apply dataset-specific filters using handlers
         apply_dataset_specific_filters(pyg_data, dataset_config, filter_config, logger, handler)

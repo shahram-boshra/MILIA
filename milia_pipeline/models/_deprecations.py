@@ -90,6 +90,15 @@ def training_key_deprecation(key: str) -> str:
     )
 
 
+MAX_UNCERTAINTY_THRESHOLD_DEPRECATION = (
+    "uncertainty_handling.max_uncertainty_threshold (the dataset configuration) is deprecated and "
+    f"will be removed in MILIA {REMOVAL_VERSION}. It now applies through the filter stage as "
+    "filter_config.dmc_uncertainty_filter.max_uncertainty (same units as the uncertainty, Hartree "
+    "for DMC; --max-uncertainty on the command line): set it there and remove "
+    "max_uncertainty_threshold."
+)
+
+
 TRAIN_FINAL_MODEL_DEPRECATION = (
     "HPOManager.train_final_model() is deprecated and will be removed in MILIA "
     f"{REMOVAL_VERSION}: its checkpoint records no run information, target scaling, input "
@@ -136,6 +145,22 @@ def warn_deprecated(message: str, stacklevel: int = 2) -> None:
     """
     warnings.warn(message, FutureWarning, stacklevel=stacklevel + 1)
     logger.warning(message)
+
+
+_WARNED: set[str] = set()
+
+
+def warn_deprecated_once(message: str, stacklevel: int = 2) -> None:
+    """:func:`warn_deprecated` once per process, for a setting read each time a configuration is built.
+
+    Args:
+        message: One of this module's messages.
+        stacklevel: As for ``warnings.warn``, counted from the caller of this function.
+    """
+    if message in _WARNED:
+        return
+    _WARNED.add(message)
+    warn_deprecated(message, stacklevel=stacklevel + 1)
 
 
 def warn_api_deprecated(message: str, stacklevel: int = 2) -> None:

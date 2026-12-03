@@ -1682,7 +1682,7 @@ class MoleculeDataConverter:
     ) -> None:
         """
         Legacy uncertainty validation for uncertainty-enabled datasets.
-        Validates uncertainty data against configured thresholds.
+        Validates the uncertainty value; a threshold is the filter stage's (max_uncertainty).
         """
         uncertainty_config = self._dataset_config.uncertainty_config
         uncertainty_field = uncertainty_config.get("uncertainty_field_name", "std")
@@ -1690,28 +1690,12 @@ class MoleculeDataConverter:
 
         if uncertainty_value is not None:
             try:
-                validated_uncertainty = validate_uncertainty_data(
+                validate_uncertainty_data(
                     uncertainty_value,
                     molecule_index=molecule_index,
                     uncertainty_field_name=uncertainty_field,
                     require_positive=True,
                 )
-                if validated_uncertainty is not None:
-                    uncertainty_scalar = (
-                        float(validated_uncertainty.item())
-                        if hasattr(validated_uncertainty, "item")
-                        else float(validated_uncertainty)
-                    )
-
-                    max_threshold = uncertainty_config.get("max_uncertainty_threshold")
-                    if max_threshold is not None and uncertainty_scalar > max_threshold:
-                        raise MoleculeProcessingError(
-                            molecule_index=molecule_index,
-                            inchi=identifier,
-                            message=f"{self._dataset_config.dataset_type} uncertainty {uncertainty_scalar} exceeds threshold {max_threshold}",
-                            reason=f"{self._dataset_config.dataset_type} uncertainty {uncertainty_scalar} exceeds threshold {max_threshold}",
-                            details="Molecule filtered due to high uncertainty",
-                        )
             except Exception as e:
                 # Use dataset-specific handler error for uncertainty-specific issues
                 if HANDLERS_AVAILABLE:
