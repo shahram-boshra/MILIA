@@ -556,7 +556,7 @@ class SMILESConverter(BaseDataConverter):
             # Create base PyG data with edge structure
             base_data = Data(
                 edge_index=edge_index,
-                edge_attr=edge_attr if edge_attr.numel() > 0 else None,
+                edge_attr=edge_attr if edge_attr.size(-1) > 0 else None,  # [0, F] when bondless
                 smiles=smiles,
                 z=_atomic_numbers(mol),
             )
@@ -578,7 +578,7 @@ class SMILESConverter(BaseDataConverter):
             return Data(
                 x=x,
                 edge_index=edge_index,
-                edge_attr=edge_attr if edge_attr.numel() > 0 else None,
+                edge_attr=edge_attr if edge_attr.size(-1) > 0 else None,  # [0, F] when bondless
                 smiles=smiles,
                 z=_atomic_numbers(mol),
             )
@@ -627,6 +627,9 @@ class SMILESConverter(BaseDataConverter):
             edge_attr = torch.tensor(edge_features, dtype=torch.float)
         else:
             edge_index = torch.empty((2, 0), dtype=torch.long)
+            # A molecule without bonds keeps the bond-feature width ([0, F], as PyG's
+            # from_smiles), so it batches with bonded molecules; None only when there are no
+            # bond features at all
             edge_attr = torch.empty((0, len(self.bond_features)), dtype=torch.float)
 
         return edge_index, edge_attr
@@ -702,7 +705,7 @@ class InChIConverter(BaseDataConverter):
         return Data(
             x=x,
             edge_index=edge_index,
-            edge_attr=edge_attr if edge_attr.numel() > 0 else None,
+            edge_attr=edge_attr if edge_attr.size(-1) > 0 else None,  # [0, F] when bondless
             inchi=inchi,
             z=_atomic_numbers(mol),
         )
@@ -922,7 +925,7 @@ class SDFConverter(BaseDataConverter):
         return Data(
             x=x,
             edge_index=edge_index,
-            edge_attr=edge_attr if edge_attr.numel() > 0 else None,
+            edge_attr=edge_attr if edge_attr.size(-1) > 0 else None,  # [0, F] when bondless
             pos=pos,
             smiles=smiles,  # Preserved for dynamic featurization
             z=_atomic_numbers(mol),

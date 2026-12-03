@@ -1042,12 +1042,13 @@ def add_structural_features(
             )
             pyg_data.x = None
 
-        # Calculate and assign bond features (pyg_data.edge_attr)
+        # Calculate and assign bond features (pyg_data.edge_attr). A molecule without bonds gets an
+        # empty [0, F] tensor of the bond-feature width (as PyG's from_smiles: view(-1, F)), so it
+        # batches with bonded molecules: collation concatenates the same attributes of every graph
         if (
             selected_bond_features
             and hasattr(pyg_data, "edge_index")
             and pyg_data.edge_index is not None
-            and pyg_data.edge_index.size(1) > 0
         ):
             pyg_data.edge_attr = _calculate_bond_features_tensor(
                 rdkit_mol,
@@ -1059,7 +1060,7 @@ def add_structural_features(
             )
         else:
             logger.info(
-                f"{log_prefix} No bond features configured, no edge_index present, or no edges. Setting pyg_data.edge_attr to None."
+                f"{log_prefix} No bond features configured or no edge_index present. Setting pyg_data.edge_attr to None."
             )
             pyg_data.edge_attr = None
 

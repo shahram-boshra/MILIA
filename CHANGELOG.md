@@ -442,6 +442,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A molecule without bonds (a single atom such as `O` without explicit hydrogens, or a salt of free ions) batches with
+  bonded molecules. It had no `edge_attr` while bonded molecules had one, so collation failed (`KeyError: 'edge_attr'`):
+  the server answered HTTP 500 and `--predict` failed for any batch holding it. A bondless graph now carries an empty
+  `edge_attr` of the bond-feature width (`[0, F]`, as PyG's `from_smiles`), on every featurization path (structure
+  inputs: `convert_to_pyg` from SMILES, InChI or an RDKit molecule; dataset processing and structure featurization:
+  `add_structural_features`); `edge_attr` is absent only when no bond feature is configured, for every graph alike.
+
 - Transform plugins are found when MILIA runs from a directory other than the project root. A relative
   `plugins.plugin_paths` entry resolved against the working directory, so the shipped
   `milia_pipeline/plugins/transformations` was "not a directory" elsewhere and no transform plugin was discovered;

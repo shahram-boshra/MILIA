@@ -1055,8 +1055,8 @@ class TestAddStructuralFeatures(unittest.TestCase):
         )
         self.assertIsNone(result.edge_attr)
 
-    def test_bond_features_empty_edge_index_returns_none(self):
-        """Test bond features with empty edge_index returns None edge_attr."""
+    def test_bond_features_empty_edge_index_keep_the_bond_width(self):
+        """Bond features with an empty edge_index give an empty [0, F] edge_attr, so it batches."""
         mol = _make_water_mol()
         pyg_data = Data(edge_index=torch.empty(2, 0, dtype=torch.long))
         config = {"bond": ["bond_type"]}
@@ -1067,7 +1067,8 @@ class TestAddStructuralFeatures(unittest.TestCase):
             logger=self.logger,
             molecule_index=0,
         )
-        self.assertIsNone(result.edge_attr)
+        self.assertEqual(result.edge_attr.size(0), 0)
+        self.assertGreater(result.edge_attr.size(1), 0)
 
     def test_returns_same_pyg_data_object(self):
         """Test that the returned object is the same Data instance (mutated in place)."""
