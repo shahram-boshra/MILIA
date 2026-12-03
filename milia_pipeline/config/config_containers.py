@@ -1833,6 +1833,16 @@ def create_dataset_config_from_global(logger: logging.Logger | None = None) -> D
 
         uncertainty_config = get_uncertainty_config() or None
         uncertainty_enabled = bool(uncertainty_config)
+        if uncertainty_config:
+            from milia_pipeline.models._deprecations import (
+                DATASET_LOSS_WEIGHTING_KEYS,
+                dataset_loss_weighting_deprecation,
+                warn_deprecated_once,
+            )
+
+            for key in DATASET_LOSS_WEIGHTING_KEYS:
+                if key in uncertainty_config:
+                    warn_deprecated_once(dataset_loss_weighting_deprecation(key))
 
         # Create handler-specific configuration
         handler_config = {}

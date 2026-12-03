@@ -374,6 +374,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deprecated
 
+- `uncertainty_handling.use_for_loss_weighting` and `uncertainty_handling.uncertainty_weighting` (the dataset
+  configuration): no training path ever read them. They emit a `FutureWarning` (once per run) and will be removed in
+  2.0.0; loss weighting is `models.training.loss.sample_weighting`. They are not mapped onto it, so a configuration
+  that still says `use_for_loss_weighting: true` keeps training unweighted, as before.
+
 - `dmc_config.uncertainty_handling.max_uncertainty_threshold`: the uncertainty threshold has one home,
   `filter_config.dmc_uncertainty_filter.max_uncertainty` (`--max-uncertainty`). A value set here still applies through
   that filter with a `FutureWarning` (once per run) until 2.0.0; both set to different values is refused.
@@ -448,6 +453,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unused dependency).
 
 ### Fixed
+
+- Loss weighting by each label's uncertainty works. `dmc.yaml` shipped `use_for_loss_weighting: true`, but the
+  trainer never received the weights, so every DMC model was trained unweighted. The setting is now
+  `models.training.loss.sample_weighting` (`enabled`, `strategy: inverse_variance`, `additional_variance`), off by
+  default so that existing runs train as before: molecule i weighs 1/(σᵢ² + τ²) in the training loss (σ: the dataset's
+  uncertainty, DMC `std` in Hartree; τ² = `additional_variance`, keeping molecules with very small σ from
+  dominating), each batch's loss the weighted mean. `val_loss` and every metric stay unweighted. It applies to graph
+  regression with one target and loss `mse` or `rmse`; anything else is refused before training with the reason. The
+  run records it in `run_info.loss_weighting`.
 
 - DMC processing applies the dataset's uncertainty section. The pipeline's dataset configuration read
   `data.dmc_uncertainty`, a key no configuration has, so `dmc_config.uncertainty_handling` was ignored: no molecule

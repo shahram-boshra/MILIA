@@ -2089,12 +2089,6 @@ def _validate_uncertainty_configuration(
         logger.info(
             f"  - Uncertainty field: {uncertainty_config.get('uncertainty_field_name', 'std')}"
         )
-        logger.info(
-            f"  - Use for loss weighting: {uncertainty_config.get('use_for_loss_weighting', False)}"
-        )
-        logger.info(
-            f"  - Weighting strategy: {uncertainty_config.get('uncertainty_weighting', 'inverse_variance')}"
-        )
 
         max_uncertainty = uncertainty_config.get("max_uncertainty_threshold")
         if max_uncertainty is not None:
@@ -2615,10 +2609,6 @@ def print_dataset_info(
         uncertainty_config = dataset_config.uncertainty_config
         logger.info(f"\n{dataset_config.dataset_type} Uncertainty Configuration:")
         logger.info(f"  Field name: {uncertainty_config.get('uncertainty_field_name', 'std')}")
-        logger.info(f"  Loss weighting: {uncertainty_config.get('use_for_loss_weighting', False)}")
-        logger.info(
-            f"  Weighting strategy: {uncertainty_config.get('uncertainty_weighting', 'inverse_variance')}"
-        )
 
         max_uncertainty = uncertainty_config.get("max_uncertainty_threshold")
         if max_uncertainty is not None:
@@ -4129,6 +4119,25 @@ def _run_standard_training(
             classes=prepared.get("classes"),
         )
 
+        # 6.10 Per-molecule loss weights from each label's uncertainty (training loss only;
+        # models.training.loss.sample_weighting, off unless enabled; scope checked before training)
+        from milia_pipeline.models.training.sample_weighting import resolve_sample_weighting
+
+        sample_weighting = resolve_sample_weighting(
+            training_config,
+            loss_fn=loss_fn,
+            task_type=task_type,
+            out_channels=model_info.get("out_channels"),
+            dataset_type=config.get("dataset_type"),
+            sample_graph=train_data[0] if len(train_data) > 0 else dataset[0],
+        )
+        run_info["loss_weighting"] = sample_weighting.record() if sample_weighting else None
+        if sample_weighting is not None:
+            logger.info(
+                f"Training loss weighted per molecule: 1/(σ² + {sample_weighting.additional_variance:g}) "
+                "(val_loss and metrics unweighted)"
+            )
+
         # 7. Create trainer with model_info for target selection
         trainer = Trainer(
             model=train_model,
@@ -4150,6 +4159,7 @@ def _run_standard_training(
             target_scaling=training_config.get("target_scaling", "standard"),
             # Histograms of the training inputs, which serving compares requests with
             record_input_reference=True,
+            sample_weighting=sample_weighting,
         )
 
         # 8. Check for checkpoint resume

@@ -2973,12 +2973,6 @@ class MoleculeDataConverter:
                         f"{dataset_config.dataset_type} molecule {molecule_index} missing uncertainty metadata despite being enabled"
                     )
 
-                use_weighting = uncertainty_config.get("use_for_loss_weighting", False)
-                if use_weighting and not hasattr(pyg_data, "uncertainty_weight"):
-                    self.logger.warning(
-                        f"{dataset_config.dataset_type} molecule {molecule_index} missing uncertainty_weight despite loss weighting enabled"
-                    )
-
             # Energy validation
             if hasattr(pyg_data, "y") and pyg_data.y is not None:
                 y_values = pyg_data.y

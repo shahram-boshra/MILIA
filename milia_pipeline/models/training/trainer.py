@@ -53,6 +53,7 @@ from milia_pipeline.models.post_training.conformal import (
     member_spread,
     recording_members,
 )
+from milia_pipeline.models.training.sample_weighting import SampleWeighting
 from milia_pipeline.models.training.target_scaling import (
     TARGET_SCALING_METHODS,
     fit_target_scaler,
@@ -193,6 +194,7 @@ class Trainer:
         calibration_alpha: float | None = DEFAULT_ALPHA,
         target_scaling: str | None = None,
         record_input_reference: bool = False,
+        sample_weighting: SampleWeighting | None = None,
     ):
         """
         Initialize trainer.
@@ -247,6 +249,10 @@ class Trainer:
                     with served requests.
             run_info: What the run records about itself (``collect_run_info`` in
                     ``training/run_info.py``); written to every checkpoint as ``run_info``.
+            sample_weighting: Per-molecule weights 1/(σ² + τ²) of the training loss
+                    (``training/sample_weighting.py``, resolved and scope-checked by
+                    ``resolve_sample_weighting``); ``val_loss`` and the metrics stay unweighted.
+                    ``None`` (default): unweighted.
         """
         self.model = model
         self.train_loader = train_loader
@@ -274,6 +280,8 @@ class Trainer:
 
         # What the run records about itself in every checkpoint (training/run_info.py)
         self.run_info = run_info
+        # Weights of the training loss (None: unweighted); never of val_loss or the metrics
+        self.sample_weighting = sample_weighting
         # Miscoverage level of the conformal intervals fitted after training (None: no calibration)
         self.calibration_alpha = calibration_alpha
         if target_scaling is not None and target_scaling not in TARGET_SCALING_METHODS:
@@ -634,8 +642,13 @@ class Trainer:
                         out = self._forward_pass(batch)
                         # Get appropriate target based on task type
                         target = self._target_like(out, self._get_target(batch))
-                        # Standardized targets (training split statistics) when configured
-                        loss = self._loss(out, scale_targets(target, self.target_scaler))
+                        # Standardized targets (training split statistics) when configured;
+                        # per-molecule weights when sample weighting is on (training only)
+                        loss = self._loss(
+                            out,
+                            scale_targets(target, self.target_scaler),
+                            weighted_batch=batch if self.sample_weighting is not None else None,
+                        )
 
                     # Scale loss for gradient accumulation
                     loss = loss / self.accumulate_grad_batches
@@ -1779,8 +1792,13 @@ class Trainer:
             return target.unsqueeze(-1)
         return target
 
-    def _loss(self, output: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    def _loss(
+        self, output: torch.Tensor, target: torch.Tensor, weighted_batch: Any = None
+    ) -> torch.Tensor:
         """The loss of ``output`` against ``target``, whose shapes must fit the task's kind.
+
+        With ``weighted_batch`` (training under ``sample_weighting``), the batch's per-molecule
+        weighted mean squared error (``SampleWeighting.loss``) instead of ``loss_fn``.
 
         - regression (graph, node, edge) and link prediction: equal shapes. PyTorch's
           element-wise losses broadcast operands of different shapes (with a warning), which
@@ -1824,6 +1842,8 @@ class Trainer:
                     f"{self._task_type}: the model output has shape {list(output.shape)} and "
                     f"the target {list(target.shape)} ({target.dtype}); {problem}"
                 )
+        if weighted_batch is not None and self.sample_weighting is not None:
+            return self.sample_weighting.loss(output, target, weighted_batch)
         return self.loss_fn(output, target)
 
     def _get_target(self, batch: Data | Batch) -> torch.Tensor:

@@ -99,6 +99,22 @@ MAX_UNCERTAINTY_THRESHOLD_DEPRECATION = (
 )
 
 
+# Loss-weighting keys of a dataset's uncertainty_handling section, which no training path ever read.
+# The decision to weight is a training setting (models.training.loss.sample_weighting); they are
+# never mapped onto it, so a copied `use_for_loss_weighting: true` cannot switch weighting on.
+DATASET_LOSS_WEIGHTING_KEYS = ("use_for_loss_weighting", "uncertainty_weighting")
+
+
+def dataset_loss_weighting_deprecation(key: str) -> str:
+    """The deprecation message of a loss-weighting key found in a dataset's uncertainty section."""
+    return (
+        f"uncertainty_handling.{key} (the dataset configuration) has no effect and will be removed "
+        f"in MILIA {REMOVAL_VERSION}: training never read it. Per-molecule loss weights from the "
+        "uncertainty are set with models.training.loss.sample_weighting "
+        "(enabled, strategy, additional_variance); remove this key."
+    )
+
+
 TRAIN_FINAL_MODEL_DEPRECATION = (
     "HPOManager.train_final_model() is deprecated and will be removed in MILIA "
     f"{REMOVAL_VERSION}: its checkpoint records no run information, target scaling, input "

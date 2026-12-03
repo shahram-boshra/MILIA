@@ -560,6 +560,16 @@ models:
       name: "mse"                        # Regression: mse, mae, huber, smooth_l1
                                          # Classification: cross_entropy, bce, focal
       params: {}                         # Loss-specific parameters
+      # Per-molecule weights from each label's uncertainty (datasets with one: DMC's std, Ha).
+      # Molecule i weighs 1/(σᵢ² + additional_variance) in the training loss, each batch a
+      # weighted mean; val_loss and every metric stay unweighted. Graph regression with one
+      # target and loss mse or rmse only (refused otherwise). additional_variance (label units
+      # squared, Ha² for DMC) keeps molecules with very small σ from dominating; 0 = pure
+      # inverse variance. Off by default: enabling it is a data decision.
+      sample_weighting:
+        enabled: false
+        strategy: "inverse_variance"
+        additional_variance: 0.0
 
     # Optimizer
     optimizer:

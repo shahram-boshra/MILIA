@@ -19,17 +19,15 @@ dmc_config:
   # URL to download the raw dataset file (can be .npz, .tar.gz, .zip, etc.)
   raw_data_download_url: https://zenodo.org/records/15442257/files/DMC.npz?download=1
 
-  # DMC uncertainty handling
+  # DMC uncertainty handling: each molecule's uncertainty is kept on its graph (`uncertainty`)
   uncertainty_handling:
-    # Field name containing uncertainties (typically 'std')
+    # Field holding each label's uncertainty: `std`, the statistical error bar of Etot, in
+    # Hartree (VQM24, Table III). Filtering by it: filter_config.dmc_uncertainty_filter;
+    # loss weighting by it: models.training.loss.sample_weighting (both opt-in)
     uncertainty_field_name: std
-    # Use uncertainties for loss weighting during training
-    use_for_loss_weighting: true
     # Deprecated (removed in 2.0.0): set filter_config.dmc_uncertainty_filter.max_uncertainty
     # (Hartree) instead; a value here still applies through that filter, with a warning
     max_uncertainty_threshold: null
-    # Uncertainty weighting strategy
-    uncertainty_weighting: "inverse_variance"  # Options: "inverse_variance", "uniform"
 
 
 
