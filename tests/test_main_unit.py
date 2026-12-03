@@ -2339,6 +2339,11 @@ class TestHPOTraining(unittest.TestCase):
 
         self.mock_config = {"models": {"hpo": {"enabled": True, "n_trials": 50, "timeout": 7200}}}
 
+        # The final model is trained by standard training (tested on its own); here it succeeds
+        final_training = patch("main._run_standard_training", return_value=0)
+        self.mock_final_training = final_training.start()
+        self.addCleanup(final_training.stop)
+
     def test_run_hpo_training_function_exists(self):
         """Test that _run_hpo_training function exists"""
         self.assertTrue(hasattr(main, "_run_hpo_training"))
@@ -2359,6 +2364,7 @@ class TestHPOTraining(unittest.TestCase):
         mock_manager = Mock()
         mock_manager.resume_study.return_value = {"learning_rate": 0.01}
         mock_manager.get_best_value.return_value = 0.1
+        mock_manager.best_params = {"optimizer.lr": 0.01}  # what the final model applies
         mock_manager_cls.return_value = mock_manager
         self.mock_args.resume_study = "prior_study"
 
@@ -2465,6 +2471,7 @@ class TestHPOTraining(unittest.TestCase):
                 mock_manager = Mock()
                 mock_manager.resume_study.return_value = {"learning_rate": 0.01}
                 mock_manager.get_best_value.return_value = 0.1
+                mock_manager.best_params = {"optimizer.lr": 0.01}  # what the final model applies
                 mock_manager_cls.return_value = mock_manager
                 self.mock_args.resume_study = "prior_study"
                 built = object()
@@ -2514,6 +2521,7 @@ class TestHPOTraining(unittest.TestCase):
         mock_manager = Mock()
         mock_manager.optimize.return_value = {"learning_rate": 0.01}
         mock_manager.get_best_params.return_value = {"learning_rate": 0.01}
+        mock_manager.best_params = {"optimizer.lr": 0.01}  # what the final model applies
         mock_manager.get_best_value.return_value = 0.1
         mock_manager.get_study_statistics.return_value = {
             "n_trials": 20,

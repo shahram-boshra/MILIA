@@ -4752,39 +4752,39 @@ def _run_hpo_training(
         # 11. Save HPO results
         _save_hpo_results(manager, best_params, args, logger, config)
 
-        # 12. Retrain final model with best hyperparameters
-        # Best Practice: After HPO, retrain with best params and save the model
-        # Reference: https://optuna.readthedocs.io/en/stable/tutorial/20_recipes/010_reuse_best_trial.html
-        # Implementation: Uses HPOManager.train_final_model() which leverages
-        # the refactored registries (LossRegistry, OptimizerRegistry, SchedulerRegistry)
-        # for DYNAMIC, PRODUCTION-READY, FUTURE-PROOF component creation.
+        # 12. The final model: standard training with the best parameters applied to a copy of the
+        # configuration, so its checkpoint records what any training records (run information,
+        # calibration, target scaling, featurization) and deploys as any training does. One training
+        # path: Optuna's "Re-use the best trial" recipe; Google's Rules of ML #32.
+        import copy
 
+        from milia_pipeline.models.deployment.settings import load_deployment_settings
+        from milia_pipeline.models.hpo.best_params import apply_best_params
+
+        final_config = copy.deepcopy(config)
+        final_config["models"] = apply_best_params(
+            models_config,
+            manager.best_params or {},
+            final_epochs=training_config.get("final_training_epochs"),
+        )
+        logger.info("=" * 60)
+        logger.info(
+            f"FINAL MODEL: standard training with the best parameters {manager.best_params}"
+        )
         try:
-            # Create callbacks (main.py responsibility - uses config for paths)
-            callbacks = _create_callbacks(training_config, logger, config=config)
-
-            # Train final model using HPOManager method
-            # This uses the refactored registries with automatic parameter filtering
-            model, final_trainer, final_results = manager.train_final_model(
-                dataset=dataset,
-                model_name=model_name,
-                base_hyperparameters=base_hyperparameters,
-                training_config=training_config,
-                callbacks=callbacks,
-                config_dict=models_config,
+            final_deployment = load_deployment_settings(final_config["models"].get("deployment"))
+        except ConfigurationError as exc:
+            logger.error(str(exc))
+            return 1
+        status = _run_standard_training(
+            args, logger, dataset, final_config, deployment_settings=final_deployment
+        )
+        if status != 0:
+            logger.error(
+                "Final model training failed; the HPO results are saved (best_params.json). "
+                "Retrain with --train after setting the best parameters in configs/models.yaml."
             )
-
-            # Save final training results (main.py responsibility - uses config for paths)
-            _save_training_results(final_trainer, final_results, args, logger, config)
-
-            logger.info(f"Final model best_val_loss: {final_results.get('best_val_loss', 'N/A')}")
-            logger.info("✅ Final model trained and saved successfully!")
-
-        except Exception as e:
-            logger.warning(f"Final model training failed: {e}")
-            logger.warning(
-                "HPO results were saved successfully. You can manually retrain with best_params.json"
-            )
+            return status
 
         logger.info("✅ HPO completed successfully!")
         return 0

@@ -90,6 +90,15 @@ def training_key_deprecation(key: str) -> str:
     )
 
 
+TRAIN_FINAL_MODEL_DEPRECATION = (
+    "HPOManager.train_final_model() is deprecated and will be removed in MILIA "
+    f"{REMOVAL_VERSION}: its checkpoint records no run information, target scaling, input "
+    "reference or featurization, so it cannot be served as trained. Train the final model through standard "
+    "training: `milia --train --hpo`, or apply the study's best parameters to the configuration "
+    "(milia_pipeline.models.hpo.best_params.apply_best_params) and run `milia --train`."
+)
+
+
 TORCHSCRIPT_DEPRECATION = (
     "{api} uses TorchScript, which is deprecated in MILIA and will be removed in "
     f"MILIA {REMOVAL_VERSION}. PyTorch has deprecated TorchScript (torch.jit) in favour of "

@@ -331,7 +331,8 @@ def _worker_run(
     worker_index, resume_study=None, finalize=False, return_saves=False, return_logger=False
 ):
     """Run main._run_hpo_training with a mocked manager; return (manager class mock, manager mock)
-    and, with ``return_saves``, the mocks of the results writer and of the final-model writer."""
+    and, with ``return_saves``, the mocks of the results writer and of the final model's training
+    (standard training with the best parameters)."""
     import main
 
     args = Mock()
@@ -343,7 +344,7 @@ def _worker_run(
     manager.resume_study.return_value = {"lr": 0.01}
     manager.optimize.return_value = {"lr": 0.01}
     manager.get_best_value.return_value = 0.1
-    manager.train_final_model.return_value = (Mock(), Mock(), {"best_val_loss": 0.2})
+    manager.best_params = {"optimizer.lr": 0.01}
     study = StudyConfig(study_name="shared", storage="postgresql://h/db")
     logger = Mock()
     with (
@@ -351,7 +352,7 @@ def _worker_run(
         patch("main.HPOManager", return_value=manager) as manager_cls,
         patch("main._save_hpo_results") as save_results,
         patch("main._create_callbacks", return_value=[]),
-        patch("main._save_training_results") as save_model,
+        patch("main._run_standard_training", return_value=0) as save_model,
     ):
         hpo_config_cls.from_dict.return_value = Mock(n_trials=4, study=study)
         assert main._run_hpo_training(args, logger, Mock(), {"models": {"hpo": {}}}) == 0
@@ -381,8 +382,10 @@ class TestMainWorker:
         manager.optimize.assert_called_once()
         manager.resume_study.assert_not_called()
         save_results.assert_called_once()
-        manager.train_final_model.assert_called_once()
+        manager.train_final_model.assert_not_called()  # the final model: standard training
         save_model.assert_called_once()
+        final_models = save_model.call_args.args[3]["models"]
+        assert final_models["training"]["optimizer"]["params"]["lr"] == 0.01
 
 
 @pytest.mark.contract
@@ -405,7 +408,7 @@ class TestWorkerLifecycle:
         assert manager.resume_study.call_args.args[:2] == ("shared", "postgresql://h/db")
         assert manager.resume_study.call_args.kwargs["additional_trials"] == 0
         save_results.assert_called_once()
-        manager.train_final_model.assert_called_once()
+        manager.train_final_model.assert_not_called()
         save_model.assert_called_once()
 
     def test_finalize_uses_named_study(self):

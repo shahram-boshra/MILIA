@@ -533,7 +533,7 @@ def test_main_reports_the_selected_pareto_trial():
     manager.optimize.return_value = {"lr": 0.01}
     manager.get_study_statistics.return_value = {"best_trial_number": 3, "pareto_front_size": 2}
     manager.backend.get_best_values.return_value = [0.25, 1234.0]
-    manager.train_final_model.return_value = (MagicMock(), MagicMock(), {})
+    manager.best_params = {"optimizer.lr": 0.01}
     study = StudyConfig(
         objectives=(ObjectiveConfig(metric="val_mae"), ObjectiveConfig(metric="n_parameters"))
     )
@@ -542,8 +542,7 @@ def test_main_reports_the_selected_pareto_trial():
         patch("main.HPOConfig") as hpo_config_cls,
         patch("main.HPOManager", return_value=manager),
         patch("main._save_hpo_results"),
-        patch("main._create_callbacks", return_value=[]),
-        patch("main._save_training_results"),
+        patch("main._run_standard_training", return_value=0),  # the final model
     ):
         hpo_config_cls.from_dict.return_value = MagicMock(n_trials=4, study=study)
         assert main._run_hpo_training(args, logger, MagicMock(), {"models": {"hpo": {}}}) == 0

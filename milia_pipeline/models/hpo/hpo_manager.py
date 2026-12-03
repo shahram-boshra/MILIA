@@ -1745,6 +1745,12 @@ class HPOManager:
         """
         Train final model with best hyperparameters found during HPO.
 
+        .. deprecated::
+            A second training path: its checkpoint records no run information, target scaling,
+            input reference or featurization, so it cannot be served as trained. ``milia --train
+            --hpo`` trains the final model through standard training
+            (``milia_pipeline.models.hpo.best_params.apply_best_params``). Removed in 2.0.0.
+
         This method implements the Optuna best practice of retraining with
         best parameters after hyperparameter optimization completes.
 
@@ -1785,6 +1791,13 @@ class HPOManager:
             ... )
             >>> print(f"Final val_loss: {results['val_loss']}")
         """
+        from milia_pipeline.models._deprecations import (
+            TRAIN_FINAL_MODEL_DEPRECATION,
+            warn_deprecated,
+        )
+
+        warn_deprecated(TRAIN_FINAL_MODEL_DEPRECATION)
+
         # Validate state
         if self.best_params is None:
             raise HPOError(

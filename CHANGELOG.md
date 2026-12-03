@@ -374,6 +374,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deprecated
 
+- `HPOManager.train_final_model()`: a second training path whose checkpoint records no run information, target
+  scaling, input reference or featurization. It emits a `FutureWarning` and will be removed in 2.0.0; train the final model with
+  `milia --train --hpo`, or apply the best parameters with `apply_best_params` and run `milia --train`.
 - A relative transform or descriptor `plugin_paths` entry that exists only under its former base (the working directory
   for transform plugins, the directory holding the package for descriptor plugins) is still used, with a
   `DeprecationWarning` naming the configuration root; from 2.0.0 relative paths resolve against the configuration root
@@ -441,6 +444,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unused dependency).
 
 ### Fixed
+
+- An HPO study's final model (`--train --hpo`, `--hpo-finalize`) is trained by standard training with the study's best
+  parameters applied to a copy of the configuration (`milia_pipeline.models.hpo.best_params.apply_best_params`:
+  `hyperparameters.*` → `models.hyperparameters`, `optimizer.*`/`scheduler.*`/`loss.*` → the section's `params` under
+  `models.training`, `training.*` → `models.training`; `final_training_epochs` → the epochs). Its checkpoint had no
+  run information, target scaling, input reference or featurization record (`explicit_hydrogens`, `input_filters`,
+  `input_transforms`, `molecule_creation`, `qm_input_*`, `structural_features_config`), and packaging it succeeded, so
+  it could be served without lineage and with other featurization than training's. It now records what any training
+  records and, with `models.deployment.enabled`, deploys as any training does. A failed final training fails the run
+  (it was a warning and exit 0); a best parameter of a category standard training does not read is refused.
 
 - A molecule without bonds (a single atom such as `O` without explicit hydrogens, or a salt of free ions) batches with
   bonded molecules. It had no `edge_attr` while bonded molecules had one, so collation failed (`KeyError: 'edge_attr'`):
