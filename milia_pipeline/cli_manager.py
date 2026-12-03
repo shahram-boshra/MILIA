@@ -143,8 +143,16 @@ from milia_pipeline.config.config_accessors import (
 )
 
 # Configuration system
+from milia_pipeline.config.config_constants import clear_configuration_constants
 from milia_pipeline.config.config_loader import load_config, set_config_path
-from milia_pipeline.models._deprecations import BUILDER_TYPE_DEPRECATION, warn_deprecated
+from milia_pipeline.models._deprecations import (
+    BUILDER_TYPE_DEPRECATION,
+    NO_EFFECT_FLAGS,
+    TRAINING_KEYS_IN_HYPERPARAMETERS,
+    no_effect_flag_deprecation,
+    training_key_deprecation,
+    warn_deprecated,
+)
 from milia_pipeline.path_resolution import InputPathNotFoundError, resolve_input_path
 
 # Validation system
@@ -962,13 +970,13 @@ class CLIManager:
         handlers.add_argument(
             "--handler-strict-validation",
             action="store_true",
-            help="Enable strict handler validation (fail on warnings)",
+            help="Deprecated: has no effect; removed in 2.0.0. Use --validate-handlers",
         )
 
         handlers.add_argument(
             "--handler-compatibility-check",
             action="store_true",
-            help="Check handler compatibility with dataset and transforms",
+            help="Deprecated: has no effect; removed in 2.0.0. Use --validate-handlers",
         )
 
         handlers.add_argument(
@@ -1085,13 +1093,15 @@ class CLIManager:
         )
 
         advanced.add_argument(
-            "--debug-handlers", action="store_true", help="Enable detailed handler debugging output"
+            "--debug-handlers",
+            action="store_true",
+            help="Deprecated: has no effect; removed in 2.0.0. Use --log-level DEBUG",
         )
 
         advanced.add_argument(
             "--debug-transforms",
             action="store_true",
-            help="Enable detailed transform debugging output",
+            help="Deprecated: has no effect; removed in 2.0.0. Use --log-level DEBUG",
         )
 
     def _add_preprocessing_arguments(self, parser: argparse.ArgumentParser) -> None:
@@ -1243,7 +1253,7 @@ class CLIManager:
         descriptor.add_argument(
             "--descriptor-mode",
             choices=["explicit", "category", "all"],
-            help="Descriptor selection mode (explicit/category/all)",
+            help="Deprecated: has no effect; removed in 2.0.0. Use --descriptor-categories",
         )
 
         descriptor.add_argument(
@@ -1257,7 +1267,7 @@ class CLIManager:
                 "drug_likeness",
                 "fragments",
             ],
-            help="Descriptor categories to calculate (for category mode)",
+            help="Descriptor categories to calculate (overrides molecular_descriptors.categories)",
         )
 
         descriptor.add_argument(
@@ -1275,7 +1285,7 @@ class CLIManager:
         descriptor.add_argument(
             "--descriptor-stats",
             action="store_true",
-            help="Show descriptor calculation statistics after processing",
+            help="Deprecated: has no effect; removed in 2.0.0. Use --validate-descriptors",
         )
 
     def _add_training_arguments(self, parser: argparse.ArgumentParser) -> None:
@@ -1414,17 +1424,17 @@ class CLIManager:
         training.add_argument(
             "--ensemble-strategy",
             type=str,
-            default="parallel",
+            default=None,
             choices=["parallel", "sequential", "hierarchical"],
-            help="Ensemble composition strategy",
+            help="Ensemble composition strategy (overrides models.ensemble.strategy)",
         )
 
         training.add_argument(
             "--fusion-method",
             type=str,
-            default="weighted",
+            default=None,
             choices=["mean", "weighted", "attention", "voting"],
-            help="Ensemble output fusion method",
+            help="Ensemble output fusion method (overrides models.ensemble.fusion.method)",
         )
 
         # =================================================================
@@ -1816,6 +1826,11 @@ For more information, see: https://docs.example.com/milia-cli
         # Validate arguments
         self._validate_arguments(parsed_args)
 
+        # A flag that never had an effect still parses until 2.0.0 and says so when used
+        for dest in NO_EFFECT_FLAGS:
+            if getattr(parsed_args, dest, None):
+                warn_deprecated(no_effect_flag_deprecation(dest))
+
         return parsed_args
 
     def _process_arguments(self, args: argparse.Namespace) -> argparse.Namespace:
@@ -1945,6 +1960,13 @@ For more information, see: https://docs.example.com/milia-cli
         if args.chunk_size < 100 or args.chunk_size > 50000:
             raise CLIValidationError(
                 f"Invalid chunk size: {args.chunk_size}. Must be between 100 and 50000."
+            )
+
+        if getattr(args, "enable_descriptors", False) and getattr(
+            args, "disable_descriptors", False
+        ):
+            raise CLIValidationError(
+                "Use either --enable-descriptors or --disable-descriptors, not both."
             )
 
         # Validate test limit
@@ -2267,6 +2289,12 @@ For more information, see: https://docs.example.com/milia-cli
         except Exception as e:
             raise CLIValidationError(f"Failed to apply command-line arguments: {e}") from e
 
+        # Training settings under models.hyperparameters are read by no training path
+        hyperparameters = (self.config.get("models") or {}).get("hyperparameters") or {}
+        for key in TRAINING_KEYS_IN_HYPERPARAMETERS:
+            if key in hyperparameters:
+                warn_deprecated(training_key_deprecation(key))
+
         return self.config
 
     def _apply_cli_overrides(self, args: argparse.Namespace) -> None:
@@ -2276,22 +2304,67 @@ For more information, see: https://docs.example.com/milia-cli
         Args:
             args: Parsed CLI arguments
         """
-        # Override root directory
+        # Each override writes the key its reader reads (a flag precedes the configuration files).
+        # The working root: every mode's paths (raw, processed, checkpoints) derive from it
         if args.root_dir:
-            self.config["dataset_root_dir"] = args.root_dir
+            self.config.setdefault("global_paths", {})["working_root_dir"] = args.root_dir
 
-        # Override filters
+        # Filters (filter_config, read by create_filter_config_from_global)
         if args.no_filters:
-            self.config["filters"] = {}
+            self.config["filter_config"] = {}
         else:
+            filters = self.config.setdefault("filter_config", {})
             if args.max_atoms is not None:
-                self.config.setdefault("filters", {})["max_atoms"] = args.max_atoms
+                filters["max_atoms"] = args.max_atoms
             if args.min_atoms is not None:
-                self.config.setdefault("filters", {})["min_atoms"] = args.min_atoms
+                filters["min_atoms"] = args.min_atoms
+            if args.max_uncertainty is not None:
+                filters.setdefault("dmc_uncertainty_filter", {})["max_uncertainty"] = (
+                    args.max_uncertainty
+                )
 
-        # Override test limit
+        # Test limit (data_config.common_settings, read by create_processing_config_from_global)
         if args.test_limit is not None:
-            self.config.setdefault("processing", {})["test_molecule_limit"] = args.test_limit
+            self.config.setdefault("data_config", {}).setdefault("common_settings", {})[
+                "test_molecule_limit"
+            ] = args.test_limit
+
+        # Descriptors (molecular_descriptors, read by get_descriptor_config/get_selected_descriptors)
+        if getattr(args, "enable_descriptors", False) or getattr(
+            args, "disable_descriptors", False
+        ):
+            self.config.setdefault("molecular_descriptors", {})["enabled"] = bool(
+                args.enable_descriptors
+            )
+        if getattr(args, "descriptor_categories", None):
+            categories = self.config.setdefault("molecular_descriptors", {}).get("categories") or {}
+            unknown = sorted(set(args.descriptor_categories) - set(categories))
+            if unknown:
+                raise CLIValidationError(
+                    f"--descriptor-categories {', '.join(unknown)}: no such category in "
+                    "molecular_descriptors.categories (configs/descriptors.yaml); configured: "
+                    f"{', '.join(sorted(categories)) or 'none'}"
+                )
+            for name, category in categories.items():
+                if isinstance(category, dict):
+                    category["enabled"] = name in args.descriptor_categories
+            descriptors = self.config["molecular_descriptors"]
+            if "default_categories" in descriptors:  # the explicit list wins over the flags above
+                descriptors["default_categories"] = list(args.descriptor_categories)
+
+        # Ensemble composition (models.ensemble; main applies the same flags to --ensemble-config)
+        if getattr(args, "ensemble_strategy", None) is not None:
+            self.config.setdefault("models", {}).setdefault("ensemble", {})["strategy"] = (
+                args.ensemble_strategy
+            )
+        if getattr(args, "fusion_method", None) is not None:
+            ensemble = self.config.setdefault("models", {}).setdefault("ensemble", {})
+            if not isinstance(ensemble.get("fusion"), dict):
+                ensemble["fusion"] = {}
+            ensemble["fusion"]["method"] = args.fusion_method
+
+        # Constants derived from the configuration (paths, file names) follow the overrides
+        clear_configuration_constants()
 
         # Override experimental setup
         if args.experimental_setup:

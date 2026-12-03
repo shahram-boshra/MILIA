@@ -966,9 +966,8 @@ class TestCLIConfigLoadingSmoke:
     def test_cli_override_root_dir(self, minimal_config_yaml_path):
         """--root-dir CLI override is applied to config.
 
-        Evidence: cli_manager.py _apply_cli_overrides() (line 2119):
-            if args.root_dir:
-                self.config['dataset_root_dir'] = args.root_dir
+        Evidence: cli_manager.py _apply_cli_overrides(): --root-dir writes the working root
+        every mode reads, global_paths.working_root_dir.
         """
         import argparse
 
@@ -995,7 +994,7 @@ class TestCLIConfigLoadingSmoke:
 
         try:
             config = cli.load_and_merge_config(args)
-            assert config.get("dataset_root_dir") == "/tmp/custom_root"
+            assert config["global_paths"]["working_root_dir"] == "/tmp/custom_root"
         except CLIValidationError:
             pass
         finally:

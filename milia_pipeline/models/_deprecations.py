@@ -38,6 +38,58 @@ BUILDER_TYPE_DEPRECATION = (
 )
 
 
+# Command-line flags that were accepted but never read: each keeps being accepted until 2.0.0
+# and warns when used (SemVer: a removal waits for the next major release; Kubernetes deprecation
+# policy rule #6: a deprecated CLI element warns when used). The text says what to do instead.
+NO_EFFECT_FLAGS: dict[str, tuple[str, str]] = {
+    "handler_strict_validation": (
+        "--handler-strict-validation",
+        "Use --validate-handlers to validate the handler configuration before processing.",
+    ),
+    "handler_compatibility_check": (
+        "--handler-compatibility-check",
+        "Use --validate-handlers to validate the handler configuration before processing.",
+    ),
+    "debug_handlers": ("--debug-handlers", "Use --log-level DEBUG for detailed output."),
+    "debug_transforms": ("--debug-transforms", "Use --log-level DEBUG for detailed output."),
+    "descriptor_mode": (
+        "--descriptor-mode",
+        "Select descriptors with --descriptor-categories or molecular_descriptors.categories "
+        "in configs/descriptors.yaml.",
+    ),
+    "descriptor_stats": (
+        "--descriptor-stats",
+        "Use --list-descriptors or --validate-descriptors to inspect the descriptor setup.",
+    ),
+}
+
+
+def no_effect_flag_deprecation(dest: str) -> str:
+    """The deprecation message of a flag in :data:`NO_EFFECT_FLAGS`."""
+    flag, instead = NO_EFFECT_FLAGS[dest]
+    return f"{flag} has no effect and will be removed in MILIA {REMOVAL_VERSION}. {instead}"
+
+
+# Training settings written under models.hyperparameters, which no training path reads: training
+# reads models.training (the model's hyperparameters and the trainer's settings are separate
+# sections). Such a configuration still loads until 2.0.0 and warns.
+TRAINING_KEYS_IN_HYPERPARAMETERS: dict[str, str] = {
+    "epochs": "models.training.epochs",
+    "batch_size": "models.training.batch_size",
+    "learning_rate": "models.training.optimizer.params.lr",
+    "weight_decay": "models.training.optimizer.params.weight_decay",
+}
+
+
+def training_key_deprecation(key: str) -> str:
+    """The deprecation message of a training key found under ``models.hyperparameters``."""
+    return (
+        f"models.hyperparameters.{key} has no effect: training reads "
+        f"{TRAINING_KEYS_IN_HYPERPARAMETERS[key]}. Move it there; from MILIA {REMOVAL_VERSION} "
+        "this configuration is refused."
+    )
+
+
 TORCHSCRIPT_DEPRECATION = (
     "{api} uses TorchScript, which is deprecated in MILIA and will be removed in "
     f"MILIA {REMOVAL_VERSION}. PyTorch has deprecated TorchScript (torch.jit) in favour of "

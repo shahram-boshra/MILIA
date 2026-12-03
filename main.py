@@ -3933,14 +3933,7 @@ def _run_standard_training(
             )
         elif mode == "ensemble":
             # Ensemble mode
-            ensemble_config_path = getattr(args, "ensemble_config", None)
-            if ensemble_config_path:
-                import yaml
-
-                with open(ensemble_config_path) as f:
-                    ensemble_config = yaml.safe_load(f)
-            else:
-                ensemble_config = models_config.get("ensemble", {})
+            ensemble_config = _ensemble_config(args, models_config)
 
             # Use train_data[0] as sample (after task-specific data prep)
             sample_data = train_data[0] if len(train_data) > 0 else dataset[0]
@@ -4388,6 +4381,31 @@ def _deploy_after_training(
     return 0
 
 
+def _ensemble_config(args, models_config: dict) -> dict:
+    """The ensemble configuration of this run.
+
+    --ensemble-config's file, else models.ensemble; --ensemble-strategy and --fusion-method
+    override either (a command-line flag precedes a configuration file).
+    """
+    path = getattr(args, "ensemble_config", None)
+    if path:
+        import yaml
+
+        with open(path) as f:
+            ensemble_config = yaml.safe_load(f) or {}
+        logger.info(f"Loaded ensemble config from: {path}")
+    else:
+        ensemble_config = models_config.get("ensemble", {})
+        logger.info("Using ensemble config from models.ensemble")
+    if getattr(args, "ensemble_strategy", None) is not None:
+        ensemble_config["strategy"] = args.ensemble_strategy
+    if getattr(args, "fusion_method", None) is not None:
+        if not isinstance(ensemble_config.get("fusion"), dict):
+            ensemble_config["fusion"] = {}
+        ensemble_config["fusion"]["method"] = args.fusion_method
+    return ensemble_config
+
+
 def _cli_override(args: argparse.Namespace, name: str, fallback: Any) -> Any:
     """Resolve one HPO setting with CLI > YAML > built-in default precedence (P1-3a / F14).
 
@@ -4609,16 +4627,7 @@ def _run_hpo_training(
         # Pattern: Mirrors _run_standard_training() lines 2957-2970
         if mode == "ensemble":
             # Load ensemble configuration from CLI arg or config.yaml
-            ensemble_config_path = getattr(args, "ensemble_config", None)
-            if ensemble_config_path:
-                import yaml
-
-                with open(ensemble_config_path) as f:
-                    ensemble_config = yaml.safe_load(f)
-                logger.info(f"Loaded ensemble config from: {ensemble_config_path}")
-            else:
-                ensemble_config = models_config.get("ensemble", {})
-                logger.info("Using ensemble config from config.yaml")
+            ensemble_config = _ensemble_config(args, models_config)
 
             if not ensemble_config:
                 raise HPOError(

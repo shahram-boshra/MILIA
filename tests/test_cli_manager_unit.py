@@ -1063,7 +1063,7 @@ class TestConfigurationLoadingAndMerging(unittest.TestCase):
 
         config = self.cli.load_and_merge_config(args)
 
-        self.assertEqual(config["dataset_root_dir"], "/custom/path")
+        self.assertEqual(config["global_paths"]["working_root_dir"], "/custom/path")
 
     @patch("milia_pipeline.cli_manager.load_config")
     def test_load_and_merge_config_with_force_reload(self, mock_load_config):
@@ -1511,7 +1511,7 @@ class TestComprehensiveIntegration(unittest.TestCase):
         # Assertions
         self.assertEqual(args.root_dir, "/test/path")
         self.assertEqual(args.chunk_size, 5000)
-        self.assertEqual(config["dataset_root_dir"], "/test/path")
+        self.assertEqual(config["global_paths"]["working_root_dir"], "/test/path")
         self.assertTrue(result)
 
     @patch("milia_pipeline.cli_manager.PluginRegistry", MockPluginRegistry)
@@ -1877,9 +1877,9 @@ class TestTrainingSystemArguments(unittest.TestCase):
             self.assertEqual(args.ensemble_strategy, strategy)
 
     def test_parse_ensemble_strategy_default(self):
-        """Test --ensemble-strategy default is 'parallel'"""
+        """Test --ensemble-strategy has no default (the configuration's strategy applies)"""
         args = self._parse_only([])
-        self.assertEqual(args.ensemble_strategy, "parallel")
+        self.assertIsNone(args.ensemble_strategy)  # absent: models.ensemble.strategy applies
 
     def test_parse_ensemble_strategy_invalid_rejected(self):
         """Test that invalid --ensemble-strategy values are rejected"""
@@ -1893,9 +1893,9 @@ class TestTrainingSystemArguments(unittest.TestCase):
             self.assertEqual(args.fusion_method, method)
 
     def test_parse_fusion_method_default(self):
-        """Test --fusion-method default is 'weighted'"""
+        """Test --fusion-method has no default (the configuration's method applies)"""
         args = self._parse_only([])
-        self.assertEqual(args.fusion_method, "weighted")
+        self.assertIsNone(args.fusion_method)  # absent: models.ensemble.fusion.method applies
 
     def test_parse_fusion_method_invalid_rejected(self):
         """Test that invalid --fusion-method values are rejected"""
@@ -3152,7 +3152,7 @@ class TestPhase7BackwardCompatibility(unittest.TestCase):
 
         config = self.cli.load_and_merge_config(args)
 
-        self.assertEqual(config["dataset_root_dir"], "/custom/path")
+        self.assertEqual(config["global_paths"]["working_root_dir"], "/custom/path")
         self.assertIn("transformations", config)
 
     @patch.object(

@@ -481,11 +481,8 @@ models:
     # discriminator_hidden_channels: 64   # Default: 2 * out_channels
     # discriminator_out_channels: 32      # Default: same as out_channels
 
-    # Training
-    learning_rate: 0.001
-    weight_decay: 0.0001
-    batch_size: 8                         # LOW RESOURCE
-    epochs: 3                             # LOW RESOURCE
+    # Training settings (epochs, batch size, learning rate, weight decay) live in
+    # models.training below: training reads them there, not here.
 
     # GCN-specific (for encoder)
     add_self_loops: true
@@ -540,6 +537,9 @@ models:
     # random_seed below): the same code, data and configuration then give the same model on the
     # same platform. null: a seed is drawn; either way it is recorded in run_info.training_seed.
     seed: 42
+    epochs: 3                            # LOW RESOURCE (--epochs overrides)
+    batch_size: 8                        # LOW RESOURCE (--batch-size overrides)
+    # Learning rate and weight decay: optimizer.params below (--learning-rate overrides lr)
     # Data Splitting
     data_split:
       method: "random"                   # random, stratified, temporal, scaffold

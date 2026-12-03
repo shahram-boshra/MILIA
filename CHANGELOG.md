@@ -374,6 +374,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deprecated
 
+- Six command-line flags that were accepted but never read: `--handler-strict-validation`,
+  `--handler-compatibility-check` (use `--validate-handlers`), `--debug-handlers`, `--debug-transforms` (use
+  `--log-level DEBUG`), `--descriptor-mode` (use `--descriptor-categories` or `molecular_descriptors.categories`) and
+  `--descriptor-stats` (use `--list-descriptors` or `--validate-descriptors`). Each still parses, emits a
+  `FutureWarning` that says what to use instead, and will be removed in 2.0.0.
+- Training settings under `models.hyperparameters` (`epochs`, `batch_size`, `learning_rate`, `weight_decay`): no
+  training path reads them. A configuration that has them still loads and warns, naming the key training reads
+  (`models.training.epochs`, `models.training.batch_size`, `models.training.optimizer.params.lr`,
+  `models.training.optimizer.params.weight_decay`); from 2.0.0 it is refused.
+
 - The `mulliken_charge` atom feature name, `add_structural_features(mulliken_charges=...)`, the
   `structural_feature_integration.pass_mulliken_charges` key and `should_pass_mulliken_charges_to_structural_features`
   emit a `FutureWarning` and will be removed in 2.0.0. Each still works and maps to its replacement:
@@ -427,6 +437,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unused dependency).
 
 ### Fixed
+
+- Training uses the shipped epoch count and batch size. `configs/models.yaml` set `epochs: 3` and `batch_size: 8`
+  under `models.hyperparameters`, which no training path reads, so a run without `--epochs` trained up to 100
+  epochs with batch size 32 (the code defaults). The two settings now live in `models.training`, where training
+  reads them; `learning_rate` and `weight_decay` are `models.training.optimizer.params` (unchanged values).
+- Command-line overrides write the setting their reader reads: `--max-atoms`, `--min-atoms`, `--max-uncertainty`
+  and `--no-filters` write `filter_config` (they wrote an unread `filters` key, while the log listed them as active
+  filters); `--test-limit` writes `data_config.common_settings.test_molecule_limit`; `--root-dir` writes
+  `global_paths.working_root_dir`, so processing, training and prediction use the same root (training and prediction
+  ignored it). `--enable-descriptors`/`--disable-descriptors` (`molecular_descriptors.enabled`),
+  `--descriptor-categories` (the enabled `molecular_descriptors.categories`; a category not configured is refused),
+  `--ensemble-strategy` (`models.ensemble.strategy`) and `--fusion-method` (`models.ensemble.fusion.method`, also over
+  `--ensemble-config`'s file) take effect; they were accepted and never read. A contract test sets each override and
+  reads it back through the pipeline's accessor, and every parser flag is read or deprecated.
 
 - EdgeCNN and NeuralFingerprint (and LightGCN) build with the shipped configuration. `configs/models.yaml`'s shared
   `add_self_loops` and `normalize` are GCNConv parameters; a hand-written table forwarded them through `**kwargs` to
