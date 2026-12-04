@@ -568,13 +568,14 @@ class TestAWSDeploymentStrategy:
         assert strategy.is_deployed is True
 
     def test_deploy_without_boto3_raises_error(self, aws_config, temp_dir):
-        """Test deploy raises error when boto3 is not available."""
+        """Test deploy raises error when boto3 and sagemaker are not available."""
         strategy = AWSDeploymentStrategy(aws_config, verbose=False)
 
-        # Mock the import to fail
+        # A None entry in sys.modules makes a module unimportable ("The import system", module
+        # cache) and importlib.util.find_spec return None for it; builtins.__import__ is not
+        # patched, which would also break imports the interpreter and pytest make meanwhile
         with (
-            patch.dict(sys.modules, {"boto3": None}),
-            patch("builtins.__import__", side_effect=ImportError("No module named 'boto3'")),
+            patch.dict(sys.modules, {"boto3": None, "sagemaker": None}),
             pytest.raises(DeploymentError, match="AWS deployment requires"),
         ):
             strategy.deploy(temp_dir)
