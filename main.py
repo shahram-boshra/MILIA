@@ -4121,6 +4121,9 @@ def _run_standard_training(
 
         # 6.10 Per-molecule loss weights from each label's uncertainty (training loss only;
         # models.training.loss.sample_weighting, off unless enabled; scope checked before training)
+        from milia_pipeline.models.training.components import (
+            target_scaling as training_target_scaling,
+        )
         from milia_pipeline.models.training.sample_weighting import resolve_sample_weighting
 
         sample_weighting = resolve_sample_weighting(
@@ -4156,7 +4159,7 @@ def _run_standard_training(
             # Split conformal intervals of the best checkpoint (regression; null: none)
             calibration_alpha=models_config.get("evaluation", {}).get("calibration_alpha", 0.1),
             # Regression targets standardized with training-split statistics (null: none)
-            target_scaling=training_config.get("target_scaling", "standard"),
+            target_scaling=training_target_scaling(training_config),
             # Histograms of the training inputs, which serving compares requests with
             record_input_reference=True,
             sample_weighting=sample_weighting,
@@ -4957,20 +4960,10 @@ def _get_loss_function(training_config: dict, task_type: str | None = None):
             f"LossRegistry not available. Import error: {MODELS_TRAINING_IMPORT_ERROR}"
         )
 
-    # Extract configuration
-    loss_config = training_config.get("loss", {})
-    loss_name = loss_config.get("name", None)  # None triggers auto-selection
-    loss_params = loss_config.get("params", {})
+    # The one construction of every job (standard training, HPO trials): training/components.py
+    from milia_pipeline.models.training.components import build_loss
 
-    # Convert empty string to None for consistent auto-selection behavior
-    if loss_name == "":
-        loss_name = None
-
-    # Delegate to LossRegistry
-    # Registry handles: task-aware selection, compatibility checking, parameter filtering
-    return LossRegistry.get_loss_for_task(
-        task_type=task_type or "", name=loss_name, params=loss_params
-    )
+    return build_loss(training_config, task_type)
 
 
 def _get_optimizer(model, training_config: dict):
@@ -5006,16 +4999,10 @@ def _get_optimizer(model, training_config: dict):
             f"OptimizerRegistry not available. Import error: {MODELS_TRAINING_IMPORT_ERROR}"
         )
 
-    # Extract configuration
-    opt_config = training_config.get("optimizer", {})
-    opt_name = opt_config.get("name", "adam").lower()
-    params = opt_config.get("params", {})
+    # The one construction of every job (standard training, HPO trials): training/components.py
+    from milia_pipeline.models.training.components import build_optimizer
 
-    # Delegate to OptimizerRegistry
-    # Registry handles: parameter merging, filtering, validation, instantiation
-    return OptimizerRegistry.get_optimizer(
-        name=opt_name, model_parameters=model.parameters(), params=params
-    )
+    return build_optimizer(model, training_config)
 
 
 def _get_scheduler(optimizer, training_config: dict):
@@ -5059,13 +5046,10 @@ def _get_scheduler(optimizer, training_config: dict):
             f"SchedulerRegistry not available. Import error: {MODELS_TRAINING_IMPORT_ERROR}"
         )
 
-    # Extract scheduler name and params
-    sched_name = sched_config.get("name", "reduce_on_plateau").lower()
-    params = sched_config.get("params", {})
+    # The one construction of every job (standard training, HPO trials): training/components.py
+    from milia_pipeline.models.training.components import build_scheduler
 
-    # Delegate to SchedulerRegistry
-    # Registry handles: parameter merging, filtering, validation, instantiation
-    return SchedulerRegistry.get_scheduler(name=sched_name, optimizer=optimizer, params=params)
+    return build_scheduler(optimizer, training_config)
 
 
 def _save_training_results(trainer, results: dict, args, logger, config: dict):

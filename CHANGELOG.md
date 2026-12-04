@@ -454,6 +454,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- HPO trials train as standard training and the final model do. A trial used `adam` whatever
+  `models.training.optimizer.name` said, a scheduler only when a scheduler parameter was searched (always
+  `reduce_on_plateau`), the task's default loss whatever `models.training.loss.name` said, no target scaling and no
+  sample weighting, and sorted searched parameters by fixed name lists (a searched `loss.delta` became a model
+  hyperparameter); cross-validation folds also built their model without the target selection, so they trained and
+  were scored on every target column. Now a trial's configuration is the run's `models` section with the trial's
+  parameters applied by category (as the final model's), and the loss, optimizer, scheduler, target scaling and
+  sample weighting are built from it by `milia_pipeline.models.training.components`, the builders standard training
+  uses. Each trial logs what it trains with. A search space category standard training does not read is refused
+  before any trial. A study records its training objective (`milia.objective`: loss, optimizer, scheduler with
+  their non-searched parameters, target scaling, sample weighting, target selection); resuming it with another is
+  refused, and so is a study with finished trials but no record (measured the old way): start a new study name.
+
 - Loss weighting by each label's uncertainty works. `dmc.yaml` shipped `use_for_loss_weighting: true`, but the
   trainer never received the weights, so every DMC model was trained unweighted. The setting is now
   `models.training.loss.sample_weighting` (`enabled`, `strategy: inverse_variance`, `additional_variance`), off by

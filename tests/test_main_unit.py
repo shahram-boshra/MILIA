@@ -3157,7 +3157,9 @@ class TestSchedulerFactory(unittest.TestCase):
         self.assertTrue(hasattr(main, "_get_scheduler"))
         self.assertTrue(callable(main._get_scheduler))
 
-    @patch("main.SchedulerRegistry")
+    # The scheduler is built by training/components.py (one construction for standard training
+    # and HPO trials), which reads the registry from its module
+    @patch("milia_pipeline.models.training.schedulers.SchedulerRegistry")
     def test_get_scheduler_reduce_on_plateau(self, mock_scheduler_registry):
         """Test ReduceLROnPlateau scheduler creation"""
         mock_scheduler = Mock()
@@ -3173,7 +3175,7 @@ class TestSchedulerFactory(unittest.TestCase):
             name="reduce_on_plateau", optimizer=self.mock_optimizer, params={"patience": 5}
         )
 
-    @patch("main.SchedulerRegistry")
+    @patch("milia_pipeline.models.training.schedulers.SchedulerRegistry")
     def test_get_scheduler_step_lr(self, mock_scheduler_registry):
         """Test StepLR scheduler creation"""
         mock_scheduler = Mock()
@@ -3193,7 +3195,7 @@ class TestSchedulerFactory(unittest.TestCase):
             name="step_lr", optimizer=self.mock_optimizer, params={"step_size": 10, "gamma": 0.1}
         )
 
-    @patch("main.SchedulerRegistry")
+    @patch("milia_pipeline.models.training.schedulers.SchedulerRegistry")
     def test_get_scheduler_cosine(self, mock_scheduler_registry):
         """Test CosineAnnealing scheduler creation"""
         mock_scheduler = Mock()

@@ -974,16 +974,13 @@ class TestHPOManagerCreateObjective:
         hpo_callback = MagicMock(name="epoch_level_hpo_callback")
         user_callback = MagicMock(name="user_callback")
         cv_spy = MagicMock(return_value=(0.1,))  # one value per objective (P3-1)
+        # A trial's parameters are named <category>.<name>, as the backend suggests them
+        mock_backend.suggest_params.return_value = {"optimizer.lr": 0.01}
 
         with (
             patch("milia_pipeline.models.hpo.hpo_manager.HPOConfig", MockHPOConfig),
             patch("milia_pipeline.models.hpo.hpo_manager.get_backend", return_value=mock_backend),
             patch("milia_pipeline.models.hpo.hpo_manager.get_factory", return_value=MagicMock()),
-            patch("milia_pipeline.models.hpo.hpo_manager._flatten_params", return_value={}),
-            patch(
-                "milia_pipeline.models.hpo.hpo_manager._extract_param_categories",
-                return_value=({}, {}, {}, {}, {}),
-            ),
             patch(
                 "milia_pipeline.models.hpo.hpo_manager.infer_task_type",
                 return_value="graph_regression",
@@ -1017,6 +1014,8 @@ class TestHPOManagerCreateObjective:
         assert kwargs["instance_pruning"] is instance_pruning
         assert hpo_callback not in kwargs["callbacks"]
         assert user_callback in kwargs["callbacks"]
+        # The folds train with the trial's training section (the tuned lr applied by category)
+        assert kwargs["training_config"]["optimizer"]["params"]["lr"] == 0.01
 
 
 # =============================================================================
@@ -2233,9 +2232,7 @@ class TestRunCrossValidation:
                     model_name="GCN",
                     dataset=MagicMock(),
                     model_params={},
-                    optimizer_params={},
-                    scheduler_params={},
-                    loss_params={},
+                    training_config={},
                     trainer_kwargs={},
                     callbacks=[],
                     n_folds=5,
@@ -2265,9 +2262,7 @@ class TestRunCrossValidation:
                     model_name="GCN",
                     dataset=MagicMock(),
                     model_params={},
-                    optimizer_params={},
-                    scheduler_params={},
-                    loss_params={},
+                    training_config={},
                     trainer_kwargs={},
                     callbacks=[],
                     n_folds=5,
@@ -2307,9 +2302,7 @@ class TestRunCrossValidation:
                 model_name="GCN",
                 dataset=MagicMock(),
                 model_params={},
-                optimizer_params={},
-                scheduler_params={},
-                loss_params={},
+                training_config={},
                 trainer_kwargs={},
                 callbacks=[],
                 n_folds=len(fold_values),
@@ -2391,9 +2384,7 @@ class TestRunCrossValidation:
                 model_name="GCN",
                 dataset=MagicMock(),
                 model_params={},
-                optimizer_params={},
-                scheduler_params={},
-                loss_params={},
+                training_config={},
                 trainer_kwargs={},
                 callbacks=[],
                 n_folds=2,
@@ -2459,9 +2450,7 @@ class TestRunCrossValidation:
                 model_name="GCN",
                 dataset=MagicMock(),
                 model_params={},
-                optimizer_params={},
-                scheduler_params={},
-                loss_params={},
+                training_config={},
                 trainer_kwargs={},
                 callbacks=[],
                 n_folds=3,
@@ -2516,9 +2505,7 @@ class TestRunCrossValidation:
                     model_name="GCN",
                     dataset=MagicMock(),
                     model_params={},
-                    optimizer_params={},
-                    scheduler_params={},
-                    loss_params={},
+                    training_config={},
                     trainer_kwargs={},
                     callbacks=[],
                     n_folds=1,
@@ -4249,9 +4236,7 @@ class TestCrossValidationAggregation:
                 model_name="GCN",
                 dataset=MagicMock(),
                 model_params={},
-                optimizer_params={},
-                scheduler_params={},
-                loss_params={},
+                training_config={},
                 trainer_kwargs={},
                 callbacks=[],
                 n_folds=2,
@@ -4303,9 +4288,7 @@ class TestCrossValidationAggregation:
                 model_name="GCN",
                 dataset=MagicMock(),
                 model_params={},
-                optimizer_params={},
-                scheduler_params={},
-                loss_params={},
+                training_config={},
                 trainer_kwargs={},
                 callbacks=[],
                 n_folds=2,
@@ -4359,9 +4342,7 @@ class TestCrossValidationAggregation:
                     model_name="GCN",
                     dataset=MagicMock(),
                     model_params={},
-                    optimizer_params={},
-                    scheduler_params={},
-                    loss_params={},
+                    training_config={},
                     trainer_kwargs={},
                     callbacks=[],
                     n_folds=1,

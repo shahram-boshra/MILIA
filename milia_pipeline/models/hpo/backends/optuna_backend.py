@@ -52,6 +52,13 @@ logger = logging.getLogger(__name__)
 # ``Study.set_user_attr`` API rather than the experimental ``Study.set_metric_names``.
 _METRIC_USER_ATTR = "milia.metric"
 
+# Study user attribute recording the training objective's definition (F132): the loss, optimizer,
+# scheduler with their non-searched parameters, target scaling, sample weighting and target
+# selection (training/components.objective_definition). A study's values are compared with each
+# other; values measured under another definition are on another footing (Ray Tune's restore
+# likewise requires the same trainable and search space).
+_OBJECTIVE_USER_ATTR = "milia.objective"
+
 # Trial states counted against the global budget (P2-3a): every finished, useful trial. PRUNED counts
 # (P1-0 records prunes as PRUNED, not FAIL), otherwise heavy pruning would never exhaust the budget;
 # FAIL does not (a failed or heartbeat-stale trial is re-run or replaced).
@@ -101,6 +108,7 @@ class OptunaBackend:
         metric: str | Sequence[str] | None = None,
         must_exist: bool = False,
         directions: Sequence[str] | None = None,
+        objective: dict[str, Any] | None = None,
     ) -> "optuna.Study":
         """
         Create or load an Optuna study.
@@ -119,6 +127,8 @@ class OptunaBackend:
                 recorded on loaded studies (P1-2b)
             must_exist: Resume semantics — load the study and raise ``StudyNotFoundError`` if it does
                 not exist, instead of creating it (F29)
+            objective: The training objective's definition (F132); recorded on a study without
+                finished trials, checked against the one recorded on a loaded study
 
         Returns:
             Optuna Study object
@@ -162,6 +172,7 @@ class OptunaBackend:
         self._check_study_compatibility(
             study, study_name, list(directions) if directions else [direction], metric
         )
+        self._check_study_objective(study, study_name, objective)
 
         n_existing = len(study.trials)
         if n_existing > 0:
@@ -245,6 +256,46 @@ class OptunaBackend:
                 config_key="study.metric" if isinstance(metric, str) else "study.objectives",
                 actual_value=stored_metric,
                 expected_value=metric,
+            )
+
+    @staticmethod
+    def _check_study_objective(
+        study: "optuna.Study", study_name: str, objective: dict[str, Any] | None
+    ) -> None:
+        """Record the training objective's definition, or refuse a study measured under another one.
+
+        A study without finished trials records it. A study whose recorded definition differs, or
+        that has finished trials but none recorded (created before F132: its trials trained with
+        built-in defaults, not the configured objective), is refused: its values are not comparable.
+        """
+        if objective is None:
+            return
+        stored = study.user_attrs.get(_OBJECTIVE_USER_ATTR)
+        if stored is None:
+            finished = [t for t in study.trials if t.state in _BUDGET_STATES]
+            if finished:
+                raise HPOConfigurationError(
+                    f"Study '{study_name}' has {len(finished)} finished trials but records no "
+                    f"training objective: its trials were measured before MILIA built trials as "
+                    f"standard training (configured loss, optimizer, scheduler, target scaling), "
+                    f"so their values are not comparable with new ones. Start a new study "
+                    f"(study_name).",
+                    config_key="study.study_name",
+                    actual_value=study_name,
+                    expected_value="a new study name",
+                )
+            study.set_user_attr(_OBJECTIVE_USER_ATTR, objective)
+        elif stored != objective:
+            changed = sorted(
+                key for key in set(stored) | set(objective) if stored.get(key) != objective.get(key)
+            )
+            raise HPOConfigurationError(
+                f"Study '{study_name}' was measured with another training objective (differs in "
+                f"{', '.join(changed)}); its values are not comparable with this configuration's. "
+                f"Restore those settings or start a new study (study_name).",
+                config_key="models.training",
+                actual_value={key: objective.get(key) for key in changed},
+                expected_value={key: stored.get(key) for key in changed},
             )
 
     def optimize(

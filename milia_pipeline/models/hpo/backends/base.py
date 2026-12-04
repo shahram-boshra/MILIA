@@ -49,6 +49,7 @@ class HPOBackendProtocol(Protocol):
         metric: str | Sequence[str] | None = None,
         must_exist: bool = False,
         directions: Sequence[str] | None = None,
+        objective: dict[str, Any] | None = None,
     ) -> Any:
         """
         Create or load an HPO study.
@@ -64,6 +65,8 @@ class HPOBackendProtocol(Protocol):
             pruner: Pruner instance
             metric: Objective metric name; recorded on new studies, checked on loaded ones
             must_exist: Load only; raise StudyNotFoundError instead of creating a missing study
+            objective: The training objective's definition; recorded on a study without finished
+                trials, checked against a loaded study's (F132)
 
         Returns:
             Study object (backend-specific type)

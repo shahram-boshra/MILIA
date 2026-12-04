@@ -1114,7 +1114,7 @@ class HPOConfig(BaseModel, frozen=True):
             ...     'pruner': {'type': 'median', 'n_startup_trials': 10},
             ...     'sampler': {'type': 'tpe'},
             ...     'search_space': {
-            ...         'model': {
+            ...         'hyperparameters': {
             ...             'hidden_channels': {'type': 'int', 'low': 32, 'high': 256}
             ...         }
             ...     }

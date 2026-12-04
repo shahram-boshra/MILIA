@@ -62,7 +62,15 @@ except ImportError:
 
 from milia_pipeline.models.capabilities import output_level
 from milia_pipeline.models.readout import configured_readout, with_readout
+from milia_pipeline.models.training.components import (
+    build_loss,
+    build_optimizer,
+    build_scheduler,
+    objective_definition,
+)
+from milia_pipeline.models.training.components import target_scaling as training_target_scaling
 from milia_pipeline.models.training.data_preparation import TaskDataPreparer, discretize_settings
+from milia_pipeline.models.training.sample_weighting import resolve_sample_weighting
 
 # Import TargetSelectionConfig for node/edge level task support
 try:
@@ -130,6 +138,7 @@ from milia_pipeline.exceptions import (
 )
 
 from .backends import HPOBackendProtocol, build_storage, get_backend
+from .best_params import BEST_PARAM_TARGETS, apply_best_params
 from .callbacks import create_hpo_callback
 from .hpo_config import (
     HPOConfig,
@@ -139,6 +148,40 @@ from .seeding import derive_worker_seed, validate_worker_index
 from .shared_study import validate_shared_study
 
 logger = logging.getLogger(__name__)
+
+
+def _category_values(params: dict[str, Any], category: str) -> dict[str, Any]:
+    """The values of ``<category>.<name>`` parameters, by name."""
+    prefix = f"{category}."
+    return {key[len(prefix) :]: value for key, value in params.items() if key.startswith(prefix)}
+
+
+def _check_search_space_categories(search_space: dict[str, Any]) -> None:
+    """Refuse a search space category that standard training does not read, before any trial.
+
+    A trial applies its parameters by category as the final model does (``best_params``); a
+    parameter outside those categories would be tuned in no place standard training reads.
+    """
+    unknown = sorted(set(search_space or {}) - set(BEST_PARAM_TARGETS))
+    if unknown:
+        raise HPOConfigurationError(
+            f"Search space categories {unknown} have no place in standard training; the "
+            f"categories are {', '.join(BEST_PARAM_TARGETS)}",
+            config_key="models.hpo.search_space",
+            actual_value=unknown,
+            expected_value=sorted(BEST_PARAM_TARGETS),
+        )
+
+
+def _configured_dataset_type() -> str | None:
+    """The run's ``dataset_type`` (``None`` without a loaded configuration)."""
+    try:
+        from milia_pipeline.config.config_accessors import get_dataset_type
+
+        return get_dataset_type()
+    except Exception as e:  # a library call without configs/: no per-molecule uncertainty known
+        logger.debug(f"No dataset_type from the configuration: {e}")
+        return None
 
 
 def _ensure_model_plugins_discovered() -> None:
@@ -491,6 +534,8 @@ class HPOManager:
 
         self.config = config
         self.worker_index = validate_worker_index(worker_index)
+        # What the study's values depend on besides the searched parameters (set per run)
+        self._objective_definition: dict[str, Any] | None = None
         if self.worker_index is not None:
             validate_shared_study(config)
         self.backend: HPOBackendProtocol | None = None
@@ -698,10 +743,19 @@ class HPOManager:
 
         # Filter search space for the target model and loss function
         # This ensures only valid hyperparameters for the model and loss are suggested
+        training_config = (config_dict or {}).get("training") or {}
         self._filtered_search_space = self._filter_search_space_for_model(
             model_name=model_name,
             search_space=self.config.search_space,
             task_type=filter_task_type,  # M4 fix: pass task_type for loss filtering
+            loss_name=((training_config.get("loss") or {}).get("name") or None),
+        )
+        # A trial's parameters are applied by category, as the final model's (best_params): a
+        # category standard training does not read is refused before any trial runs
+        _check_search_space_categories(self._filtered_search_space)
+        # What the study's values depend on besides the searched parameters (milia.objective)
+        self._objective_definition = objective_definition(
+            config_dict or {}, self.config.search_space
         )
 
         # Create pruner
@@ -827,13 +881,17 @@ class HPOManager:
         """``direction`` / ``directions`` / ``metric`` for ``backend.create_study``: one objective as
         before, or one direction and metric per objective of ``study.objectives`` (P3-1)."""
         study = self.config.study
+        # The training objective's definition (milia.objective); None (init_study): not known yet,
+        # the first worker's run records it
+        objective = getattr(self, "_objective_definition", None)
         if study.is_multi_objective:
             return {
                 "direction": study.objective_directions[0],
                 "directions": study.objective_directions,
                 "metric": study.objective_metrics,
+                "objective": objective,
             }
-        return {"direction": study.direction.value, "metric": study.metric}
+        return {"direction": study.direction.value, "metric": study.metric, "objective": objective}
 
     def _show_progress_bar(self) -> bool:
         """Resolve ``config.show_progress_bar`` (P2-3d): an explicit True/False wins; None (default)
@@ -906,16 +964,19 @@ class HPOManager:
                 # Uses filtered_search_space captured in closure from optimize()
                 suggested_params = backend.suggest_params(trial, filtered_search_space)
 
-                # 2. Flatten and merge parameters
-                flat_params = _flatten_params(suggested_params)
-                hyperparameters = {**base_hyperparameters, **flat_params}
+                logger.debug(f"Trial {trial_number} params: {suggested_params}")
 
-                logger.debug(f"Trial {trial_number} params: {flat_params}")
-
-                # 3. Extract special parameters (optimizer, scheduler, loss, training)
-                model_params, optimizer_params, scheduler_params, loss_params, training_params = (
-                    _extract_param_categories(hyperparameters)
-                )
+                # 2-3. The trial's configuration: the run's models section with the trial's
+                # parameters applied by category, the final model's rule (best_params); its
+                # training section builds the loss, optimizer, scheduler and target scaling as
+                # standard training does (training/components.py)
+                trial_models_config = apply_best_params(models_config, suggested_params)
+                trial_training = trial_models_config.get("training") or {}
+                model_params = {
+                    **base_hyperparameters,
+                    **_category_values(suggested_params, "hyperparameters"),
+                }
+                training_params = _category_values(suggested_params, "training")
 
                 # 3b. Composite-model bridge: assemble factory contracts for
                 #     composite model dispatches ('ensemble' / 'custom').
@@ -1044,9 +1105,7 @@ class HPOManager:
                         model_name=model_name,
                         dataset=dataset,
                         model_params=model_params,
-                        optimizer_params=optimizer_params,
-                        scheduler_params=scheduler_params,
-                        loss_params=loss_params,
+                        training_config=trial_training,
                         trainer_kwargs=trainer_kwargs,
                         callbacks=additional_callbacks,
                         n_folds=config.cv_folds,
@@ -1140,16 +1199,25 @@ class HPOManager:
                         acceleration.optimize_model(model) if acceleration is not None else model
                     )
 
-                    # Create optimizer using registry (handles param filtering automatically)
-                    optimizer = _create_optimizer_from_registry(
-                        model.parameters(), optimizer_params
+                    # The trial's training components, built as standard training builds them
+                    optimizer = build_optimizer(model, trial_training)
+                    scheduler = build_scheduler(optimizer, trial_training)
+                    loss_fn = build_loss(trial_training, task_type)
+                    sample_weighting = resolve_sample_weighting(
+                        trial_training,
+                        loss_fn=loss_fn,
+                        task_type=task_type,
+                        out_channels=(model_info or {}).get("out_channels"),
+                        dataset_type=_configured_dataset_type(),
+                        sample_graph=train_data_prepared[0] if train_data_prepared else None,
                     )
-
-                    # Create scheduler using registry if params provided
-                    scheduler = _create_scheduler_from_registry(optimizer, scheduler_params)
-
-                    # Create loss function using registry (handles param filtering automatically)
-                    loss_fn = _create_loss_from_registry(task_type, loss_params)
+                    logger.info(
+                        f"Trial {trial_number} trains with {type(optimizer).__name__}, "
+                        f"{type(scheduler).__name__ if scheduler is not None else 'no scheduler'}, "
+                        f"{type(loss_fn).__name__}, target scaling "
+                        f"{training_target_scaling(trial_training)}"
+                        + (", sample weighting" if sample_weighting is not None else "")
+                    )
 
                     # Get max_epochs from trainer_kwargs or training_params
                     max_epochs = trainer_kwargs.get(
@@ -1170,6 +1238,8 @@ class HPOManager:
                         hpo_callback=hpo_callback,
                         model_info=model_info,
                         acceleration=acceleration,
+                        target_scaling=training_target_scaling(trial_training),
+                        sample_weighting=sample_weighting,
                     )
 
                     # Train model
@@ -1425,6 +1495,7 @@ class HPOManager:
         model_name: str,
         search_space: dict[str, dict[str, SearchSpaceParamConfig]],
         task_type: str | None = None,
+        loss_name: str | None = None,
     ) -> dict[str, dict[str, SearchSpaceParamConfig]]:
         """
         Filter search space to only include parameters valid for the specified model
@@ -1515,10 +1586,13 @@ class HPOManager:
 
         # Get valid loss parameters (M4 fix: filter loss params too)
         valid_loss_params = set()
+        configured_loss = loss_name
         loss_name = None
-        if task_type is not None and LossRegistry is not None:
+        if (configured_loss or task_type is not None) and LossRegistry is not None:
             try:
-                loss_name = _get_loss_name_for_task(task_type)
+                # The loss the trials train with: the configured models.training.loss.name, else the
+                # task's default (training/components.build_loss)
+                loss_name = configured_loss or _get_loss_name_for_task(task_type)
                 loss_params_dict = LossRegistry.get_valid_params(loss_name)
                 valid_loss_params = set(loss_params_dict.keys())
                 logger.debug(f"Loss '{loss_name}' accepts parameters: {sorted(valid_loss_params)}")
@@ -2456,9 +2530,7 @@ def _run_cross_validation(
     model_name: str,
     dataset,
     model_params: dict[str, Any],
-    optimizer_params: dict[str, Any],
-    scheduler_params: dict[str, Any],
-    loss_params: dict[str, Any],
+    training_config: dict[str, Any],
     trainer_kwargs: dict[str, Any],
     callbacks: list,
     n_folds: int,
@@ -2496,9 +2568,9 @@ def _run_cross_validation(
         model_name: Model name for factory
         dataset: Dataset to split
         model_params: Model hyperparameters
-        optimizer_params: Optimizer hyperparameters
-        scheduler_params: Scheduler hyperparameters
-        loss_params: Loss function hyperparameters
+        training_config: The trial's ``models.training`` section (the run's, with the trial's
+            parameters applied by category): each fold builds its loss, optimizer, scheduler,
+            target scaling and sample weighting from it as standard training does
         trainer_kwargs: Additional trainer configuration
         callbacks: Additional callbacks for every fold's Trainer (no epoch-level pruning callback)
         n_folds: Number of cross-validation folds
@@ -2558,12 +2630,15 @@ def _run_cross_validation(
             train_subset, val_subset, task_type, discretize_config, target_selection_config
         )
 
-        # Create fresh model for each fold with metadata
+        # Create fresh model for each fold with metadata; the target selection is the model's, as
+        # in standard training and the single-split trial (the trainer selects the targets from
+        # model_info; graph-level data keeps every target column)
         model, model_info = factory.create_model_with_info(
             name=model_name,
             hyperparameters=model_params,
             task_type=task_type,
             sample_data=train_subset[0] if hasattr(train_subset, "__getitem__") else None,
+            target_selection_config=target_selection_config,
             num_classes_override=num_classes_override,  # Pass num_classes for classification
         )
 
@@ -2588,14 +2663,18 @@ def _run_cross_validation(
         acceleration = build_acceleration(models_config)
         train_model = acceleration.optimize_model(model) if acceleration is not None else model
 
-        # Create optimizer using registry (handles param filtering automatically)
-        optimizer = _create_optimizer_from_registry(model.parameters(), optimizer_params)
-
-        # Create scheduler using registry if params provided
-        scheduler = _create_scheduler_from_registry(optimizer, scheduler_params)
-
-        # Create loss function using registry (handles param filtering automatically)
-        loss_fn = _create_loss_from_registry(task_type, loss_params)
+        # The fold's training components, built as standard training builds them
+        optimizer = build_optimizer(model, training_config)
+        scheduler = build_scheduler(optimizer, training_config)
+        loss_fn = build_loss(training_config, task_type)
+        sample_weighting = resolve_sample_weighting(
+            training_config,
+            loss_fn=loss_fn,
+            task_type=task_type,
+            out_channels=(model_info or {}).get("out_channels"),
+            dataset_type=_configured_dataset_type(),
+            sample_graph=train_subset[0] if len(train_subset) else None,
+        )
 
         # Get max_epochs from trainer_kwargs
         max_epochs = trainer_kwargs.get("max_epochs", 100)
@@ -2612,6 +2691,10 @@ def _run_cross_validation(
             callbacks=callbacks.copy(),
             model_info=model_info,
             acceleration=acceleration,
+            # Fit on this fold's training part when fit() starts (scikit-learn: transforms are
+            # learnt from the training data only)
+            target_scaling=training_target_scaling(training_config),
+            sample_weighting=sample_weighting,
         )
 
         # Train model
