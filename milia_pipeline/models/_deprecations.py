@@ -174,6 +174,16 @@ PER_MOLECULE_TARGET_SCALING_DEPRECATION = (
 )
 
 
+SDF_CONVERTER_DEPRECATION = (
+    "SDFConverter (convert_to_pyg on an SDF/MOL file, convert_sdf_to_pyg_list) is deprecated and "
+    f"will be removed in MILIA {REMOVAL_VERSION}: it reads the file without its hydrogens and "
+    "their coordinates (RDKit's default removeHs=True) and featurizes the molecule from its "
+    "SMILES, so the graph is not the molecule the file records. Read the file with every atom and "
+    "its coordinates with milia_pipeline.molecules.structure_inputs.read_sdf and predict through "
+    "the model's structure path (Predictor.prepare_structures; milia --predict with the file)."
+)
+
+
 def warn_deprecated(message: str, stacklevel: int = 2) -> None:
     """Emit ``message`` as a ``FutureWarning`` and log it.
 

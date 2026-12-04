@@ -2339,6 +2339,9 @@ class TestConvertToPyg:
         assert hasattr(result, "z")
         assert hasattr(result, "pos")
 
+    @pytest.mark.filterwarnings(
+        "ignore:SDFConverter:DeprecationWarning"
+    )  # deprecated path, kept until 2.0.0
     def test_convert_passes_working_root_dir_to_sdf_converter(
         self, temp_directory, mock_sdf_content
     ):
@@ -4068,6 +4071,9 @@ class TestSDFConverterMolToData:
 # =============================================================================
 
 
+@pytest.mark.filterwarnings(
+    "ignore:SDFConverter:DeprecationWarning"
+)  # deprecated path, kept until 2.0.0
 class TestConvertSdfToPygList:
     """Test convert_sdf_to_pyg_list convenience function (FIX 24)."""
 

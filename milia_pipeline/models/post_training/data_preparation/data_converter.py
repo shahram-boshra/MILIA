@@ -848,6 +848,12 @@ class SDFConverter(BaseDataConverter):
     """
     Convert SDF/MOL format to PyG Data.
 
+    .. deprecated::
+        Reads the file without its hydrogens and their coordinates (RDKit's default
+        ``removeHs=True``), so the graph is not the molecule the file records. Use
+        ``milia_pipeline.molecules.structure_inputs.read_sdf`` (every atom and its coordinates)
+        and the model's structure path (``Predictor.prepare_structures``). Removed in 2.0.0.
+
     Dependency Injection Pattern:
     - Accepts optional working_root_dir for path resolution
     - Absolute paths used as-is
@@ -955,6 +961,13 @@ class SDFConverter(BaseDataConverter):
         """
         from rdkit import Chem
 
+        from milia_pipeline.models._deprecations import (
+            SDF_CONVERTER_DEPRECATION,
+            warn_api_deprecated,
+        )
+
+        warn_api_deprecated(SDF_CONVERTER_DEPRECATION)
+
         # Resolve path against working_root_dir
         resolved_path = self._resolve_path(input_data)
 
@@ -1008,6 +1021,13 @@ class SDFConverter(BaseDataConverter):
             PyG Data object for first molecule in file
         """
         from rdkit import Chem
+
+        from milia_pipeline.models._deprecations import (
+            SDF_CONVERTER_DEPRECATION,
+            warn_api_deprecated,
+        )
+
+        warn_api_deprecated(SDF_CONVERTER_DEPRECATION)
 
         # Resolve path against working_root_dir
         resolved_path = self._resolve_path(input_data)
@@ -1116,6 +1136,10 @@ def _apply_structural_features_if_available(
             logger=logger,
         )
         enhanced_data.z = _atomic_numbers(mol)  # the nodes x now describes
+        # The nodes are the molecule rebuilt from its identifier (its own atom order, hydrogens as
+        # the model was trained); positions of the source record describe other atoms in another
+        # order, so they are not kept (PyG Data.pos: one row per node)
+        enhanced_data.pos = None
 
         logger.debug(
             f"Applied structural features from checkpoint config: "
@@ -1297,6 +1321,11 @@ def convert_sdf_to_pyg_list(
 ) -> list[Data]:
     """
     Convert ALL molecules from a multi-molecule SDF file to list of PyG Data.
+
+    .. deprecated::
+        Reads the file without its hydrogens and their coordinates (``SDFConverter``). Use
+        ``milia_pipeline.molecules.structure_inputs.read_sdf`` and the model's structure path
+        (``Predictor.prepare_structures``). Removed in 2.0.0.
 
     ========================================================================
     FIX 24: MULTI-MOLECULE SDF FILE SUPPORT FOR PREDICTION

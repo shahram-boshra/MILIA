@@ -226,6 +226,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `milia --predict` reads an SDF/MOL file (or `--predict-format sdf`) only as structures: every atom, hydrogens
+  included, with its coordinates, built as the training dataset built its molecules. A model that does not accept
+  structures refuses the file, naming the reason and what to do instead (SMILES in a CSV file when the model accepts
+  them, retraining, or a dataset of the same type). Before, such a model was given the file without its hydrogens and
+  their coordinates, featurized from its SMILES.
+
 - A model trained on values only its dataset holds (a per-atom property in `node_features_to_add`, such as DFT's
   `Vesp`, or the `atomic_charge` feature from the dataset's charges) is refused SMILES and structures with one reason
   that says what to do, wherever it meets requests (server start, `milia --predict` on SMILES or structure files,
@@ -384,6 +390,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deprecated
 
+- `SDFConverter` (`convert_to_pyg` on an SDF/MOL file) and `convert_sdf_to_pyg_list`: they read the file without its
+  hydrogens and their coordinates (RDKit's default `removeHs=True`) and featurize the molecule from its SMILES. Their
+  output is kept and they warn with a `DeprecationWarning` (a Python API no configuration or command reaches) naming
+  the replacement, `molecules.structure_inputs.read_sdf` and the model's structure path; removed in 2.0.0.
+
 - Uncertainty leftovers superseded by the filter stage (`filter_config.dmc_uncertainty_filter.max_uncertainty`) and
   `models.training.loss.sample_weighting`; each keeps its behaviour, warns with a `FutureWarning` naming its
   replacement, and will be removed in 2.0.0: the transform `FilterByDMCUncertainty` (it reads `dmc_uncertainty`,
@@ -472,6 +483,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unused dependency).
 
 ### Fixed
+
+- A graph featurized from its SMILES or InChI keeps no positions of its source record. An SDF/MOL molecule rebuilt
+  from its SMILES kept the file's heavy-atom coordinates as `pos`, in the file's atom order, while its nodes follow the
+  SMILES and, for a model trained with hydrogens, include them (an ethanol record: 9 nodes, 3 position rows; without
+  hydrogens, row 0 of `pos` was the oxygen and node 0 a carbon).
 
 - HPO trials train as standard training and the final model do. A trial used `adam` whatever
   `models.training.optimizer.name` said, a scheduler only when a scheduler parameter was searched (always

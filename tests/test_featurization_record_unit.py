@@ -51,6 +51,9 @@ class TestFeaturization:
         assert graph.z.tolist() == [8, 1, 1]  # every atom of the file, positions as given
         assert torch.allclose(graph.pos[1], torch.tensor([0.96, 0.0, 0.0]))
 
+    @pytest.mark.filterwarnings(
+        "ignore:SDFConverter:DeprecationWarning"
+    )  # deprecated path, kept until 2.0.0
     def test_sdf_molecules_get_hydrogens(self, tmp_path):
         from rdkit import Chem
 

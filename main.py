@@ -341,7 +341,6 @@ try:
     from milia_pipeline.models.post_training import (
         # Inference
         Predictor,
-        convert_sdf_to_pyg_list,  # FIX 24: Multi-molecule SDF support
         # Data conversion
         convert_to_pyg,
     )
@@ -3464,7 +3463,15 @@ def handle_predict_mode(
         input_identifiers = None
 
         from milia_pipeline.models.input_contract import IDENTIFIER, STRUCTURE
-        from milia_pipeline.molecules.structure_inputs import STRUCTURE_SUFFIXES, read_structures
+        from milia_pipeline.molecules.structure_inputs import (
+            STRUCTURE_SUFFIXES,
+            read_sdf,
+            read_structures,
+        )
+
+        # An SDF/MOL record holds the complete molecule (every atom, hydrogens included, and its
+        # coordinates): it is read only as a structure, never reduced to an identifier
+        sdf_input = test_path.suffix.lower() in (".sdf", ".mol") or input_format == "sdf"
 
         if test_path.is_dir():
             # Assume miliaDataset directory
@@ -3520,15 +3527,28 @@ def handle_predict_mode(
                 data_list = [collated_data]
             else:
                 raise ValueError(f"Could not determine number of graphs from slices: {slices}")
-        elif test_path.suffix.lower() in STRUCTURE_SUFFIXES and predictor.input_contract.accepts(
-            STRUCTURE
-        ):
+        elif (
+            test_path.suffix.lower() in STRUCTURE_SUFFIXES or sdf_input
+        ) and predictor.input_contract.accepts(STRUCTURE):
             # A structure file (XYZ, SDF, MOL) for a model that takes structures: each molecule is
             # built with its given coordinates as the training dataset built its molecules, then
             # goes through the training pre-transforms (refused molecules are named with reasons)
-            structures = read_structures(test_path)
+            structures = read_sdf(test_path) if sdf_input else read_structures(test_path)
             data_list = predictor.prepare_structures(structures)
             input_identifiers = [structure.name for structure in structures]
+        elif sdf_input:
+            alternative = (
+                "give its molecules as SMILES in a CSV file, "
+                if predictor.input_contract.accepts(IDENTIFIER)
+                else ""
+            )
+            raise ConfigurationError(
+                f"{test_path.name}: an SDF/MOL file is read as structures (every atom and its "
+                f"coordinates), which this model does not accept: "
+                f"{predictor.input_contract.refused[STRUCTURE]}. Instead, {alternative}retrain it "
+                "with this MILIA version, or predict from a dataset of the same type "
+                "(milia --predict --test-path <dataset directory>)."
+            )
         else:
             # File input (CSV, XYZ, SDF, etc.): molecules featurized from their identifiers, which
             # the model must accept (models/input_contract.py); refused before any is featurized
@@ -3558,22 +3578,6 @@ def handle_predict_mode(
                     )
                     for inp in inputs
                 ]
-            elif test_path.suffix.lower() in (".sdf", ".mol"):
-                # ================================================================
-                # FIX 24: MULTI-MOLECULE SDF FILE SUPPORT
-                # ================================================================
-                # DYNAMIC: Uses convert_sdf_to_pyg_list to load ALL molecules
-                # PRODUCTION-READY: Handles multi-molecule SDF files correctly
-                # FUTURE-PROOF: Works with any number of molecules in SDF file
-                # ================================================================
-                data_list = convert_sdf_to_pyg_list(
-                    test_path,
-                    structural_features_config=structural_features_config,
-                    working_root_dir=working_root_dir,
-                    **predictor.featurization_kwargs,
-                )
-                # Generate identifiers for each molecule (use index if no names)
-                input_identifiers = [f"mol_{i}" for i in range(len(data_list))]
             else:
                 # Single file (XYZ, etc.)
                 inputs = [str(test_path)]
