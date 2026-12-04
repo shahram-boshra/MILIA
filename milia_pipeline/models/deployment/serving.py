@@ -191,10 +191,23 @@ class PackagedPredictor:
     def from_package(
         cls, package_dir: str | Path, device: torch.device | None = None
     ) -> PackagedPredictor:
-        """Verify the package (format, SHA-256), then load its model with ``Predictor``."""
+        """Verify the package (format, SHA-256) and that it reproduces its training run's reference
+        outputs in this environment (``models/reference_outputs.py``), then load its model with
+        ``Predictor``."""
+        from milia_pipeline.exceptions import ReferenceOutputsError
         from milia_pipeline.models.post_training.inference.predictor import Predictor
+        from milia_pipeline.models.reference_outputs import check_reference_outputs
 
         checkpoint, manifest = verify_package(package_dir)
+        try:
+            check_reference_outputs(
+                checkpoint,
+                Path(package_dir),
+                label=f"The package in {package_dir}",
+                recorded_versions=(manifest.get("lineage") or {}).get("versions"),
+            )
+        except ReferenceOutputsError as exc:
+            raise DeploymentError(f"Cannot serve {package_dir}: {exc}") from exc
         predictor = Predictor.from_checkpoint(
             checkpoint_path=checkpoint, working_root_dir=Path(package_dir), device=device
         )

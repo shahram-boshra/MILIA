@@ -2917,6 +2917,15 @@ class ExportError(ModelError):
     """Exporting a model to another format (ONNX, TorchScript, ...) failed."""
 
 
+class ReferenceOutputsError(ModelError):
+    """A model does not reproduce the outputs its training run recorded on its own inputs.
+
+    Raised where a model is loaded to predict (``models/reference_outputs.py``): the running
+    environment (libraries, platform or code) featurizes or computes differently from the one it
+    was trained in, so its predictions are not those it was validated for.
+    """
+
+
 class InputRefusedError(ModelError):
     """Inputs of a request refused by the model, each with its reason.
 

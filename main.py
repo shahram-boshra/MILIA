@@ -3357,6 +3357,8 @@ def handle_predict_mode(
         from milia_pipeline.models.deployment.deploy import manifest_summary
         from milia_pipeline.models.deployment.package import is_package, verify_package
 
+        # A package's model.pt holds no run_info: its training versions are the manifest's
+        recorded_versions = None
         if is_package(model_path):
             try:
                 model_path, manifest = verify_package(model_path)
@@ -3364,6 +3366,7 @@ def handle_predict_mode(
                 logger.error(f"Prediction input {exc}")
                 return 1
             logger.info(f"Deployment package verified (SHA-256 of {model_path.name})")
+            recorded_versions = (manifest.get("lineage") or {}).get("versions")
             for line in manifest_summary(manifest):
                 logger.info(line)
         logger.info(f"Model checkpoint: {model_path}")
@@ -3416,6 +3419,16 @@ def handle_predict_mode(
         # Load predictor (Dependency Injection: pass working_root_dir)
         # =================================================================
         logger.info("Loading model from checkpoint...")
+        # The checkpoint reproduces its training run's outputs on its own inputs here, or the
+        # prediction is refused (models/reference_outputs.py)
+        from milia_pipeline.models.reference_outputs import check_reference_outputs
+
+        check_reference_outputs(
+            Path(model_path),
+            Path(model_path).parent,
+            label=f"Checkpoint {model_path}",
+            recorded_versions=recorded_versions,
+        )
         predictor = Predictor.from_checkpoint(
             checkpoint_path=model_path, working_root_dir=working_root_dir, device=device
         )
@@ -4221,6 +4234,14 @@ def _run_standard_training(
         eval_config = models_config.get("evaluation", {})
         logger.info("Starting training...")
         results = trainer.fit(test=eval_config.get("test_after_training", True))
+
+        # 9.5 Reference outputs: the best checkpoint's outputs on its recorded examples, checked
+        # wherever the model is loaded to predict (models/reference_outputs.py)
+        best_checkpoint = trainer.best_checkpoint_path
+        if best_checkpoint is not None and Path(best_checkpoint).is_file():
+            from milia_pipeline.models.reference_outputs import record_reference_outputs
+
+            record_reference_outputs(best_checkpoint, Path(best_checkpoint).parent)
 
         # 10. Report the test evaluation
         if results.get("test_metrics"):

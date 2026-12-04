@@ -200,7 +200,7 @@ def test_milia_is_pinned_by_its_name_at_the_running_version_whatever_the_metadat
     """Stale metadata under another name (seen on a host .venv: ``milia 1.2.0`` providing
     ``milia_pipeline`` while the code is 1.21.0) must not name the pin."""
     import milia_pipeline
-    from milia_pipeline.models.training.run_info import _versions
+    from milia_pipeline.models.training.run_info import library_versions
 
     real = importlib.metadata.packages_distributions
     monkeypatch.setattr(
@@ -209,4 +209,4 @@ def test_milia_is_pinned_by_its_name_at_the_running_version_whatever_the_metadat
         lambda: {**real(), "milia_pipeline": ["milia"]},
     )
     assert model_source("GCN")["requirements"][0] == f"milia-py=={milia_pipeline.__version__}"
-    assert _versions()["milia-py"] == milia_pipeline.__version__
+    assert library_versions()["milia-py"] == milia_pipeline.__version__

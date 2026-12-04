@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A model is checked against its own training outputs wherever it is loaded to predict. At the end of training the
+  best checkpoint predicts its recorded examples (the training SMILES and structure example, for the input kinds it
+  accepts) through the inference path on CPU, and stores the model's outputs (before unscaling) with the library
+  versions as `reference_outputs`; the package keeps them in `model.pt` and the manifest, and the model card names
+  them. Packaging, the model server, the registered MLflow model and `milia --predict` predict them again: an output
+  that differs (rtol 1e-4, atol 1e-5) is refused, naming the library versions that differ from training (a later
+  RDKit can move generated conformers) and the remedies (the training environment, or retraining); the same outputs
+  under other versions log one warning naming them. A checkpoint written before this release warns when its
+  recorded versions differ and is used as before.
+
 - A classifier says what its classes are. The data preparation describes them (`data_preparation.class_record`:
   the classified target — level, attribute, column, name — and, for float targets, the discretization strategy, the
   bin edges fitted on the training split and each class's value range `(lower, upper]`, the first and last

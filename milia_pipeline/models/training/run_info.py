@@ -32,6 +32,7 @@ __all__ = [
     "config_sha256",
     "example_smiles",
     "example_structures",
+    "library_versions",
     "target_names_for",
 ]
 
@@ -205,10 +206,11 @@ def _git_commit() -> str | None:
     return commit if result.returncode == 0 and len(commit) == 40 else None
 
 
-def _versions() -> dict[str, str | None]:
-    """The versions of Python and the libraries the run used. MILIA's is the running code's
-    (``milia_pipeline.__version__``): installed metadata can be stale (a ``milia-py`` install
-    that predates the code, or metadata left under another name)."""
+def library_versions() -> dict[str, str | None]:
+    """The versions of Python and the libraries a run uses (``run_info.versions``; compared with
+    a model's recorded ones wherever it is loaded, ``models/reference_outputs.py``). MILIA's is
+    the running code's (``milia_pipeline.__version__``): installed metadata can be stale (a
+    ``milia-py`` install that predates the code, or metadata left under another name)."""
     import milia_pipeline
 
     versions: dict[str, str | None] = {"python": platform.python_version()}
@@ -286,7 +288,7 @@ def collect_run_info(
         "data_split": dict(data_split) if data_split else None,
         "config_sha256": config_sha256(config),
         "git_commit": _git_commit(),
-        "versions": _versions(),
+        "versions": library_versions(),
         "input_example": example_smiles(sample),
         "structure_example": example_structures(sample, dataset_type),
         "model_source": _model_source(model_name, hyperparameters),

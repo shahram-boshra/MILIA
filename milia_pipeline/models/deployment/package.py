@@ -22,6 +22,9 @@ A package is a directory holding:
   - ``structure_example``: up to five training molecules as structure inputs (atomic numbers,
     coordinates in ångström, charge, identifier; ``StructureInput.to_dict``), for a model that
     accepts structures;
+  - ``reference_outputs``: the training run's model outputs on those examples and its library
+    versions (``models/reference_outputs.py``; ``null`` for a checkpoint written before they were
+    recorded), also stored in ``model.pt``;
   - ``metrics``: the checkpoint's epoch, its monitored metric, its validation metrics at that
     epoch, and its test metrics (when training tested this checkpoint);
   - ``lineage``: the source checkpoint's SHA-256, when and with which versions it was written,
@@ -35,9 +38,10 @@ trainer records (``milia_pipeline.models.training.run_info``). A checkpoint with
 it still packages; those fields are ``null`` and the card says "not recorded".
 
 :func:`package_checkpoint` verifies what it wrote: the package, loaded as the server loads it,
-must predict its examples as the source checkpoint does, or its files are removed (the input
-example for a model that accepts identifiers, the structure example for one that accepts
-structures; the checksums are verified for every package). A model that accepts structures but
+must predict its examples as the source checkpoint does, and reproduce the training run's
+reference outputs, or its files are removed (the input example for a model that accepts
+identifiers, the structure example for one that accepts structures; the checksums are verified
+for every package). A model that accepts structures but
 whose checkpoint records no structure example still packages, and is not served structures.
 :func:`publish_package` writes each package to a new integer version folder of its model
 family (``<output_dir>/<family>/<N>/``) through a temporary sibling and a rename, so a version is
@@ -116,6 +120,7 @@ _INFERENCE_KEYS = (
     "version_info",
     "calibration",
     "target_scaler",
+    "reference_outputs",
 )
 
 
@@ -143,8 +148,10 @@ def package_checkpoint(
         save_path: Directory to create the package in.
         verify: For a model that accepts identifier inputs, reload the written package, predict
             its input example (``"CCO"`` when none is recorded) and compare with the model built
-            from ``checkpoint_path`` (``rtol``/``atol``, as :func:`~.onnx_export.export_onnx`). A
-            mismatch removes the files this call wrote and raises.
+            from ``checkpoint_path`` (``rtol``/``atol``, as :func:`~.onnx_export.export_onnx`); and
+            the package must reproduce the training run's reference outputs, when the checkpoint
+            records them (:func:`~milia_pipeline.models.reference_outputs.check_reference_outputs`).
+            A mismatch removes the files this call wrote and raises.
 
     Returns:
         The package directory.
@@ -152,7 +159,7 @@ def package_checkpoint(
     Raises:
         DeploymentError: The checkpoint is missing, unreadable, or lacks the model weights or the
             model name and task type needed to rebuild the model; or the written package does not
-            reproduce the checkpoint's predictions.
+            reproduce the checkpoint's predictions or its training run's reference outputs.
     """
     source = Path(checkpoint_path).expanduser()
     if not source.is_file():
@@ -198,6 +205,9 @@ def package_checkpoint(
         "checkpoint_format_version": version_info.get("checkpoint_format_version"),
         "signature": _signature(checkpoint, run_info, contract),
         "input_example": list(run_info.get("input_example") or []),
+        # The training run's outputs on its examples (models/reference_outputs.py); also in
+        # model.pt, which the SHA-256 covers and from which they are checked
+        "reference_outputs": checkpoint.get("reference_outputs"),
         "structure_example": (
             list(run_info.get("structure_example") or []) if contract.accepts(STRUCTURE) else []
         ),
@@ -232,6 +242,7 @@ def package_checkpoint(
                 _check_reproduces_structures(
                     source, package, manifest["structure_example"], rtol=rtol, atol=atol
                 )
+            _check_reference_outputs(package, target, run_info.get("versions"))
         except DeploymentError:
             for name in (PACKAGE_CHECKPOINT, PACKAGE_MANIFEST, MODEL_CARD):
                 (package / name).unlink(missing_ok=True)
@@ -240,6 +251,25 @@ def package_checkpoint(
 
 
 _FALLBACK_EXAMPLE = ("CCO",)
+
+
+def _check_reference_outputs(
+    package: Path, checkpoint: Path, recorded_versions: dict[str, Any] | None
+) -> None:
+    """The package reproduces its training run's reference outputs in this environment (a
+    package written later than training, under other libraries, is caught here)."""
+    from milia_pipeline.exceptions import ReferenceOutputsError
+    from milia_pipeline.models.reference_outputs import check_reference_outputs
+
+    try:
+        check_reference_outputs(
+            checkpoint,
+            package,
+            label=f"The package in {package}",
+            recorded_versions=recorded_versions,
+        )
+    except ReferenceOutputsError as exc:
+        raise DeploymentError(str(exc)) from exc
 
 
 def _input_contract(checkpoint: Path) -> InputContract:
@@ -617,6 +647,21 @@ def _structures_line(manifest: dict[str, Any]) -> str:
     return "none (the model does not accept structure inputs)."
 
 
+def _reference_line(record: dict[str, Any] | None) -> str:
+    if not record:
+        return "none: the checkpoint was written before MILIA recorded them."
+    kinds = ", ".join(
+        f"{len(record[kind]['inputs'])} {kind}"
+        for kind in ("identifier", "structure")
+        if kind in record
+    )
+    versions = ", ".join(f"{k} {v}" for k, v in sorted((record.get("versions") or {}).items()))
+    return (
+        f"the training run's outputs on its examples ({kinds}), recorded with {versions}; checked "
+        "whenever the package is loaded."
+    )
+
+
 def _show(value: Any) -> str:
     if value is None or value == [] or value == {}:
         return "not recorded"
@@ -805,6 +850,7 @@ def model_card(manifest: dict[str, Any]) -> str:
         f"- Target scaling: {_target_scaling_line(manifest.get('target_scaler'))}",
         f"- Input drift reference: {_drift_line(manifest.get('input_reference'))}",
         f"- Example input: {_show(manifest.get('input_example'))}",
+        f"- Reference outputs: {_reference_line(manifest.get('reference_outputs'))}",
         f"- Example structures: {_structures_line(manifest)}",
         "",
         "## Training data",

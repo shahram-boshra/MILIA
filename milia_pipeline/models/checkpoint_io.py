@@ -13,13 +13,17 @@ Checkpoints written by MILIA hold only state dicts, tensors and plain metadata, 
 
 from __future__ import annotations
 
+import logging
+import os
 import pickle
 from pathlib import Path
 from typing import Any
 
 import torch
 
-__all__ = ["load_checkpoint_file"]
+logger = logging.getLogger(__name__)
+
+__all__ = ["load_checkpoint_file", "record_in_checkpoint"]
 
 _REJECTION_NOTE = (
     "MILIA reads checkpoints with torch.load(weights_only=True) and never falls back to full unpickling, which can "
@@ -55,3 +59,28 @@ def load_checkpoint_file(
         if weights_only:
             exc.add_note(_REJECTION_NOTE)
         raise
+
+
+def record_in_checkpoint(path: str | Path, key: str, value: Any) -> bool:
+    """Store ``value`` in the checkpoint at ``path`` under ``key`` (atomic rewrite).
+
+    The checkpoint is written to a temporary sibling and renamed over the original
+    (``os.replace``), so it is either the old file or the complete new one.
+
+    Returns:
+        ``True`` when stored; ``False`` when the file could not be read or written (logged, the
+        original kept).
+    """
+    path = Path(path)
+    temporary = path.with_name(f".{path.name}.tmp")
+    try:
+        checkpoint = load_checkpoint_file(path, map_location="cpu")
+        checkpoint[key] = value
+        torch.save(checkpoint, temporary)
+        os.replace(temporary, path)
+    except Exception as exc:
+        temporary.unlink(missing_ok=True)
+        logger.error(f"Could not store {key} in {path}: {exc}")
+        return False
+    logger.info(f"{key} stored in {path}")
+    return True

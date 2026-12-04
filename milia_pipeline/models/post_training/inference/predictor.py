@@ -780,6 +780,18 @@ class Predictor:
             return output.cpu().numpy()
         return output
 
+    @torch.no_grad()
+    def model_outputs(self, dataset: list[Data] | Dataset, batch_size: int = 32) -> torch.Tensor:
+        """The model's own outputs on ``dataset``, before unscaling and post-processing (on CPU).
+
+        What the network computes from its inputs: standardized under target scaling, logits for a
+        classifier. Reference outputs (``models/reference_outputs.py``) are compared here, so a
+        tolerance means the same for every target whatever its units.
+        """
+        loader = DataLoader(dataset, batch_size=batch_size, shuffle=False)
+        outputs = [self._forward(batch.to(self.device)).cpu() for batch in loader]
+        return torch.cat(outputs, dim=0)
+
     def predict_with_intervals(
         self, dataset: list[Data] | Dataset, batch_size: int = 32
     ) -> dict[str, Any]:

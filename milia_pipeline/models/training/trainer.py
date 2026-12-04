@@ -26,7 +26,6 @@ import contextlib
 import copy
 import inspect
 import logging
-import os
 import re
 from collections import defaultdict
 from datetime import datetime
@@ -45,7 +44,7 @@ from milia_pipeline.models.capabilities import (
     REGRESSION_TASKS,
     output_level,
 )
-from milia_pipeline.models.checkpoint_io import load_checkpoint_file
+from milia_pipeline.models.checkpoint_io import load_checkpoint_file, record_in_checkpoint
 from milia_pipeline.models.edge_rows import molecule_pair_rows, scored_pairs
 from milia_pipeline.models.post_training.conformal import (
     DEFAULT_ALPHA,
@@ -988,16 +987,7 @@ class Trainer:
 
     def _record_in_checkpoint(self, path: Path, key: str, value: Any) -> None:
         """Store ``value`` in the checkpoint at ``path`` under ``key`` (atomic rewrite)."""
-        temporary = path.with_name(f".{path.name}.tmp")
-        try:
-            checkpoint = load_checkpoint_file(path, map_location="cpu")
-            checkpoint[key] = value
-            torch.save(checkpoint, temporary)
-            os.replace(temporary, path)
-            logger.info(f"{key} stored in {path}")
-        except Exception as exc:
-            temporary.unlink(missing_ok=True)
-            logger.error(f"Could not store {key} in {path}: {exc}")
+        record_in_checkpoint(path, key, value)
 
     def _record_test_metrics(self, path: Path, metrics: dict[str, float]) -> None:
         """Store ``metrics`` in the checkpoint at ``path`` as ``test_metrics`` (atomic rewrite)."""
