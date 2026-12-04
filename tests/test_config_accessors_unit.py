@@ -403,25 +403,27 @@ class TestRegistryIntegration:
             assert accessors_module._REGISTRY_AVAILABLE is True
             assert accessors_module._REGISTRY_INITIALIZED is True
 
-    def test_init_registry_import_error(self):
+    def test_init_registry_import_error(self, monkeypatch):
         """Test registry initialization with ImportError."""
         import milia_pipeline.config.config_accessors as accessors_module
 
-        accessors_module._REGISTRY_INITIALIZED = False
-        accessors_module._REGISTRY_AVAILABLE = False
+        # _init_registry sets these globals; monkeypatch restores every one after the test
+        for name in (
+            "_REGISTRY_IMPORT_ERROR",
+            "_registry_list_all",
+            "_registry_get",
+            "_registry_is_registered",
+            "_registry_get_default",
+        ):
+            monkeypatch.setattr(accessors_module, name, getattr(accessors_module, name))
+        monkeypatch.setattr(accessors_module, "_REGISTRY_INITIALIZED", False)
+        monkeypatch.setattr(accessors_module, "_REGISTRY_AVAILABLE", False)
+        # A None entry in sys.modules makes the import raise ModuleNotFoundError (the import
+        # system's module cache)
+        monkeypatch.setitem(sys.modules, "milia_pipeline.datasets.registry", None)
 
-        import builtins
-
-        original_import = builtins.__import__
-
-        def mock_import(name, *args, **kwargs):
-            if "milia_pipeline.datasets.registry" in name:
-                raise ImportError("Mocked registry import failure")
-            return original_import(name, *args, **kwargs)
-
-        with patch("builtins.__import__", side_effect=mock_import):
-            result = accessors_module._init_registry()
-            assert result is False
+        assert accessors_module._init_registry() is False
+        assert accessors_module._REGISTRY_AVAILABLE is False
 
     def test_init_registry_already_initialized(self):
         """Test registry initialization when already initialized."""

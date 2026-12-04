@@ -432,18 +432,14 @@ class TestLazyImportTorch:
         # Result should be either torch module or None
         assert result is None or hasattr(result, "Tensor")
 
-    @patch.dict("sys.modules", {"torch": None})
     def test_lazy_import_torch_import_error(self):
         """Test _lazy_import_torch returns None when torch unavailable."""
-        # Need to reload module to test import behavior
         from milia_pipeline.models.hpo.transfer import meta_features
 
-        # Patch the import inside the function
-        with patch("builtins.__import__", side_effect=ImportError("No torch")):
-            # Call the function directly, which tries to import torch
-            _result = meta_features._lazy_import_torch()
-            # Should return None on ImportError
-            # Note: This may not work perfectly due to caching
+        # A None entry in sys.modules makes `import torch` raise ModuleNotFoundError (the import
+        # system's module cache); the function catches it
+        with patch.dict(sys.modules, {"torch": None}):
+            assert meta_features._lazy_import_torch() is None
 
     def test_lazy_import_torch_caches_result(self):
         """Test that _lazy_import_torch can be called multiple times."""

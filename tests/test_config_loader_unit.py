@@ -503,20 +503,12 @@ class TestPhase5RegistryIntegration(unittest.TestCase):
 
     def test_init_registry_import_error(self):
         """Test registry initialization with ImportError."""
-        # Mock failed import
-        import builtins
-
         import milia_pipeline.config.config_loader as loader_module
         from milia_pipeline.config.config_loader import _init_registry
 
-        original_import = builtins.__import__
-
-        def mock_import(name, *args, **kwargs):
-            if "milia_pipeline.datasets.registry" in name:
-                raise ImportError("Mocked registry import failure")
-            return original_import(name, *args, **kwargs)
-
-        with patch("builtins.__import__", side_effect=mock_import):
+        # A None entry in sys.modules makes the import raise ModuleNotFoundError (the import
+        # system's module cache); setUp/tearDown reset and restore the registry globals
+        with patch.dict(sys.modules, {"milia_pipeline.datasets.registry": None}):
             result = _init_registry()
 
             # Should return False and set appropriate flags

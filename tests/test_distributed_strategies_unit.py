@@ -1159,19 +1159,16 @@ class TestWrapModel:
             manager = DistributedManager(strategy="fsdp", verbose=False)
             manager.setup()
 
-            # Remove fsdp from sys.modules to force import error
-            with patch.dict("sys.modules", {"torch.distributed.fsdp": None}):
-
-                def mock_import(name, *args, **kwargs):
-                    if "fsdp" in name:
-                        raise ImportError("FSDP not available")
-                    return __import__(name, *args, **kwargs)
-
-                with (
-                    patch("builtins.__import__", side_effect=mock_import),
-                    pytest.raises(DistributedError) as exc_info,
-                ):
-                    manager.wrap_model(simple_model)
+            # A None entry in sys.modules makes the import raise ModuleNotFoundError (the import
+            # system's module cache)
+            with (
+                patch.dict(
+                    "sys.modules",
+                    {"torch.distributed.fsdp": None, "torch.distributed.fsdp.wrap": None},
+                ),
+                pytest.raises(DistributedError) as exc_info,
+            ):
+                manager.wrap_model(simple_model)
 
         assert "FSDP requires PyTorch" in str(exc_info.value)
 
@@ -1193,14 +1190,9 @@ class TestWrapModel:
         manager = DistributedManager(strategy="deepspeed", verbose=False)
         manager.setup()
 
-        # Force import to fail by patching the import system
-        def mock_import(name, *args, **kwargs):
-            if name == "deepspeed":
-                raise ImportError("DeepSpeed not installed")
-            return __import__(name, *args, **kwargs)
-
+        # A None entry in sys.modules makes `import deepspeed` raise ModuleNotFoundError
         with (
-            patch("builtins.__import__", side_effect=mock_import),
+            patch.dict("sys.modules", {"deepspeed": None}),
             pytest.raises(DistributedError) as exc_info,
         ):
             manager.wrap_model(simple_model)
@@ -2389,19 +2381,20 @@ class TestFSDPWrapModelAdditional:
                 },
             ),
             patch("torch.cuda.current_device", return_value=0),
-            patch(
-                "builtins.__import__",
-                side_effect=lambda name, *args, **kwargs: (
-                    mock_fsdp_module
-                    if "fsdp" in name and "wrap" not in name
-                    else mock_wrap_module
-                    if "wrap" in name
-                    else __import__(name, *args, **kwargs)
-                ),
-            ),
         ):
-            # This test verifies the FSDP path exists; actual wrapping would require real imports
-            pass
+            # The Mock modules in sys.modules are what `from torch.distributed.fsdp import …`
+            # receives (unittest.mock, "Mocking imports with patch.dict")
+            wrapped = manager.wrap_model(simple_model)
+
+        assert wrapped is mock_fsdp_instance
+        mock_cpu_offload_class.assert_called_once_with(offload_params=True)
+        mock_fsdp_class.assert_called_once()
+        call = mock_fsdp_class.call_args
+        assert call.args == (simple_model,)
+        assert call.kwargs["auto_wrap_policy"] is mock_auto_wrap_policy
+        assert call.kwargs["cpu_offload"] is mock_cpu_offload_class.return_value
+        assert call.kwargs["mixed_precision"] is mock_mixed_precision_class.return_value
+        assert call.kwargs["device_id"] == 0
 
     def test_wrap_model_fsdp_without_cpu_offload(self, clean_env):
         """Test FSDP wrap_model without CPU offload."""
@@ -2592,13 +2585,9 @@ class TestAllGatherAdditional:
             manager = DistributedManager(strategy="horovod", verbose=False)
             manager.setup()
 
-            # Now simulate import error during all_gather by making import fail
-            def mock_import(name, *args, **kwargs):
-                if "horovod" in name:
-                    raise ImportError("Horovod not available")
-                return __import__(name, *args, **kwargs)
-
-            with patch("builtins.__import__", side_effect=mock_import):
+            # Horovod unimportable during all_gather: a None entry in sys.modules makes the import
+            # raise ModuleNotFoundError (the import system's module cache)
+            with patch.dict("sys.modules", {"horovod": None, "horovod.torch": None}):
                 tensor = torch.tensor([1.0, 2.0])
                 result = manager.all_gather(tensor)
 
@@ -2625,14 +2614,9 @@ class TestWrapModelEdgeCases:
             manager = DistributedManager(strategy="horovod", verbose=False)
             manager.setup()
 
-        # Now simulate import error during wrap_model
-        def mock_import(name, *args, **kwargs):
-            if name == "horovod.torch":
-                raise ImportError("Horovod not installed")
-            return __import__(name, *args, **kwargs)
-
+        # Horovod unimportable during wrap_model (a None entry in sys.modules)
         with (
-            patch("builtins.__import__", side_effect=mock_import),
+            patch.dict("sys.modules", {"horovod": None, "horovod.torch": None}),
             pytest.raises(DistributedError) as exc_info,
         ):
             manager.wrap_model(simple_model)
@@ -2688,13 +2672,8 @@ class TestBarrierAdditional:
             manager = DistributedManager(strategy="horovod", verbose=False)
             manager.setup()
 
-            # Simulate import error during barrier by making import fail
-            def mock_import(name, *args, **kwargs):
-                if "horovod" in name:
-                    raise ImportError("Horovod not available")
-                return __import__(name, *args, **kwargs)
-
-            with patch("builtins.__import__", side_effect=mock_import):
+            # Horovod unimportable during barrier (a None entry in sys.modules)
+            with patch.dict("sys.modules", {"horovod": None, "horovod.torch": None}):
                 # Should not raise, just pass
                 manager.barrier()
 
@@ -2718,13 +2697,8 @@ class TestCleanupAdditional:
             manager = DistributedManager(strategy="horovod", verbose=False)
             manager.setup()
 
-            # Simulate import error during cleanup by making import fail
-            def mock_import(name, *args, **kwargs):
-                if "horovod" in name:
-                    raise ImportError("Horovod not available")
-                return __import__(name, *args, **kwargs)
-
-            with patch("builtins.__import__", side_effect=mock_import):
+            # Horovod unimportable during cleanup (a None entry in sys.modules)
+            with patch.dict("sys.modules", {"horovod": None, "horovod.torch": None}):
                 # Should not raise, just pass
                 manager.cleanup()
 

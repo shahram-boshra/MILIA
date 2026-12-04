@@ -557,18 +557,21 @@ class TestTransformationConstants:
 class TestTransformationSystemAvailability:
     """Test suite for transformation system availability checks."""
 
-    def test_check_transformation_system_availability_success(self):
-        """Test successful transformation system availability check."""
-        # Reset the global flag
-        config_constants.TRANSFORMATION_SYSTEM_AVAILABLE = None
+    def test_check_transformation_system_availability_success(self, monkeypatch):
+        """The three transformation-system modules are found, so the system is available."""
+        # Unset the cached flag for this test only (restored afterwards)
+        monkeypatch.setattr(config_constants, "TRANSFORMATION_SYSTEM_AVAILABLE", None)
 
-        with patch("builtins.__import__") as mock_import:
-            # Mock successful imports
-            mock_import.return_value = MagicMock()
+        assert config_constants._check_transformation_system_availability() is True
 
-            result = config_constants._check_transformation_system_availability()
-            # Result depends on actual system availability
-            assert isinstance(result, bool)
+    def test_check_transformation_system_availability_missing_module(self, monkeypatch):
+        """A required module that cannot be imported makes the system unavailable."""
+        monkeypatch.setattr(config_constants, "TRANSFORMATION_SYSTEM_AVAILABLE", None)
+        # A None entry in sys.modules makes the module unimportable (the import system's module
+        # cache), and importlib.util.find_spec returns None for it
+        monkeypatch.setitem(sys.modules, "milia_pipeline.transformations.graph_transforms", None)
+
+        assert config_constants._check_transformation_system_availability() is False
 
     def test_check_transformation_system_availability_cached(self):
         """Test that availability check is cached."""
@@ -1404,35 +1407,28 @@ class TestRegistryInitialization:
             config_constants._REGISTRY_INITIALIZED = original_initialized
             config_constants._REGISTRY_AVAILABLE = original_available
 
-    def test_init_registry_import_error(self):
-        """Test _init_registry handles ImportError gracefully."""
-        # Save ALL original state — _init_registry modifies these globals
-        original_initialized = config_constants._REGISTRY_INITIALIZED
-        original_available = config_constants._REGISTRY_AVAILABLE
-        original_error = config_constants._REGISTRY_IMPORT_ERROR
-        original_list_all = config_constants._registry_list_all
-        original_get = config_constants._registry_get
-        original_is_registered = config_constants._registry_is_registered
-        original_get_default = config_constants._registry_get_default
+    def test_init_registry_import_error(self, monkeypatch):
+        """An unimportable registry leaves it unavailable and records why."""
+        # _init_registry sets these globals; monkeypatch restores every one after the test
+        for name in (
+            "_REGISTRY_AVAILABLE",
+            "_REGISTRY_IMPORT_ERROR",
+            "_registry_list_all",
+            "_registry_get",
+            "_registry_is_registered",
+            "_registry_get_default",
+        ):
+            monkeypatch.setattr(config_constants, name, getattr(config_constants, name))
+        monkeypatch.setattr(config_constants, "_REGISTRY_INITIALIZED", False)
+        monkeypatch.setattr(config_constants, "_REGISTRY_AVAILABLE", False)
+        # A None entry in sys.modules makes the import raise ModuleNotFoundError (the import
+        # system's module cache)
+        monkeypatch.setitem(sys.modules, "milia_pipeline.datasets.registry", None)
 
-        try:
-            # Reset state
-            config_constants._REGISTRY_INITIALIZED = False
-            config_constants._REGISTRY_AVAILABLE = False
-
-            with patch("builtins.__import__", side_effect=ImportError("Test import error")):
-                _result = config_constants._init_registry()
-                # Should return False on import error
-                assert config_constants._REGISTRY_INITIALIZED is True
-        finally:
-            # Restore ALL original state
-            config_constants._REGISTRY_INITIALIZED = original_initialized
-            config_constants._REGISTRY_AVAILABLE = original_available
-            config_constants._REGISTRY_IMPORT_ERROR = original_error
-            config_constants._registry_list_all = original_list_all
-            config_constants._registry_get = original_get
-            config_constants._registry_is_registered = original_is_registered
-            config_constants._registry_get_default = original_get_default
+        assert config_constants._init_registry() is False
+        assert config_constants._REGISTRY_INITIALIZED is True
+        assert config_constants._REGISTRY_AVAILABLE is False
+        assert "milia_pipeline.datasets.registry" in config_constants._REGISTRY_IMPORT_ERROR
 
 
 class TestDynamicDatasetDiscovery:

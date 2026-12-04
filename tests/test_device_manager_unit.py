@@ -33,7 +33,9 @@ Author: milia Team
 Version: 1.1.0
 """
 
+import importlib.machinery
 import sys
+import types
 from pathlib import Path
 
 # Add project root to Python path FIRST
@@ -896,25 +898,13 @@ class TestDeviceAvailabilityChecking:
         with patch("torch.cuda.is_available", return_value=False):
             manager = DeviceManager(verbose=False)
 
-        # Mock successful import of torch_xla
-        mock_torch_xla = MagicMock()
-        mock_xm = MagicMock()
+        # An importable torch_xla: a module with a spec in sys.modules, which is what
+        # importlib.util.find_spec returns for an imported module
+        torch_xla = types.ModuleType("torch_xla")
+        torch_xla.__spec__ = importlib.machinery.ModuleSpec("torch_xla", None)
 
-        with patch.dict(
-            "sys.modules", {"torch_xla": mock_torch_xla, "torch_xla.core.xla_model": mock_xm}
-        ):
-            # Force the import to succeed by patching __import__
-            def mock_import(name, *args, **kwargs):
-                if "torch_xla" in name:
-                    return mock_torch_xla
-                return __builtins__["__import__"](name, *args, **kwargs)
-
-            with patch("builtins.__import__", side_effect=mock_import):
-                result = manager._is_tpu_available()
-
-        # Since we're mocking at import level, the actual method checks import
-        # The real implementation catches ImportError
-        assert result is True or result is False  # Depends on actual import behavior
+        with patch.dict("sys.modules", {"torch_xla": torch_xla}):
+            assert manager._is_tpu_available() is True
 
     def test_is_tpu_available_false_import_error(self):
         """Test _is_tpu_available returns False when import fails."""

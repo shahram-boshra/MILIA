@@ -491,36 +491,6 @@ class TestRandomSplit:
 # =============================================================================
 
 
-def _create_mock_sklearn_import(mock_train_test_split_func):
-    """
-    Create a mock import function that intercepts sklearn imports.
-
-    This helper creates a custom __import__ function that returns a mock
-    sklearn.model_selection module with the provided train_test_split function,
-    while delegating all other imports to the real __import__.
-
-    Args:
-        mock_train_test_split_func: Function to use as train_test_split mock
-
-    Returns:
-        A mock import function suitable for use with patch on builtins.__import__
-    """
-    real_import = (
-        __builtins__.__import__
-        if isinstance(__builtins__, dict)
-        else __builtins__.__dict__["__import__"]
-    )
-
-    def mock_import(name, *args, **kwargs):
-        if name == "sklearn.model_selection":
-            mock_module = MagicMock()
-            mock_module.train_test_split = mock_train_test_split_func
-            return mock_module
-        return real_import(name, *args, **kwargs)
-
-    return mock_import
-
-
 class TestStratifiedSplit:
     """Test DataSplitter.stratified_split method."""
 

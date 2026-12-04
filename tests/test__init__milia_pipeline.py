@@ -474,24 +474,16 @@ class TestSmokeConditionalPostTrainingExports:
         import importlib
 
         target = "milia_pipeline.models.post_training"
-        original_import = (
-            __builtins__.__import__ if hasattr(__builtins__, "__import__") else __import__
-        )
-
-        def _mock_import(name, *args, **kwargs):
-            if name == target or name.startswith(target + "."):
-                raise ImportError(f"Mocked: {name} unavailable")
-            return original_import(name, *args, **kwargs)
-
         # Snapshot sys.modules BEFORE the mocked reload so we can fully
-        # restore it afterwards.  importlib.reload() with a mocked
-        # builtins.__import__ can evict or corrupt submodule entries in
-        # sys.modules, which would break subsequent test-file collection
-        # in the same pytest process.
+        # restore it afterwards.  importlib.reload() re-imports submodules and
+        # can replace their sys.modules entries, which would break subsequent
+        # test-file collection in the same pytest process.
         saved_modules = sys.modules.copy()
 
         try:
-            with patch("builtins.__import__", side_effect=_mock_import):
+            # A None entry in sys.modules makes importing the target (and anything under it)
+            # raise ModuleNotFoundError (the import system's module cache)
+            with patch.dict(sys.modules, {target: None}):
                 reloaded = importlib.reload(milia_pkg)
 
             assert reloaded._POST_TRAINING_AVAILABLE is False, (
@@ -518,19 +510,12 @@ class TestSmokeConditionalPostTrainingExports:
         import importlib
 
         target = "milia_pipeline.models.post_training.data_preparation"
-        original_import = (
-            __builtins__.__import__ if hasattr(__builtins__, "__import__") else __import__
-        )
-
-        def _mock_import(name, *args, **kwargs):
-            if name == target or name.startswith(target + "."):
-                raise ImportError(f"Mocked: {name} unavailable")
-            return original_import(name, *args, **kwargs)
-
         saved_modules = sys.modules.copy()
 
         try:
-            with patch("builtins.__import__", side_effect=_mock_import):
+            # A None entry in sys.modules makes importing the target (and anything under it)
+            # raise ModuleNotFoundError (the import system's module cache)
+            with patch.dict(sys.modules, {target: None}):
                 reloaded = importlib.reload(milia_pkg)
 
             assert reloaded._DATA_PREPARATION_AVAILABLE is False, (
@@ -553,19 +538,12 @@ class TestSmokeConditionalPostTrainingExports:
         import importlib
 
         target = "milia_pipeline.models.post_training.transfer_learning"
-        original_import = (
-            __builtins__.__import__ if hasattr(__builtins__, "__import__") else __import__
-        )
-
-        def _mock_import(name, *args, **kwargs):
-            if name == target or name.startswith(target + "."):
-                raise ImportError(f"Mocked: {name} unavailable")
-            return original_import(name, *args, **kwargs)
-
         saved_modules = sys.modules.copy()
 
         try:
-            with patch("builtins.__import__", side_effect=_mock_import):
+            # A None entry in sys.modules makes importing the target (and anything under it)
+            # raise ModuleNotFoundError (the import system's module cache)
+            with patch.dict(sys.modules, {target: None}):
                 reloaded = importlib.reload(milia_pkg)
 
             assert reloaded._TRANSFER_LEARNING_AVAILABLE is False, (
