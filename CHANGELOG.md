@@ -374,6 +374,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deprecated
 
+- Uncertainty leftovers superseded by the filter stage (`filter_config.dmc_uncertainty_filter.max_uncertainty`) and
+  `models.training.loss.sample_weighting`; each keeps its behaviour, warns with a `FutureWarning` naming its
+  replacement, and will be removed in 2.0.0: the transform `FilterByDMCUncertainty` (it reads `dmc_uncertainty`,
+  which no dataset sets, so it never acted; the shipped `milia_filtered` setup no longer lists it), and
+  `detect_dmc_statistical_outliers()` and `calculate_dmc_uncertainty_weights()` (`milia_pipeline.config`, unused by
+  MILIA). The DMC graph attributes `uncertainty_weight`, `relative_uncertainty` and `high_uncertainty` are still stored
+  until 2.0.0; nothing in MILIA reads them (training weights come from `uncertainty`), and the relative-uncertainty
+  flag compares the error bar with the total energy.
+
 - `uncertainty_handling.use_for_loss_weighting` and `uncertainty_handling.uncertainty_weighting` (the dataset
   configuration): no training path ever read them. They emit a `FutureWarning` (once per run) and will be removed in
   2.0.0; loss weighting is `models.training.loss.sample_weighting`. They are not mapped onto it, so a configuration

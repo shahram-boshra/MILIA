@@ -567,7 +567,18 @@ class DMCDatasetHandler(DatasetHandler):
         molecule_index: int,
         identifier: str,
     ) -> None:
-        """The DMC statistical uncertainty and its weight, when uncertainty handling is enabled."""
+        """The DMC statistical uncertainty and its weight, when uncertainty handling is enabled.
+
+        Stores ``uncertainty`` (σ, the error bar of ``Etot`` in Hartree), read by the filter stage
+        (``max_uncertainty``) and by training's ``sample_weighting``.
+
+        .. deprecated::
+            ``uncertainty_weight``, ``relative_uncertainty`` and ``high_uncertainty`` are still
+            stored for code that reads them and will be removed in MILIA 2.0.0: nothing in MILIA
+            reads them (training computes its weights from ``uncertainty``), and the
+            relative-uncertainty flag compares the error bar with the total energy, not a measure
+            of the label's precision.
+        """
         if not (
             self.dataset_config.is_uncertainty_enabled and self.dataset_config.uncertainty_config
         ):

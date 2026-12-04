@@ -74,14 +74,12 @@ transformations:
 
     milia_filtered:
       name: "milia_filtered"
-      description: "Milia setup with DMC uncertainty filtering for high-quality training data"
+      # Its former FilterByDMCUncertainty step read an attribute no dataset sets and never acted
+      # (deprecated, removed in 2.0.0); exclude DMC molecules by their uncertainty with
+      # filter_config.dmc_uncertainty_filter.max_uncertainty (Hartree)
+      description: "Milia setup with vibrational-mode normalization (uncertainty filtering: filter_config)"
       enabled: true
       transforms:
-        - name: "FilterByDMCUncertainty"
-          enabled: true
-          params:
-            max_uncertainty: 0.05
-            remove: false
         - name: "NormalizeVibrationalModes"
           enabled: true
           params:

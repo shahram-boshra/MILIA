@@ -1728,6 +1728,11 @@ def detect_dmc_statistical_outliers(
     Detects statistical outliers in DMC data based on uncertainty-to-energy ratios
     and other statistical criteria.
 
+    .. deprecated::
+        Removed in MILIA 2.0.0. Its relative-uncertainty flag (σ/|Etot| > 10 %) compares the
+        error bar with the total energy, not a measure of the label's precision. Use
+        ``filter_config.dmc_uncertainty_filter.max_uncertainty``.
+
     Note: This function is kept for backward compatibility but new code should use
     dataset handlers.
 
@@ -1747,6 +1752,12 @@ def detect_dmc_statistical_outliers(
     Raises:
         PropertyEnrichmentError: If energy data is invalid.
     """
+    from milia_pipeline.models._deprecations import (
+        DETECT_DMC_STATISTICAL_OUTLIERS_DEPRECATION,
+        warn_deprecated,
+    )
+
+    warn_deprecated(DETECT_DMC_STATISTICAL_OUTLIERS_DEPRECATION)
     # Handle configuration with fallback to global config
     if dataset_config is None:
         dataset_config = create_dataset_config_from_global()
@@ -1847,6 +1858,10 @@ def calculate_dmc_uncertainty_weights(
     """
     Calculates uncertainty weights for a batch of DMC molecules.
 
+    .. deprecated::
+        Removed in MILIA 2.0.0. Training never used these weights. Use
+        ``models.training.loss.sample_weighting``.
+
     Note: This function is kept for backward compatibility but new code should use
     dataset handlers.
 
@@ -1864,6 +1879,12 @@ def calculate_dmc_uncertainty_weights(
     Raises:
         ConfigurationError: If weighting strategy is unknown.
     """
+    from milia_pipeline.models._deprecations import (
+        CALCULATE_DMC_UNCERTAINTY_WEIGHTS_DEPRECATION,
+        warn_deprecated,
+    )
+
+    warn_deprecated(CALCULATE_DMC_UNCERTAINTY_WEIGHTS_DEPRECATION)
     # Handle configuration with fallback to global config
     if dataset_config is None:
         dataset_config = create_dataset_config_from_global()

@@ -677,6 +677,8 @@ class TestNormalizeVibrationalModes:
 # =============================================================================
 
 
+# Deprecated (removal 2.0.0); the warning is tested in tests/test_uncertainty_deprecations.py
+@pytest.mark.filterwarnings("ignore:FilterByDMCUncertainty is deprecated:FutureWarning")
 class TestFilterByDMCUncertainty:
     """Test suite for FilterByDMCUncertainty transform"""
 
@@ -1794,6 +1796,7 @@ class TestExceptionHandling:
 class TestTransformIntegration:
     """Integration tests for transform pipelines"""
 
+    @pytest.mark.filterwarnings("ignore:FilterByDMCUncertainty is deprecated:FutureWarning")
     def test_multiple_transform_application(self, quantum_graph_data):
         """Test applying multiple transforms in sequence"""
         # Create transforms
@@ -1811,6 +1814,7 @@ class TestTransformIntegration:
         assert hasattr(result, "charges")
         assert hasattr(result, "is_high_uncertainty")
 
+    @pytest.mark.filterwarnings("ignore:FilterByDMCUncertainty is deprecated:FutureWarning")
     def test_transform_chain_immutability(self, quantum_graph_data):
         """Test that chained transforms don't corrupt data"""
         original_energy = quantum_graph_data.energy.clone()
@@ -1828,6 +1832,7 @@ class TestTransformIntegration:
         assert torch.allclose(quantum_graph_data.charges, original_charges)
         assert not hasattr(quantum_graph_data, "is_high_uncertainty")
 
+    @pytest.mark.filterwarnings("ignore:FilterByDMCUncertainty is deprecated:FutureWarning")
     def test_partial_transform_application(self):
         """Test transforms when only some required attributes are present"""
         # Data with only some attributes
@@ -2105,6 +2110,7 @@ class TestPerformanceAndMemory:
         assert id(result.x) != id(sample_graph_data.x)
         assert result.x.data_ptr() != sample_graph_data.x.data_ptr()
 
+    @pytest.mark.filterwarnings("ignore:FilterByDMCUncertainty is deprecated:FutureWarning")
     def test_no_memory_leak_in_chain(self, quantum_graph_data):
         """Test that chained transforms don't cause memory issues"""
         transforms = [

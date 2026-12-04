@@ -115,6 +115,28 @@ def dataset_loss_weighting_deprecation(key: str) -> str:
     )
 
 
+# Uncertainty leftovers superseded by the filter stage (F131) and sample weighting (F134)
+FILTER_BY_DMC_UNCERTAINTY_DEPRECATION = (
+    "FilterByDMCUncertainty is deprecated and will be removed in MILIA "
+    f"{REMOVAL_VERSION}: it reads 'dmc_uncertainty', which no dataset sets, so it never "
+    "acted, and a transform cannot drop a molecule. Exclude molecules by their uncertainty "
+    "with filter_config.dmc_uncertainty_filter.max_uncertainty (--max-uncertainty)."
+)
+
+DETECT_DMC_STATISTICAL_OUTLIERS_DEPRECATION = (
+    "detect_dmc_statistical_outliers() is deprecated and will be removed in MILIA "
+    f"{REMOVAL_VERSION}: its relative-uncertainty flag compares the error bar with the total "
+    "energy, not a measure of the label's precision. Exclude molecules by their uncertainty "
+    "with filter_config.dmc_uncertainty_filter.max_uncertainty."
+)
+
+CALCULATE_DMC_UNCERTAINTY_WEIGHTS_DEPRECATION = (
+    "calculate_dmc_uncertainty_weights() is deprecated and will be removed in MILIA "
+    f"{REMOVAL_VERSION}: training never used its weights. Per-molecule loss weights from the "
+    "uncertainty are set with models.training.loss.sample_weighting."
+)
+
+
 TRAIN_FINAL_MODEL_DEPRECATION = (
     "HPOManager.train_final_model() is deprecated and will be removed in MILIA "
     f"{REMOVAL_VERSION}: its checkpoint records no run information, target scaling, input "

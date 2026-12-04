@@ -1046,6 +1046,14 @@ class TestHandlerBasedRefinement(unittest.TestCase):
 # ==============================================================================
 
 
+# Deprecated in favour of the filter stage and sample_weighting (removal 2.0.0); the warning is
+# tested in tests/test_uncertainty_deprecations.py and caught here (scikit-learn practice)
+@pytest.mark.filterwarnings(
+    "ignore:detect_dmc_statistical_outliers\\(\\) is deprecated:FutureWarning"
+)
+@pytest.mark.filterwarnings(
+    "ignore:calculate_dmc_uncertainty_weights\\(\\) is deprecated:FutureWarning"
+)
 class TestDMCRefinement(unittest.TestCase):
     """Test DMC-specific refinement functions: detect_dmc_statistical_outliers, calculate_dmc_uncertainty_weights"""
 
@@ -2372,6 +2380,14 @@ class TestPhase6RegistryStatus(unittest.TestCase):
         self.assertIn("Wavefunction", types)
 
 
+# Deprecated in favour of the filter stage and sample_weighting (removal 2.0.0); the warning is
+# tested in tests/test_uncertainty_deprecations.py and caught here (scikit-learn practice)
+@pytest.mark.filterwarnings(
+    "ignore:detect_dmc_statistical_outliers\\(\\) is deprecated:FutureWarning"
+)
+@pytest.mark.filterwarnings(
+    "ignore:calculate_dmc_uncertainty_weights\\(\\) is deprecated:FutureWarning"
+)
 class TestPhase6RefactoredFunctions(unittest.TestCase):
     """
     Test Phase 6 refactored functions use feature-based queries.
@@ -3119,6 +3135,14 @@ class TestPhase6MigrationSummary(unittest.TestCase):
 # ==============================================================================
 
 
+# Deprecated in favour of the filter stage and sample_weighting (removal 2.0.0); the warning is
+# tested in tests/test_uncertainty_deprecations.py and caught here (scikit-learn practice)
+@pytest.mark.filterwarnings(
+    "ignore:detect_dmc_statistical_outliers\\(\\) is deprecated:FutureWarning"
+)
+@pytest.mark.filterwarnings(
+    "ignore:calculate_dmc_uncertainty_weights\\(\\) is deprecated:FutureWarning"
+)
 class TestCalculateUncertaintyWeightsEdgeCases(unittest.TestCase):
     """
     Test edge cases for calculate_dmc_uncertainty_weights including

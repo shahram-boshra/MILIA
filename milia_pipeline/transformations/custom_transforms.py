@@ -1088,6 +1088,12 @@ class FilterByDMCUncertainty(QuantumTransformBase):
     """
     Filter molecules based on DMC uncertainty.
 
+    .. deprecated::
+        Removed in MILIA 2.0.0. It reads ``dmc_uncertainty``, which no dataset sets (the DMC
+        handler stores ``uncertainty``), so it never acted; and a transform maps a graph to a
+        graph — excluding a molecule is the filter stage's (PyG ``pre_filter``). Use
+        ``filter_config.dmc_uncertainty_filter.max_uncertainty`` (``--max-uncertainty``).
+
     Research Use Cases:
     - Remove high-uncertainty samples for cleaner training
     - Create difficulty-stratified datasets
@@ -1128,6 +1134,12 @@ class FilterByDMCUncertainty(QuantumTransformBase):
             remove: If True, return None for filtered samples.
                    If False, mark sample with flag for downstream filtering.
         """
+        from milia_pipeline.models._deprecations import (
+            FILTER_BY_DMC_UNCERTAINTY_DEPRECATION,
+            warn_deprecated,
+        )
+
+        warn_deprecated(FILTER_BY_DMC_UNCERTAINTY_DEPRECATION)
         super().__init__()
         self.max_uncertainty = max_uncertainty
         self.remove = remove
