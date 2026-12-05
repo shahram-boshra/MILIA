@@ -484,6 +484,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A molecule built from an identifier and a QM record (QM9, DFT, DMC, and any dataset declaring the
+  `identifier_coordinate_based` strategy) is the record's molecule. Its atoms took the identifier's order and each
+  atom the coordinates of the first unused record atom of its element, so positions sat on other atoms than the
+  bonds join (in 51 % of the DFT slice's records, 65 % of DMC's and 99.7 % of QM9's whose geometry shows the
+  identifier's bonds) and per-atom record values (`Vesp`,
+  `Qmulliken`, bond lengths, vibrational modes) on other nodes; hydrogens followed the one tautomer a standard
+  InChI is read as (formamide as an imidic acid). Now every atom is the record's atom at its unchanged position;
+  heavy-atom bonds are the identifier's, each a bond of the geometry; hydrogens are bonded as in the geometry;
+  bond orders are perceived for that connectivity (`rdDetermineBonds`), or are the identifier's where none fit
+  (hypervalent Si, P, S species); stereochemistry is the geometry's. Each graph records how it was built
+  (`molecule_route`: `skeleton` or `identifier`). A record whose geometry lacks an identifier bond (a relaxed
+  geometry that dissociated) or a hydrogen bonded to no single atom is refused with the reason, counted in the
+  processing log. A SMILES identifier now gains its hydrogens (they were refused as an atom-count mismatch).
+
+- Processed files of such datasets record how their molecules were built (`<processed name>.molecules.json`); a file
+  without that record is rebuilt once from the raw files, as a file of an older layout is. A model trained on
+  molecules built before this release refuses structure inputs and predictions from such a dataset (its graphs are
+  now built in record order, unlike the model's training graphs) and says to re-process the dataset and retrain; a
+  checkpoint that does not record how its molecules were built is judged by the dataset it predicts. Prediction
+  from a processed file (`--test-path <file>.pt`) refuses a file without the record and names how to rebuild it.
+
 - Molecular descriptors are computed on the molecule their definitions are written for. The molecule a QM dataset
   builds is complete (every atom, hydrogens included, at its optimized geometry), and every descriptor saw it as
   such, so graph descriptors defined on the hydrogen-suppressed graph counted hydrogens as atoms: for ethanol

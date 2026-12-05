@@ -3475,9 +3475,15 @@ def handle_predict_mode(
 
         if test_path.is_dir():
             # Assume miliaDataset directory
+            from milia_pipeline.config.config_containers import create_dataset_config_from_global
             from milia_pipeline.datasets import miliaDataset
 
-            dataset = miliaDataset(root=str(test_path))
+            # Its molecules are built as this MILIA builds them (a stale file is rebuilt on load):
+            # a model trained on molecules built otherwise is refused before the dataset is loaded
+            # or rebuilt (models/input_contract.py)
+            dataset_config = create_dataset_config_from_global()
+            predictor.require_dataset(dataset_config.dataset_type)
+            dataset = miliaDataset(root=str(test_path), dataset_config=dataset_config)
 
             # Get split if specified
             if split != "all" and hasattr(dataset, "get_split"):
@@ -3491,6 +3497,7 @@ def handle_predict_mode(
             # is rejected; re-process the raw data to rebuild it.
             from torch_geometric.data.separate import separate
 
+            from milia_pipeline.datasets import miliaDataset
             from milia_pipeline.datasets.processed_io import StaleProcessedFileError, load_processed
 
             try:
@@ -3527,6 +3534,17 @@ def handle_predict_mode(
                 data_list = [collated_data]
             else:
                 raise ValueError(f"Could not determine number of graphs from slices: {slices}")
+
+            # A processed file is read as written (not rebuilt): its molecules must be built as
+            # this MILIA builds them, and as the model's training molecules were
+            dataset_type = getattr(data_list[0], "dataset_type", None) if data_list else None
+            stale_molecules = miliaDataset.stale_molecule_construction(test_path, dataset_type)
+            if stale_molecules is not None:
+                raise ValueError(
+                    f"{test_path}: {stale_molecules}. Re-run processing to rebuild it, or pass "
+                    "the dataset directory (rebuilt on load)."
+                )
+            predictor.require_dataset(dataset_type)
         elif (
             test_path.suffix.lower() in STRUCTURE_SUFFIXES or sdf_input
         ) and predictor.input_contract.accepts(STRUCTURE):

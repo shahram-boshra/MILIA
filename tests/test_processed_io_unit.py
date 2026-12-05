@@ -196,8 +196,9 @@ def test_dataset_rebuilds_an_older_layout_file_once(tmp_path):
     processed_path = _legacy_processed_file(tmp_path)
     molecules = _molecules()
 
-    def rebuild(self):
+    def rebuild(self):  # as processing does: the file and its molecule construction record
         _write_processed(processed_path, molecules)
+        self._write_molecule_construction(processed_path)
 
     with patch.object(miliaDataset, "process", autospec=True, side_effect=rebuild) as process:
         dataset = _dataset(tmp_path)
@@ -283,3 +284,45 @@ def test_a_processed_file_without_descriptors_keeps_no_record(tmp_path, caplog):
     dataset._finalize_dataset([dataset._save_chunk(_molecules(descriptor_names=False), 1)])
     assert not sidecar.exists()
     assert _reopen_warnings(tmp_path, caplog) == []
+
+
+def test_a_processed_file_records_how_its_molecules_were_built(tmp_path):
+    from milia_pipeline.molecules.featurization_record import molecule_construction_record
+
+    _, processed = _described(tmp_path)
+    sidecar = miliaDataset.molecule_construction_path(processed)
+    assert sidecar == processed.with_name(f"{processed.stem}.molecules.json")
+    assert json.loads(sidecar.read_text(encoding="utf-8")) == molecule_construction_record("DFT")
+    with patch.object(miliaDataset, "process", autospec=True) as process:
+        _dataset(tmp_path)
+    process.assert_not_called()
+
+
+@pytest.mark.parametrize("record", [None, "{}", '{"atom_order": "identifier"}', "not json"])
+def test_molecules_built_before_record_order_are_rebuilt_once(tmp_path, caplog, record):
+    """A DFT file without the record-order record (or with another) is rebuilt from the raw files,
+    as an older file layout is; the rebuilt file carries the record and is not rebuilt again."""
+    _, processed = _described(tmp_path)
+    sidecar = miliaDataset.molecule_construction_path(processed)
+    if record is None:
+        sidecar.unlink()
+    else:
+        sidecar.write_text(record, encoding="utf-8")
+
+    def rebuild(self):  # as processing does: the file and its molecule construction record
+        self._write_molecule_construction(processed)
+
+    with (
+        caplog.at_level("WARNING", logger="milia_pipeline.datasets.milia_dataset"),
+        patch.object(miliaDataset, "process", autospec=True, side_effect=rebuild) as process,
+    ):
+        _dataset(tmp_path)
+    process.assert_called_once()
+    assert any(
+        "built before MILIA kept each QM record's atom order" in r.getMessage()
+        and "Rebuilding the processed dataset" in r.getMessage()
+        for r in caplog.records
+    )
+    with patch.object(miliaDataset, "process", autospec=True) as process:
+        _dataset(tmp_path)
+    process.assert_not_called()

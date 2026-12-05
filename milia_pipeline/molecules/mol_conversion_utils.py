@@ -16,8 +16,9 @@ Functions no longer accept None handler or fallback to global config creation.
 KEY MODIFICATIONS FOR QM STRUCTURES:
 1. Disabled full sanitization in MolFromInchi/MolFromSmiles - uses sanitize=False
 2. Applied selective partial sanitization to avoid valence errors with bromine/halogens
-3. Removed stereochemistry operations (RemoveStereochemistry, AssignStereochemistryFrom3D)
-4. Removed back-conversion validation (InChI comparison) that rejected valid QM structures
+3. Stereochemistry from the QM geometry (identifier_coordinate_based: _build_in_record_order)
+4. Removed back-conversion validation (InChI comparison) that rejected valid QM structures; a
+   record is refused only when its geometry is not the identifier's molecule (CONSTRUCTION_REFUSALS)
 5. Added robust error handling for AddHs failures in problematic molecules
 6. Focus on preserving QM-optimized coordinates without structural modifications
 7. Enhanced with handler-specific exception types for better error context
@@ -54,6 +55,193 @@ from milia_pipeline.exceptions import (
 from milia_pipeline.handlers import DatasetHandler
 
 logger = logging.getLogger(__name__)
+
+# How an ``identifier_coordinate_based`` molecule was built (``_build_in_record_order``), recorded
+# on the molecule (and on its graph as ``molecule_route``)
+MOLECULE_ROUTE_PROP = "_milia_molecule_route"
+ROUTE_SKELETON = "skeleton"
+ROUTE_IDENTIFIER = "identifier"
+# Why a record is refused: its geometry is not the identifier's molecule, or no bond orders fit it
+REFUSED_SKELETON = "the record geometry lacks a bond of the identifier's heavy-atom skeleton"
+REFUSED_HYDROGEN = "a hydrogen of the record is not bonded to exactly one atom in its geometry"
+REFUSED_BOND_ORDERS = (
+    "no bond orders are perceived for the record geometry and the identifier's bonds, hydrogens "
+    "included, are not all bonds of it"
+)
+CONSTRUCTION_REFUSALS = (REFUSED_SKELETON, REFUSED_HYDROGEN, REFUSED_BOND_ORDERS)
+
+
+def _record_geometry(atomic_numbers: np.ndarray, coordinates: np.ndarray) -> Chem.Mol:
+    """The record's atoms, in its order, at its coordinates, bonded by distance.
+
+    Connectivity from covalent radii (``rdDetermineBonds.DetermineConnectivity``, connect-the-dots,
+    RDKit's port of xyz2mol); every atom keeps its record index and position.
+    """
+    molecule = Chem.RWMol()
+    conformer = Chem.Conformer(len(atomic_numbers))
+    for index, (number, (x, y, z)) in enumerate(zip(atomic_numbers, coordinates, strict=True)):
+        atom = Chem.Atom(int(number))
+        atom.SetNoImplicit(True)  # every hydrogen is a record atom
+        molecule.AddAtom(atom)
+        conformer.SetAtomPosition(index, Point3D(float(x), float(y), float(z)))
+    molecule.AddConformer(conformer, assignId=True)
+    geometry = molecule.GetMol()
+    rdDetermineBonds.DetermineConnectivity(geometry)
+    return geometry
+
+
+def _skeleton(molecule: Chem.Mol, indices: list[int]) -> tuple[Chem.Mol, list[int]]:
+    """The graph of ``indices`` (atoms by element, bonds without order) and its atom indices."""
+    position = {old: new for new, old in enumerate(indices)}
+    graph = Chem.RWMol()
+    for old in indices:
+        atom = Chem.Atom(molecule.GetAtomWithIdx(old).GetAtomicNum())
+        atom.SetNoImplicit(True)
+        graph.AddAtom(atom)
+    for bond in molecule.GetBonds():
+        a, b = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+        if a in position and b in position:
+            graph.AddBond(position[a], position[b], Chem.BondType.SINGLE)
+    graph.UpdatePropertyCache(strict=False)
+    return graph.GetMol(), indices
+
+
+def _embed_identifier(
+    identifier: Chem.Mol, geometry: Chem.Mol, *, hydrogens: bool
+) -> dict[int, int] | None:
+    """Identifier atom -> record atom, every identifier bond a geometry bond (heavy atoms only, or
+    every atom with ``hydrogens``).
+
+    The geometry may hold extra close contacts (a strained ring's cross-ring distance, a short
+    S/Si contact): among the embeddings, the one whose bonds are shortest relative to their atoms'
+    covalent radii. ``None`` when there is none.
+    """
+
+    def atoms(molecule: Chem.Mol) -> list[int]:
+        return [a.GetIdx() for a in molecule.GetAtoms() if hydrogens or a.GetAtomicNum() > 1]
+
+    query, query_atoms = _skeleton(identifier, atoms(identifier))
+    target, target_atoms = _skeleton(geometry, atoms(geometry))
+    if query.GetNumAtoms() != target.GetNumAtoms():
+        return None
+    if query.GetNumAtoms() == 0:
+        return {}
+    if query.GetNumBonds() == target.GetNumBonds():
+        match = target.GetSubstructMatch(query)  # isomorphic graphs: any embedding is the molecule
+        matches = (match,) if match else ()
+    else:
+        matches = target.GetSubstructMatches(query, uniquify=False)
+    if not matches:
+        return None
+    table = Chem.GetPeriodicTable()
+    positions = geometry.GetConformer().GetPositions()
+
+    def stretch(match: tuple[int, ...]) -> float:
+        total = 0.0
+        for bond in query.GetBonds():
+            a = target_atoms[match[bond.GetBeginAtomIdx()]]
+            b = target_atoms[match[bond.GetEndAtomIdx()]]
+            radii = table.GetRcovalent(geometry.GetAtomWithIdx(a).GetAtomicNum()) + (
+                table.GetRcovalent(geometry.GetAtomWithIdx(b).GetAtomicNum())
+            )
+            total += float(np.linalg.norm(positions[a] - positions[b])) / radii
+        return total
+
+    best = min(matches, key=stretch)
+    return {query_atoms[q]: target_atoms[t] for q, t in enumerate(best)}
+
+
+def _build_in_record_order(
+    identifier: Chem.Mol,
+    coordinates: np.ndarray,
+    atomic_numbers: np.ndarray,
+    molecular_charge: int,
+    mol_identifier: str,
+    molecule_index: int | None,
+    context: str,
+    logger: logging.Logger,
+) -> Chem.Mol:
+    """The record's molecule: its atoms, in its order, at its coordinates, bonded as the identifier
+    says and its geometry shows.
+
+    Every atom is the record's atom ``i`` at the record's position ``i``: the graph's nodes, its
+    positions and every per-atom value of the record (charges, potentials, forces, modes) share
+    one order, and the optimized geometry is never moved. Bonds, in order of preference:
+
+    * ``skeleton``: the identifier's heavy-atom bonds, each a bond of the geometry (extra close
+      contacts allowed); every hydrogen bonded to the one atom it touches in the geometry; bond
+      orders and charges perceived for that connectivity at the molecule's charge
+      (``rdDetermineBonds.DetermineBondOrders``). Hydrogens come from the geometry because an
+      identifier cannot state them: a standard InChI is the same for every tautomer (InChI
+      Trust FAQ), so ``MolFromInchi`` returns one tautomer (formamide as ``N=CO``).
+    * ``identifier``: when no bond orders fit (hypervalent or charge-separated Si, P, S, Br
+      species), the identifier's molecule itself, renumbered to the record order, when every
+      identifier bond, hydrogens included, is a bond of the geometry.
+
+    Stereochemistry is the geometry's (``Chem.AssignStereochemistryFrom3D``: tags from the conformer,
+    then RDKit's perception keeps only true stereocentres and stereo bonds).
+
+    Raises:
+        RDKitConversionError: The geometry is not the identifier's molecule (``REFUSED_SKELETON``,
+            ``REFUSED_HYDROGEN``) or neither route builds it (``REFUSED_BOND_ORDERS``).
+    """
+
+    def refuse(reason: str, detail: str) -> RDKitConversionError:
+        return RDKitConversionError(
+            molecule_index=molecule_index, inchi=mol_identifier, reason=reason, detail=detail
+        )
+
+    geometry = _record_geometry(atomic_numbers, coordinates)
+    to_record = _embed_identifier(identifier, geometry, hydrogens=False)
+    if to_record is None:
+        raise refuse(
+            REFUSED_SKELETON, "the identifier's heavy-atom bonds are not bonds of the geometry"
+        )
+
+    molecule = Chem.RWMol()
+    for atom in geometry.GetAtoms():
+        new = Chem.Atom(atom.GetAtomicNum())
+        new.SetNoImplicit(True)
+        molecule.AddAtom(new)
+    for bond in identifier.GetBonds():
+        a, b = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+        if a in to_record and b in to_record:
+            molecule.AddBond(to_record[a], to_record[b], Chem.BondType.SINGLE)
+    for atom in geometry.GetAtoms():
+        if atom.GetAtomicNum() != 1:
+            continue
+        neighbours = [n.GetIdx() for n in atom.GetNeighbors()]
+        if len(neighbours) != 1:
+            raise refuse(
+                REFUSED_HYDROGEN,
+                f"record atom {atom.GetIdx()} (H) touches {len(neighbours)} atoms in the geometry",
+            )
+        if molecule.GetBondBetweenAtoms(atom.GetIdx(), neighbours[0]) is None:
+            molecule.AddBond(atom.GetIdx(), neighbours[0], Chem.BondType.SINGLE)
+    molecule.AddConformer(Chem.Conformer(geometry.GetConformer()), assignId=True)
+    built = molecule.GetMol()
+    try:
+        rdDetermineBonds.DetermineBondOrders(built, charge=int(molecular_charge), embedChiral=False)
+        Chem.AssignStereochemistryFrom3D(built)
+        built.SetProp(MOLECULE_ROUTE_PROP, ROUTE_SKELETON)
+        logger.debug(f"{context}: built in record order (skeleton route).")
+        return built
+    except Exception as perception_error:
+        perception = f"{type(perception_error).__name__}: {perception_error}"
+
+    full = _embed_identifier(identifier, geometry, hydrogens=True)
+    if full is None:
+        raise refuse(REFUSED_BOND_ORDERS, f"bond-order perception: {perception}")
+    order = [0] * len(full)
+    for identifier_atom, record_atom in full.items():
+        order[record_atom] = identifier_atom
+    renumbered = Chem.RenumberAtoms(identifier, order)
+    renumbered.RemoveAllConformers()
+    renumbered.AddConformer(Chem.Conformer(geometry.GetConformer()), assignId=True)
+    Chem.AssignStereochemistryFrom3D(renumbered)
+    renumbered.SetProp(MOLECULE_ROUTE_PROP, ROUTE_IDENTIFIER)
+    logger.debug(f"{context}: built in record order (identifier route; {perception}).")
+    return renumbered
 
 
 @wrap_handler_operation("UNKNOWN", "create_rdkit_mol")
@@ -202,24 +390,25 @@ def _create_molecule_identifier_coordinate_based(
     """
     Create molecule using identifier for connectivity + coordinates for 3D geometry.
 
-    This is the v0 approach: parse InChI/SMILES to get bonds, then assign QM coordinates.
-    Molecular charge is used for logging/metadata only (not needed for molecule creation).
+    The identifier (InChI or SMILES) states the molecule's heavy-atom bonds; the QM record states
+    its atoms, their order and their optimized coordinates, which the molecule keeps unchanged
+    (:func:`_build_in_record_order`). The molecular charge is the charge bond orders are
+    perceived at.
 
     Process:
         1. Parse identifier (InChI or SMILES) → get molecular connectivity
         2. Add hydrogens if needed
         3. Verify atom count matches QM data
         4. Verify atomic composition matches
-        5. Create atom mapping (identifier ordering → QM ordering)
-        6. Apply minimal sanitization
-        7. Assign QM coordinates using mapping
+        5. Apply minimal sanitization
+        6. Build the molecule in record order (:func:`_build_in_record_order`)
 
     Args:
         mol_identifier: InChI or SMILES string
         mol_id_type: 'inchi' or 'smiles'
         validated_coords: Validated coordinates array
         validated_atomic_numbers: Validated atomic numbers array
-        molecular_charge: Molecular charge (for logging only)
+        molecular_charge: Molecular charge (bond orders are perceived at it)
         handler: Dataset handler
         dataset_type: Dataset type name
         context: Context string for logging
@@ -258,6 +447,9 @@ def _create_molecule_identifier_coordinate_based(
             # Step 2: Try to add hydrogens to get complete structure
             num_atoms_before_addhs = mol.GetNumAtoms()
             try:
+                # An unsanitized SMILES has no implicit-H counts until its property cache is
+                # computed (AddHs: "Pre-condition Violation"); lenient, as sanitize=False is
+                mol.UpdatePropertyCache(strict=False)
                 mol_with_hs = Chem.AddHs(mol, addCoords=False)
                 if mol_with_hs is not None and mol_with_hs.GetNumAtoms() > 0:
                     mol = mol_with_hs
@@ -312,57 +504,24 @@ def _create_molecule_identifier_coordinate_based(
                     details="The molecules have different atomic compositions",
                 )
 
-            # Step 5: Reorder RDKit molecule to match QM dataset ordering
-            rdkit_atomic_nums = [
-                mol.GetAtomWithIdx(i).GetAtomicNum() for i in range(num_atoms_smiles)
-            ]
-            qm_atomic_nums = validated_atomic_numbers.tolist()
-
-            # Create mapping: RDKit index -> QM index
-            rdkit_to_qm_map = []
-            qm_used = [False] * num_atoms_coords
-
-            for rdkit_idx in range(num_atoms_smiles):
-                rdkit_z = rdkit_atomic_nums[rdkit_idx]
-
-                found = False
-                for qm_idx in range(num_atoms_coords):
-                    if not qm_used[qm_idx] and qm_atomic_nums[qm_idx] == rdkit_z:
-                        rdkit_to_qm_map.append(qm_idx)
-                        qm_used[qm_idx] = True
-                        found = True
-                        break
-
-                if not found:
-                    raise HandlerValidationError(
-                        message=f"Could not map RDKit atom {rdkit_idx} (Z={rdkit_z}) to QM data",
-                        handler_type=dataset_type,
-                        validation_type="atom_mapping_validation",
-                        failed_validations=[
-                            f"RDKit atom {rdkit_idx} with Z={rdkit_z} has no unmapped QM counterpart"
-                        ],
-                        molecule_index=molecule_index,
-                        details="Atom mapping failed",
-                    )
-
-            # Step 6: OPTIONAL - Apply minimal sanitization
+            # Step 5: OPTIONAL - Apply minimal sanitization (the identifier route keeps it)
             try:
                 sanitize_ops = Chem.SANITIZE_SETAROMATICITY | Chem.SANITIZE_SETCONJUGATION
                 Chem.SanitizeMol(mol, sanitizeOps=sanitize_ops)
             except Exception as sanitize_e:
                 logger.debug(f"{context}: Minimal sanitization failed (non-critical): {sanitize_e}")
 
-            # Step 7: Assign QM coordinates in dataset order
-            conformer = Chem.Conformer(mol.GetNumAtoms())
-            for rdkit_idx in range(num_atoms_smiles):
-                qm_idx = rdkit_to_qm_map[rdkit_idx]
-                x, y, z = validated_coords[qm_idx]
-                conformer.SetAtomPosition(rdkit_idx, Point3D(float(x), float(y), float(z)))
-            mol.AddConformer(conformer, assignId=True)
-
-            logger.debug(f"{context}: Successfully created SMILES molecule with QM coordinates.")
-
-            return mol
+            # Step 6: The record's molecule: its atoms in its order at its coordinates
+            return _build_in_record_order(
+                mol,
+                validated_coords,
+                validated_atomic_numbers,
+                molecular_charge,
+                mol_identifier,
+                molecule_index,
+                context,
+                logger,
+            )
 
         except (RDKitConversionError, HandlerValidationError, HandlerOperationError):
             raise
@@ -465,48 +624,17 @@ def _create_molecule_identifier_coordinate_based(
             except Exception as sanitize_e:
                 logger.debug(f"{context}: Minimal sanitization failed (non-critical): {sanitize_e}")
 
-            # Step 6: Assign QM-optimized coordinates to RDKit mol preserving dataset order
-            conformer = Chem.Conformer(num_atoms_inchi)
-            qm_atomic_nums_list = validated_atomic_numbers.tolist()
-
-            # Create mapping: RDKit index -> QM index
-            rdkit_to_qm_map = []
-            qm_used = [False] * num_atoms_coords
-
-            for rdkit_idx in range(num_atoms_inchi):
-                rdkit_z = rdkit_atomic_nums[rdkit_idx]
-
-                found = False
-                for qm_idx in range(num_atoms_coords):
-                    if not qm_used[qm_idx] and qm_atomic_nums_list[qm_idx] == rdkit_z:
-                        rdkit_to_qm_map.append(qm_idx)
-                        qm_used[qm_idx] = True
-                        found = True
-                        break
-
-                if not found:
-                    raise HandlerValidationError(
-                        message=f"Could not map RDKit atom {rdkit_idx} (Z={rdkit_z}) to QM data",
-                        handler_type=dataset_type,
-                        validation_type="atom_mapping_validation",
-                        failed_validations=[
-                            f"RDKit atom {rdkit_idx} with Z={rdkit_z} has no unmapped QM counterpart"
-                        ],
-                        molecule_index=molecule_index,
-                        details="Atom mapping failed during coordinate assignment",
-                    )
-
-            # Assign coordinates using the mapping
-            for rdkit_idx in range(num_atoms_inchi):
-                qm_idx = rdkit_to_qm_map[rdkit_idx]
-                x, y, z = validated_coords[qm_idx]
-                conformer.SetAtomPosition(rdkit_idx, Point3D(float(x), float(y), float(z)))
-
-            rdkit_mol.AddConformer(conformer, assignId=True)
-
-            logger.debug(f"{context}: Successfully created InChI molecule with QM coordinates.")
-
-            return rdkit_mol
+            # Step 6: The record's molecule: its atoms in its order at its coordinates
+            return _build_in_record_order(
+                rdkit_mol,
+                validated_coords,
+                validated_atomic_numbers,
+                molecular_charge,
+                mol_identifier,
+                molecule_index,
+                context,
+                logger,
+            )
 
         except (RDKitConversionError, HandlerValidationError, HandlerOperationError):
             raise

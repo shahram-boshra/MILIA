@@ -52,6 +52,15 @@ from milia_pipeline import exceptions as vqm_exceptions
 logging.basicConfig(level=logging.DEBUG)
 
 
+MODULE = "milia_pipeline.molecules.mol_conversion_utils"
+
+
+def _identifier_molecule(identifier, *_args):
+    """These tests mock RDKit to test parsing and routing; building in record order is tested
+    with real molecules in tests/test_record_order_molecules.py."""
+    return identifier
+
+
 class TestCreateRdkitMol(unittest.TestCase):
     """Test suite for create_rdkit_mol function"""
 
@@ -79,6 +88,7 @@ class TestCreateRdkitMol(unittest.TestCase):
     @patch("milia_pipeline.molecules.mol_conversion_utils.validate_molecular_structure")
     @patch("milia_pipeline.molecules.mol_conversion_utils.Chem")
     @patch("milia_pipeline.molecules.mol_conversion_utils.create_handler_error_context")
+    @patch(f"{MODULE}._build_in_record_order", new=_identifier_molecule)
     def test_create_rdkit_mol_with_inchi_success(
         self, mock_context, mock_chem, mock_validate_structure, mock_validate_handler
     ):
@@ -146,6 +156,7 @@ class TestCreateRdkitMol(unittest.TestCase):
     @patch("milia_pipeline.molecules.mol_conversion_utils.validate_molecular_structure")
     @patch("milia_pipeline.molecules.mol_conversion_utils.Chem")
     @patch("milia_pipeline.molecules.mol_conversion_utils.create_handler_error_context")
+    @patch(f"{MODULE}._build_in_record_order", new=_identifier_molecule)
     def test_create_rdkit_mol_with_smiles_success(
         self, mock_context, mock_chem, mock_validate_structure, mock_validate_handler
     ):
@@ -276,6 +287,7 @@ class TestCreateRdkitMolStrategyRouting(unittest.TestCase):
     @patch("milia_pipeline.molecules.mol_conversion_utils.validate_molecular_structure")
     @patch("milia_pipeline.molecules.mol_conversion_utils.Chem")
     @patch("milia_pipeline.molecules.mol_conversion_utils.create_handler_error_context")
+    @patch(f"{MODULE}._build_in_record_order", new=_identifier_molecule)
     def test_strategy_identifier_coordinate_based_routes_to_inchi(
         self, mock_context, mock_chem, mock_validate_structure, mock_validate_handler
     ):
@@ -903,6 +915,7 @@ class TestCreateMolWithDatasetSupport(unittest.TestCase):
     @patch("milia_pipeline.molecules.mol_conversion_utils.Chem")
     @patch("milia_pipeline.molecules.mol_conversion_utils.from_rdmol")
     @patch("milia_pipeline.molecules.mol_conversion_utils.create_handler_error_context")
+    @patch(f"{MODULE}._build_in_record_order", new=_identifier_molecule)
     def test_create_mol_with_dataset_support_full_pipeline(
         self,
         mock_context,
@@ -975,6 +988,7 @@ class TestCreateMolWithDatasetSupport(unittest.TestCase):
     @patch("milia_pipeline.molecules.mol_conversion_utils.Chem")
     @patch("milia_pipeline.molecules.mol_conversion_utils.from_rdmol")
     @patch("milia_pipeline.molecules.mol_conversion_utils.create_handler_error_context")
+    @patch(f"{MODULE}._build_in_record_order", new=_identifier_molecule)
     def test_create_mol_with_dataset_support_with_metadata(
         self,
         mock_context,
@@ -1494,6 +1508,7 @@ class TestIntegrationScenarios(unittest.TestCase):
     @patch("milia_pipeline.molecules.mol_conversion_utils.Chem")
     @patch("milia_pipeline.molecules.mol_conversion_utils.from_rdmol")
     @patch("milia_pipeline.molecules.mol_conversion_utils.create_handler_error_context")
+    @patch(f"{MODULE}._build_in_record_order", new=_identifier_molecule)
     def test_full_conversion_workflow(
         self,
         mock_context,
@@ -1644,6 +1659,7 @@ class TestErrorHandlingAndRecovery(unittest.TestCase):
     @patch("milia_pipeline.molecules.mol_conversion_utils.validate_molecular_structure")
     @patch("milia_pipeline.molecules.mol_conversion_utils.Chem")
     @patch("milia_pipeline.molecules.mol_conversion_utils.create_handler_error_context")
+    @patch(f"{MODULE}._build_in_record_order", new=_identifier_molecule)
     def test_sanitization_failure_recovery(
         self, mock_context, mock_chem, mock_validate_structure, mock_validate_handler
     ):
@@ -1693,6 +1709,7 @@ class TestErrorHandlingAndRecovery(unittest.TestCase):
     @patch("milia_pipeline.molecules.mol_conversion_utils.validate_molecular_structure")
     @patch("milia_pipeline.molecules.mol_conversion_utils.Chem")
     @patch("milia_pipeline.molecules.mol_conversion_utils.create_handler_error_context")
+    @patch(f"{MODULE}._build_in_record_order", new=_identifier_molecule)
     def test_addhs_failure_recovery(
         self, mock_context, mock_chem, mock_validate_structure, mock_validate_handler
     ):

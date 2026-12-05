@@ -9,7 +9,8 @@ A model is served only the inputs that reproduce its training graphs. Three kind
   training dataset built its molecules (``data_info.molecule_creation``,
   ``molecules/structure_inputs.py``) and through the training pre-transforms.
 * ``dataset``: graphs from a processed dataset of the same type, which carry every value the
-  model was trained on. Always accepted.
+  model was trained on. Accepted unless the dataset's molecules are now built otherwise than the
+  model's training molecules (:func:`dataset_construction_refusal`).
 
 ``identifier`` is accepted only when the checkpoint records everything identifier featurization
 must reproduce (``explicit_hydrogens``, ``qm_input_features``, ``input_transforms``), the model
@@ -17,8 +18,17 @@ takes no value from its dataset's QM data, and it does not read atomic positions
 written before a record existed accepts ``dataset`` only: its answer is unknown, and serving it
 as if it were "no" would feed the model inputs unlike its training data (fail closed).
 
+``dataset`` is refused when the model was trained on molecules built from an identifier and a QM
+record before MILIA kept the record's atom order: such a dataset is now rebuilt in record order
+(``miliaDataset``), so its graphs are unlike the training graphs. The training strategy is the
+checkpoint's ``molecule_creation.strategy``; a checkpoint without that record (written before
+MILIA recorded it, so also before the record order) is judged by the strategy of the dataset it
+predicts.
+
 ``structure`` is accepted only when the checkpoint records how its molecules were built
-(``molecule_creation`` with the charges seen and the converter switches), its featurization and
+(``molecule_creation`` with the charges seen, the converter switches and, for molecules built from
+an identifier and a QM record, ``atom_order``: a model trained before MILIA kept the record's atom
+order is refused, its training molecules unlike any it would now be given), its featurization and
 pre-transforms (``structural_features_config``, ``input_transforms``) and where every QM input came
 from (``qm_input_sources``), and no input came from a per-atom value only the dataset holds
 (``dataset_property``: a structure carries coordinates and a charge, not the dataset's QM data).
@@ -49,6 +59,7 @@ __all__ = [
     "IDENTIFIER_RECORDS",
     "STRUCTURE_RECORDS",
     "InputContract",
+    "dataset_construction_refusal",
     "dataset_input_refusal",
     "input_contract",
     "unserved_reason",
@@ -190,7 +201,35 @@ def input_contract(
     reason = _structure_refusal(data_info)
     if reason is not None:
         refused[STRUCTURE] = reason
+    reason = dataset_construction_refusal(data_info)
+    if reason is not None:
+        refused[DATASET] = reason
     return InputContract(refused)
+
+
+def dataset_construction_refusal(
+    data_info: Mapping[str, Any] | None, dataset_type: str | None = None
+) -> str | None:
+    """Why the model's training molecules are not built as this MILIA builds them, or ``None``.
+
+    Read from the checkpoint's ``molecule_creation`` (``strategy``, ``atom_order``,
+    ``featurization_record.molecule_construction_refusal``). A checkpoint without a recorded
+    strategy is judged by the registered strategy of ``dataset_type`` (the dataset it predicts);
+    without either, nothing is known and ``None`` is returned.
+    """
+    from milia_pipeline.molecules.featurization_record import (
+        molecule_construction_record,
+        molecule_construction_refusal,
+    )
+
+    creation = (data_info or {}).get("molecule_creation") or {}
+    registered = molecule_construction_record(dataset_type) or {}
+    strategy = creation.get("strategy") or registered.get("strategy")
+    reason = molecule_construction_refusal(strategy, creation.get("atom_order"))
+    if reason is None:
+        return None
+    # The molecules are now built in record order: unlike every molecule the model trained on
+    return f"{reason}; re-process the dataset and retrain"
 
 
 def _structure_refusal(data_info: Mapping[str, Any]) -> str | None:
@@ -210,6 +249,9 @@ def _structure_refusal(data_info: Mapping[str, Any]) -> str | None:
             "dataset was processed, or the model trained, before MILIA recorded them); re-process "
             f"the dataset and retrain, or {_DATASET_ADVICE}"
         )
+    construction = dataset_construction_refusal(data_info)
+    if construction is not None:
+        return construction  # a structure is now built in record order, unlike training's
     return dataset_input_refusal(data_info)
 
 

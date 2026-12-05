@@ -97,6 +97,7 @@ from milia_pipeline.exceptions import (
     is_recoverable_handler_error,
 )
 from milia_pipeline.molecules.mol_conversion_utils import (
+    MOLECULE_ROUTE_PROP,
     built_molecular_charge,
     create_rdkit_mol,
     mol_to_pyg_data,
@@ -2555,6 +2556,10 @@ class MoleculeDataConverter:
                 molecule_index=current_mol_index,
                 # Removed inchi parameter - it doesn't exist in mol_to_pyg_data signature
             )
+            # How a molecule from an identifier and a QM record was built (skeleton or
+            # identifier route, mol_conversion_utils._build_in_record_order)
+            if rdkit_mol.HasProp(MOLECULE_ROUTE_PROP):
+                pyg_data.molecule_route = rdkit_mol.GetProp(MOLECULE_ROUTE_PROP)
             # The charge of the molecule as built, on every graph: training records the charges
             # seen, and a structure input states its own (models/input_contract.py)
             pyg_data.molecular_charge = torch.tensor(

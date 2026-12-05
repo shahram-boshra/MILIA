@@ -146,8 +146,9 @@ class DFTDataset(BaseDataset):
         DFT datasets use identifier_coordinate_based strategy.
 
         DFT molecular data contains InChI identifiers which encode molecular
-        connectivity and bonding. These are parsed to create the molecular graph,
-        then QM-optimized coordinates are assigned to preserve exact 3D geometry.
+        connectivity and bonding. The molecule keeps the record's atoms, their order and their
+        QM-optimized coordinates; its heavy-atom bonds are the identifier's
+        (mol_conversion_utils._build_in_record_order).
 
         Evidence: dataset_handlers.py lines 972-989
         DFTDatasetHandler.get_molecule_creation_strategy() returns 'identifier_coordinate_based'

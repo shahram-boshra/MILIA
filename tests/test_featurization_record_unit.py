@@ -331,6 +331,7 @@ def test_molecule_creation_is_recorded_for_every_registered_dataset(dataset_type
         ),
         "charges": None,  # no graphs given: unknown
         "featurization": creation_switches(),  # the converter switches of this configuration
+        "atom_order": "record",  # every molecule keeps its QM record's atoms, order, coordinates
     }
     assert record["strategy"] in ("identifier_coordinate_based", "coordinate_based")
     json.dumps(record)

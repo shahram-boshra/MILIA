@@ -80,6 +80,7 @@ from milia_pipeline.config.config_containers import (
 )
 from milia_pipeline.config.config_loader import load_config
 from milia_pipeline.config.validators import is_value_valid_and_not_nan
+from milia_pipeline.molecules.mol_conversion_utils import CONSTRUCTION_REFUSALS
 from milia_pipeline.molecules.molecule_converter_core import MoleculeDataConverter
 from milia_pipeline.molecules.molecule_filters import apply_pre_filters
 
@@ -618,6 +619,9 @@ class miliaDataset(InMemoryDataset):
                 "transform_errors": [],
                 "unsafe_pre_transforms": [],  # Track unsafe transforms
             },
+            # Molecules built from an identifier and a QM record: the route of each, and the
+            # records refused (mol_conversion_utils._build_in_record_order)
+            "molecule_construction": {"routes": {}, "refused": {}},
             # Descriptor statistics
             "descriptor_statistics": {
                 "descriptors_enabled": False,
@@ -709,9 +713,20 @@ class miliaDataset(InMemoryDataset):
                 # InMemoryDataset.load would retry an older-layout file with full unpickling; MILIA
                 # instead rebuilds that file once from the raw data, and a rebuilt file that still
                 # cannot be read is an error (no loop).
+                stale_molecules = self._stale_molecule_construction(processed_file_path)
+                if stale_molecules is not None:
+                    # Like an older file layout: rebuilt once from the raw files (a model trained
+                    # on these molecules is refused structure and dataset inputs, input_contract.py)
+                    self.logger.warning(
+                        f"{processed_file_path}: {stale_molecules}. Rebuilding the processed "
+                        "dataset from the raw files."
+                    )
+                    self.process()
                 try:
                     self.data, self.slices = load_processed(processed_file_path)
                 except StaleProcessedFileError as stale:
+                    if stale_molecules is not None:
+                        raise  # just rebuilt: a file still unreadable is an error (no loop)
                     self.logger.warning(
                         f"{stale}. Rebuilding the processed dataset from the raw files "
                         "(a dataset file is never fully unpickled)."
@@ -3683,6 +3698,56 @@ class miliaDataset(InMemoryDataset):
         self.logger.info(f"Atomic reference provenance saved to {sidecar}")
 
     @staticmethod
+    def molecule_construction_path(processed_path: str | Path) -> Path:
+        """Sidecar recording how a processed file's molecules were built."""
+        processed_path = Path(processed_path)
+        return processed_path.with_name(f"{processed_path.stem}.molecules.json")
+
+    def _write_molecule_construction(self, processed_path: Path) -> None:
+        """Save how this MILIA built the file's molecules (strategy, atom order)."""
+        from milia_pipeline.molecules.featurization_record import molecule_construction_record
+
+        sidecar = self.molecule_construction_path(processed_path)
+        record = molecule_construction_record(self.dataset_type)
+        if record is None:
+            sidecar.unlink(missing_ok=True)  # no registered dataset class: nothing to state
+            return
+        sidecar.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        self.logger.info(f"Molecule construction record saved to {sidecar}")
+
+    def _stale_molecule_construction(self, processed_path: str | Path) -> str | None:
+        """Why the processed file's molecules are not built as this MILIA builds them, or ``None``."""
+        return self.stale_molecule_construction(processed_path, self.dataset_type)
+
+    @classmethod
+    def stale_molecule_construction(
+        cls, processed_path: str | Path, dataset_type: str | None
+    ) -> str | None:
+        """Why a processed file of ``dataset_type`` holds molecules not built as this MILIA builds
+        them, or ``None``.
+
+        Read from its record (:meth:`molecule_construction_path`); a file without a readable
+        record was written before MILIA kept it.
+        """
+        from milia_pipeline.molecules.featurization_record import (
+            molecule_construction_record,
+            molecule_construction_refusal,
+        )
+
+        current = molecule_construction_record(dataset_type)
+        if current is None:
+            return None
+        try:
+            recorded = json.loads(
+                cls.molecule_construction_path(processed_path).read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError):
+            recorded = {}
+        if not isinstance(recorded, dict):
+            recorded = {}
+        return molecule_construction_refusal(current["strategy"], recorded.get("atom_order"))
+
+    @staticmethod
     def descriptor_provenance_path(processed_path: str | Path) -> Path:
         """Sidecar recording how a processed file's descriptors were computed."""
         processed_path = Path(processed_path)
@@ -5611,6 +5676,10 @@ class miliaDataset(InMemoryDataset):
                 # If we reach here, the molecule passed all filters and conversions
                 batch_data_list.append(pyg_data)
                 processed_count += 1
+                route = getattr(pyg_data, "molecule_route", None)
+                if route is not None:
+                    routes = self._processing_statistics["molecule_construction"]["routes"]
+                    routes[route] = routes.get(route, 0) + 1
 
             except MoleculeFilterRejectedError as e:
                 self.logger.info(
@@ -5625,6 +5694,9 @@ class miliaDataset(InMemoryDataset):
                 )
                 skipped_count += 1
                 recoverable_error = True
+                if e.reason in CONSTRUCTION_REFUSALS:
+                    refused = self._processing_statistics["molecule_construction"]["refused"]
+                    refused[e.reason] = refused.get(e.reason, 0) + 1
 
             except PyGDataCreationError as e:
                 self.logger.warning(
@@ -6809,6 +6881,12 @@ class miliaDataset(InMemoryDataset):
         self.logger.info(f"Total molecules attempted: {total_molecules}")
         self.logger.info(f"Successfully processed and included: {processed_count} molecules.")
         self.logger.info(f"Skipped due to errors or filters: {skipped_count} molecules.")
+        construction = self._processing_statistics.get("molecule_construction", {})
+        if construction.get("routes") or construction.get("refused"):
+            self.logger.info(
+                f"Molecules built in record order, by route: {construction['routes']}; "
+                f"records refused, by reason: {construction['refused']}"
+            )
 
         # Descriptor statistics reporting
         if self._descriptor_enabled:
@@ -6918,6 +6996,7 @@ class miliaDataset(InMemoryDataset):
                             )
                         self._write_atomic_references_provenance(processed_path)
                         self._write_descriptor_provenance(processed_path, data)
+                        self._write_molecule_construction(processed_path)
 
                     except PermissionError as e:
                         raise DataProcessingError(

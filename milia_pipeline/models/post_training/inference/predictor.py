@@ -33,9 +33,11 @@ from milia_pipeline.models.edge_rows import (
     scored_pairs,
 )
 from milia_pipeline.models.input_contract import (
+    DATASET,
     IDENTIFIER,
     STRUCTURE,
     InputContract,
+    dataset_construction_refusal,
     input_contract,
     model_requires_positions,
 )
@@ -202,6 +204,23 @@ class Predictor:
     def records_input_transforms(self) -> bool:
         """Whether the checkpoint says which pre-transforms its training graphs went through."""
         return "input_transforms" in (self.model_info.get("data_info") or {})
+
+    def require_dataset(self, dataset_type: str | None) -> None:
+        """Refuse predicting from a processed dataset of ``dataset_type`` the model cannot read.
+
+        Its graphs are built as this MILIA builds them; a model whose training molecules were
+        built otherwise is refused (``input_contract.dataset_construction_refusal``; a checkpoint
+        without ``molecule_creation`` is judged by ``dataset_type``'s registered strategy).
+
+        Raises:
+            ConfigurationError: The reason, and the kinds the model accepts.
+        """
+        contract = self.input_contract
+        reason = contract.refused.get(DATASET) or dataset_construction_refusal(
+            self.model_info.get("data_info"), dataset_type
+        )
+        if reason is not None:
+            InputContract({**contract.refused, DATASET: reason}).require(DATASET)
 
     def prepare_inputs(self, graphs: list[Data], indices: list[int] | None = None) -> list[Data]:
         """Check graphs featurized from raw inputs against the training filters, then transform them.

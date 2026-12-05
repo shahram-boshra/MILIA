@@ -11,8 +11,8 @@ No identifier (SMILES, InChI) carries QM values, so inference refuses identifier
 charges as they are.
 
 The training graphs of a dataset built from QM data (DFT, QM9, ...) carry explicit hydrogens: the
-molecule is read from its identifier with hydrogens and the QM-optimized coordinates are assigned
-to every atom (``identifier_coordinate_based``). A molecule featurized at inference from SMILES or
+molecule keeps every atom of its QM record, in the record's order, at its optimized coordinates
+(``identifier_coordinate_based``: heavy-atom bonds from the identifier). A molecule featurized at inference from SMILES or
 InChI has implicit hydrogens unless they are added, so the model would see fewer atoms than it was
 trained on. Training records whether its graphs hold hydrogens (``data_info.explicit_hydrogens``)
 and inference featurizes with ``add_hydrogens`` accordingly (``Predictor.featurization_kwargs``).
@@ -25,6 +25,8 @@ from itertools import islice
 from typing import Any
 
 __all__ = [
+    "ATOM_ORDER_RECORD",
+    "MOLECULE_CONSTRUCTION_FORMAT",
     "SAMPLE_GRAPHS",
     "SOURCE_COORDINATES",
     "SOURCE_DATASET_PROPERTY",
@@ -32,6 +34,8 @@ __all__ = [
     "graphs_have_explicit_hydrogens",
     "input_filters_record",
     "molecular_charges",
+    "molecule_construction_record",
+    "molecule_construction_refusal",
     "molecule_creation_record",
     "qm_input_features",
     "qm_input_sources",
@@ -41,6 +45,10 @@ SOURCE_DATASET_PROPERTY = "dataset_property"  # a per-atom value only the datase
 SOURCE_COORDINATES = "coordinates"  # computed from the dataset's given geometry
 
 SAMPLE_GRAPHS = 1000  # graphs inspected; a dataset either keeps hydrogens or does not
+# Every molecule built from a QM record keeps the record's atoms, order and coordinates
+# (mol_conversion_utils._build_in_record_order); a record without it was built otherwise
+ATOM_ORDER_RECORD = "record"
+MOLECULE_CONSTRUCTION_FORMAT = 1
 
 
 def qm_input_features(
@@ -155,15 +163,18 @@ def molecular_charges(graphs: Any) -> list[int] | None:
 def molecule_creation_record(dataset_type: str | None, graphs: Any = None) -> dict[str, Any] | None:
     """How the training dataset built each molecule, from its registered dataset class.
 
-    ``strategy``: ``identifier_coordinate_based`` (bonds from the identifier, the given
-    coordinates assigned through the atom mapping) or ``coordinate_based`` (bonds determined from
+    ``strategy``: ``identifier_coordinate_based`` (the record's atoms, order and coordinates,
+    heavy-atom bonds from the identifier: ``mol_conversion_utils._build_in_record_order``) or
+    ``coordinate_based`` (bonds determined from
     the given coordinates); ``identifier_keys``: the ``(key, type)`` pairs it reads in priority
     order; ``coordinate_units``: the units of its coordinates; ``charges``: the molecular charges
     its molecules were built with (:func:`molecular_charges` of ``graphs``; ``None`` when
     unknown); ``featurization``: the converter switches the run read (:func:`creation_switches`);
     ``bohr_to_angstrom``: the conversion factor of a dataset in bohr (``None`` in angstrom), so
-    a package serves without a configuration. A structure input must be built the same way,
-    with a charge among these.
+    a package serves without a configuration; ``atom_order``: ``"record"``, every molecule keeps
+    its QM record's atoms, order and coordinates (absent: built before MILIA did, see
+    :func:`molecule_construction_refusal`). A structure input must be built the same way, with a
+    charge among these.
 
     Returns:
         The record, or ``None`` when no dataset class is registered under ``dataset_type``.
@@ -192,7 +203,47 @@ def molecule_creation_record(dataset_type: str | None, graphs: Any = None) -> di
         "bohr_to_angstrom": bohr_to_angstrom,
         "charges": molecular_charges(graphs) if graphs is not None else None,
         "featurization": creation_switches(),
+        "atom_order": ATOM_ORDER_RECORD,
     }
+
+
+def molecule_construction_record(dataset_type: str | None) -> dict[str, Any] | None:
+    """How this MILIA builds the molecules of ``dataset_type``, saved next to its processed file.
+
+    ``None`` when no dataset class is registered under ``dataset_type``.
+    """
+    if not dataset_type:
+        return None
+    from milia_pipeline.datasets import registry
+    from milia_pipeline.exceptions import DatasetNotFoundError
+
+    try:
+        strategy = registry.get(dataset_type).get_molecule_creation_strategy()
+    except DatasetNotFoundError:
+        return None
+    return {
+        "format": MOLECULE_CONSTRUCTION_FORMAT,
+        "strategy": strategy,
+        "atom_order": ATOM_ORDER_RECORD,
+    }
+
+
+def molecule_construction_refusal(strategy: str | None, atom_order: str | None) -> str | None:
+    """Why molecules recorded with this strategy and atom order are not this MILIA's, or ``None``.
+
+    Before ``atom_order`` was recorded, an ``identifier_coordinate_based`` molecule took its
+    atoms in the identifier's order and each atom the coordinates of the first unused record atom
+    of its element: positions on other atoms than the bonds join, and per-atom record values
+    (charges, potentials) on other nodes. ``coordinate_based`` molecules were always built in
+    record order.
+    """
+    if strategy == "identifier_coordinate_based" and atom_order != ATOM_ORDER_RECORD:
+        return (
+            "its molecules were built before MILIA kept each QM record's atom order: atoms in the "
+            "identifier's order, each given the coordinates of the first unused record atom of its "
+            "element, so positions and per-atom record values sat on other atoms than the bonds join"
+        )
+    return None
 
 
 def input_filters_record(filter_config: Any = None) -> dict[str, Any]:
