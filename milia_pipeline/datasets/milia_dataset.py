@@ -719,6 +719,7 @@ class miliaDataset(InMemoryDataset):
                     self.process()
                     self.data, self.slices = load_processed(processed_file_path)
                 self.logger.info(f"Dataset data and slices loaded from {processed_file_path}.")
+                self._check_descriptor_provenance(processed_file_path)
             except Exception as e:
                 self.logger.error(f"Error during manual load of {processed_file_path}: {e}")
                 raise DataProcessingError(
@@ -3680,6 +3681,60 @@ class miliaDataset(InMemoryDataset):
             encoding="utf-8",
         )
         self.logger.info(f"Atomic reference provenance saved to {sidecar}")
+
+    @staticmethod
+    def descriptor_provenance_path(processed_path: str | Path) -> Path:
+        """Sidecar recording how a processed file's descriptors were computed."""
+        processed_path = Path(processed_path)
+        return processed_path.with_name(f"{processed_path.stem}.descriptors.json")
+
+    def _write_descriptor_provenance(self, processed_path: Path, data: Any) -> None:
+        """Save how the descriptors were computed (hydrogen view, RDKit); none, none recorded."""
+        from milia_pipeline.descriptors.descriptor_calculator import descriptor_provenance
+
+        sidecar = self.descriptor_provenance_path(processed_path)
+        if getattr(data, "descriptor_vector", None) is None:
+            sidecar.unlink(missing_ok=True)  # an earlier file's record no longer applies
+            return
+        sidecar.write_text(
+            json.dumps(descriptor_provenance(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        self.logger.info(f"Descriptor provenance saved to {sidecar}")
+
+    def _check_descriptor_provenance(self, processed_path: str | Path) -> None:
+        """Warn when the loaded file's descriptors were computed another way than this MILIA's."""
+        from milia_pipeline.descriptors.descriptor_calculator import descriptor_provenance
+
+        if getattr(self._data, "descriptor_vector", None) is None:
+            return
+        sidecar = self.descriptor_provenance_path(processed_path)
+        current = descriptor_provenance()
+        try:
+            recorded = json.loads(sidecar.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            reason = (
+                "before MILIA recorded how (graph descriptors of a molecule given with explicit "
+                "hydrogens then counted them)"
+            )
+        except (OSError, ValueError) as error:
+            reason = f"in a way its record {sidecar} does not state ({error})"
+        else:
+            if recorded == current:
+                return
+            if not isinstance(recorded, dict):
+                recorded = {}
+            differences = "; ".join(
+                f"{key}: {recorded.get(key)!r} there, {current.get(key)!r} now"
+                for key in sorted(set(recorded) | set(current))
+                if recorded.get(key) != current.get(key)
+            )
+            reason = f"differently ({differences})"
+        self.logger.warning(
+            f"{processed_path} holds descriptors computed {reason}. Reprocess it "
+            "(milia --process --force-reload) to compute them as this MILIA does: 3D descriptors "
+            f"on the {current['hydrogen_view']['requires_3d']}, the others on the "
+            f"{current['hydrogen_view']['otherwise']}; RDKit {current['rdkit']}."
+        )
 
     def _extract_handler_metadata_enhanced(
         self, metadata: dict[str, Any], pyg_data: Data, raw_properties_dict: dict[str, Any]
@@ -6862,6 +6917,7 @@ class miliaDataset(InMemoryDataset):
                                 operation="file_validation",
                             )
                         self._write_atomic_references_provenance(processed_path)
+                        self._write_descriptor_provenance(processed_path, data)
 
                     except PermissionError as e:
                         raise DataProcessingError(

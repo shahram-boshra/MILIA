@@ -484,6 +484,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Molecular descriptors are computed on the molecule their definitions are written for. The molecule a QM dataset
+  builds is complete (every atom, hydrogens included, at its optimized geometry), and every descriptor saw it as
+  such, so graph descriptors defined on the hydrogen-suppressed graph counted hydrogens as atoms: for ethanol
+  `NumRotatableBonds` 2 instead of 0, `fr_Al_OH_noTert` and the E-state count `NsOH` 0 instead of 1, `Zagreb1` 42
+  instead of 6; 573 of the 1,967 graph descriptors differed from the same molecule given as a SMILES. Now a
+  descriptor whose metadata requires 3D coordinates is computed on the complete molecule at its own coordinates,
+  and every other descriptor on a hydrogen-suppressed copy (`Chem.RemoveHs`); the molecule itself is unchanged and
+  is what the graph is built from. A copy RDKit cannot make fails those descriptors instead of computing them on the
+  complete molecule. Datasets given as SMILES get the same values as before.
+
+- A 3D descriptor's cached value belongs to its geometry. The calculator's cache keyed values by SMILES and name, so
+  a second geometry of a molecule (a conformer, a trajectory frame, a stereoisomer without assigned stereochemistry)
+  got the first one's 3D values (butane: `PMI1` 21.86 for a geometry whose own value is 37.92). The key of a 3D
+  descriptor now includes the atoms and their coordinates.
+
+- A processed file records how its descriptors were computed: `<processed name>.descriptors.json` next to it holds the
+  hydrogen view and the RDKit version. Loading a file whose record is missing (descriptors computed before this
+  release) or different warns, naming the difference and `milia --process --force-reload`; the file is still used.
+  Reprocess datasets that hold descriptors to replace the values above.
+
 - A graph featurized from its SMILES or InChI keeps no positions of its source record. An SDF/MOL molecule rebuilt
   from its SMILES kept the file's heavy-atom coordinates as `pos`, in the file's atom order, while its nodes follow the
   SMILES and, for a model trained with hydrogens, include them (an ethanol record: 9 nodes, 3 position rows; without

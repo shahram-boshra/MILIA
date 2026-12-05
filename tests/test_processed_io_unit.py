@@ -7,6 +7,7 @@ reported as stale without its payload running, and ``miliaDataset`` rebuilds it 
 raw data instead of falling back to full unpickling as PyG's ``InMemoryDataset.load`` does.
 """
 
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -216,3 +217,69 @@ def test_dataset_raises_when_the_rebuilt_file_is_still_unreadable(tmp_path):
     ):
         _dataset(tmp_path)
     process.assert_called_once()
+
+
+def _described(processed_dir_root: Path) -> tuple[miliaDataset, Path]:
+    """A processed file holding descriptors, written through the real finalize path."""
+    dataset = _dataset(processed_dir_root)
+    dataset.processed_chunk_dir.mkdir(parents=True, exist_ok=True)
+    molecules = _molecules()
+    for n, molecule in enumerate(molecules):
+        molecule.descriptor_vector = torch.tensor([float(n), 1.0])
+    dataset._finalize_dataset([dataset._save_chunk(molecules, 0)])
+    return dataset, Path(dataset.processed_paths[0])
+
+
+def _reopen_warnings(root: Path, caplog) -> list[str]:
+    caplog.clear()
+    with (
+        caplog.at_level("WARNING", logger="milia_pipeline.datasets.milia_dataset"),
+        patch.object(miliaDataset, "process", autospec=True) as process,
+    ):
+        _dataset(root)
+    process.assert_not_called()
+    return [
+        r.getMessage() for r in caplog.records if "holds descriptors computed" in r.getMessage()
+    ]
+
+
+def test_a_processed_file_records_how_its_descriptors_were_computed(tmp_path, caplog):
+    from milia_pipeline.descriptors.descriptor_calculator import descriptor_provenance
+
+    _, processed = _described(tmp_path)
+    sidecar = miliaDataset.descriptor_provenance_path(processed)
+    assert sidecar == processed.with_name(f"{processed.stem}.descriptors.json")
+    assert json.loads(sidecar.read_text(encoding="utf-8")) == descriptor_provenance()
+    assert _reopen_warnings(tmp_path, caplog) == []
+
+
+def test_descriptors_computed_before_the_record_or_otherwise_warn_on_load(tmp_path, caplog):
+    from milia_pipeline.descriptors.descriptor_calculator import descriptor_provenance
+
+    _, processed = _described(tmp_path)
+    sidecar = miliaDataset.descriptor_provenance_path(processed)
+
+    sidecar.unlink()
+    (missing,) = _reopen_warnings(tmp_path, caplog)
+    assert "before MILIA recorded how" in missing
+    assert "milia --process --force-reload" in missing
+
+    assert not sidecar.exists()  # loading never writes a record of values it did not compute
+    other = {**descriptor_provenance(), "hydrogen_view": {"all": "as given"}}
+    sidecar.write_text(json.dumps(other), encoding="utf-8")
+    (different,) = _reopen_warnings(tmp_path, caplog)
+    assert "differently (hydrogen_view: {'all': 'as given'} there, " in different
+    assert "; rdkit: " not in different  # only what differs is named
+
+    for unreadable in ("not json", "[]"):  # a damaged record warns; loading goes on
+        sidecar.write_text(unreadable, encoding="utf-8")
+        (warning,) = _reopen_warnings(tmp_path, caplog)
+        assert "holds descriptors computed" in warning
+
+
+def test_a_processed_file_without_descriptors_keeps_no_record(tmp_path, caplog):
+    dataset, processed = _described(tmp_path)
+    sidecar = miliaDataset.descriptor_provenance_path(processed)
+    dataset._finalize_dataset([dataset._save_chunk(_molecules(descriptor_names=False), 1)])
+    assert not sidecar.exists()
+    assert _reopen_warnings(tmp_path, caplog) == []

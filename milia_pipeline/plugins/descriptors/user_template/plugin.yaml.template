@@ -25,7 +25,7 @@ descriptors:
     module_path: "descriptors"
     category: "constitutional"  # Options: constitutional, topological, electronic, geometric, drug_likeness, fragments
     description: "What does this descriptor calculate?"
-    requires_3d: false  # Does it need 3D coordinates?
+    requires_3d: false  # Does it need 3D coordinates? true: the complete molecule; false: the hydrogen-suppressed copy
     requires_charges: false  # Does it need partial charges?
     version: "1.0.0"
 

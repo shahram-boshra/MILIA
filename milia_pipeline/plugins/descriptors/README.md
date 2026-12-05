@@ -74,6 +74,11 @@ Descriptor functions must:
 2. Return a numeric value (float or int)
 3. Handle errors gracefully (return NaN on failure)
 
+The molecule a function receives follows `requires_3d` (`descriptor_calculator.py`): with `requires_3d: true`, the
+complete molecule (every atom, hydrogens included, at its own coordinates, e.g. a QM-optimized geometry); otherwise,
+a hydrogen-suppressed copy (`Chem.RemoveHs`), whether the dataset gave the molecule with explicit hydrogens or as a
+SMILES. A 2D descriptor defined with hydrogens adds them itself (`Chem.AddHs`).
+
 Example:
 ```python
 import math

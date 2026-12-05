@@ -7,6 +7,14 @@ This module provides the core calculation functionality for molecular descriptor
 handling requirements (3D coordinates, charges), errors, and performance optimization
 through caching.
 
+Hydrogen view: the molecule is never changed. A descriptor that requires 3D coordinates
+(``requires_3d`` in its registered metadata) is computed on the complete molecule (every atom,
+hydrogens included, at its own coordinates, e.g. a QM-optimized geometry); every other descriptor
+on a hydrogen-suppressed copy (``Chem.RemoveHs``), the graph its definition is written for
+(Todeschini & Consonni, topological indices on the H-depleted graph; Mordred removes or adds
+hydrogens per descriptor). A molecule given with explicit hydrogens and the same molecule from a
+SMILES then get the same graph-based values. :func:`descriptor_provenance` records the rule.
+
 Pydantic V2 Migration:
     - Migrated CalculationResult from @dataclass to Pydantic BaseModel (mutable)
     - Migrated BatchCalculationResult from @dataclass to Pydantic BaseModel (mutable)
@@ -21,6 +29,7 @@ import hashlib
 import logging
 from typing import Any
 
+import rdkit
 from pydantic import BaseModel
 from rdkit import Chem
 from rdkit.Chem import AllChem
@@ -30,6 +39,51 @@ from milia_pipeline.descriptors.descriptor_validator import DescriptorValidator
 from milia_pipeline.exceptions import DescriptorCalculationError
 
 logger = logging.getLogger(__name__)
+
+# The molecule each descriptor is computed on (module docstring); recorded with processed data
+HYDROGEN_VIEW: dict[str, str] = {
+    "requires_3d": "complete molecule: every atom, hydrogens included, at its own coordinates",
+    "otherwise": "hydrogen-suppressed copy (rdkit.Chem.RemoveHs)",
+}
+DESCRIPTOR_PROVENANCE_FORMAT = 1
+
+
+def descriptor_provenance() -> dict[str, Any]:
+    """How this MILIA computes descriptors: the hydrogen view and the RDKit version.
+
+    Saved next to a processed file holding descriptors; a file whose record is missing or
+    different holds values computed another way (``miliaDataset`` warns on load).
+    """
+    return {
+        "format": DESCRIPTOR_PROVENANCE_FORMAT,
+        "hydrogen_view": dict(HYDROGEN_VIEW),
+        "rdkit": rdkit.__version__,
+    }
+
+
+class _HydrogenSuppressedView:
+    """The hydrogen-suppressed copy of one molecule, made once for all its descriptors."""
+
+    def __init__(self, mol: Chem.Mol):
+        self._mol = mol
+        self._copy: Chem.Mol | None = None
+        self._error: str | None = None
+
+    def get(self) -> Chem.Mol:
+        """The copy (``Chem.RemoveHs``; the molecule itself is unchanged).
+
+        Raises:
+            ValueError: RDKit cannot make the copy (the descriptor fails; it is never computed
+                on the complete molecule instead).
+        """
+        if self._copy is None and self._error is None:
+            try:
+                self._copy = Chem.RemoveHs(self._mol)
+            except Exception as error:
+                self._error = f"{type(error).__name__}: {error}"
+        if self._error is not None:
+            raise ValueError(f"hydrogen-suppressed copy failed: {self._error}")
+        return self._copy
 
 
 class CalculationResult(BaseModel):
@@ -169,6 +223,16 @@ class DescriptorCalculator:
         Returns:
             CalculationResult with success status and value/error
         """
+        return self._calculate(mol, _HydrogenSuppressedView(mol), descriptor_name, mol_identifier)
+
+    def _calculate(
+        self,
+        mol: Chem.Mol,
+        hydrogen_suppressed: _HydrogenSuppressedView,
+        descriptor_name: str,
+        mol_identifier: str,
+    ) -> CalculationResult:
+        """One descriptor on the molecule its hydrogen view names (module docstring)."""
         import time
 
         start_time = time.time()
@@ -197,6 +261,19 @@ class DescriptorCalculator:
             )
 
         descriptor_func = self.registry.get_descriptor(descriptor_name)
+
+        # Hydrogen view: a 2D descriptor (and its charges, below) uses the hydrogen-suppressed copy
+        if not self._requires_3d(descriptor_name):
+            try:
+                mol = hydrogen_suppressed.get()
+            except ValueError as error:
+                self._stats["failed"] += 1
+                return CalculationResult(
+                    success=False,
+                    value=None,
+                    descriptor_name=descriptor_name,
+                    error_message=str(error),
+                )
 
         # Check requirements
         is_valid, missing_reqs = self.validator.check_requirements(mol, descriptor_name)
@@ -289,9 +366,10 @@ class DescriptorCalculator:
 
         successful: dict[str, float] = {}
         failed: dict[str, str] = {}
+        hydrogen_suppressed = _HydrogenSuppressedView(mol)
 
         for desc_name in descriptor_names:
-            result = self.calculate_single(mol, desc_name, mol_identifier)
+            result = self._calculate(mol, hydrogen_suppressed, desc_name, mol_identifier)
 
             if result.success:
                 successful[desc_name] = result.value
@@ -403,10 +481,22 @@ class DescriptorCalculator:
         Returns:
             Unique cache key
         """
-        # Use SMILES + descriptor name as cache key
+        # SMILES + descriptor name; a 3D descriptor's value also depends on the geometry, so its
+        # key adds the atoms and coordinates (two conformers of one molecule share a SMILES)
         smiles = Chem.MolToSmiles(mol)
         key = f"{smiles}:{descriptor_name}"
+        if self._requires_3d(descriptor_name) and mol.GetNumConformers() > 0:
+            geometry = hashlib.sha256()
+            for atom in mol.GetAtoms():
+                geometry.update(atom.GetAtomicNum().to_bytes(2, "little"))
+            geometry.update(mol.GetConformer().GetPositions().tobytes())
+            key = f"{key}:{geometry.hexdigest()}"
         return hashlib.md5(key.encode()).hexdigest()
+
+    def _requires_3d(self, descriptor_name: str) -> bool:
+        """Whether the descriptor's registered metadata requires 3D coordinates."""
+        metadata = self.registry.get_metadata(descriptor_name)
+        return getattr(metadata, "requires_3d", False) is True
 
     def get_statistics(self) -> dict[str, Any]:
         """

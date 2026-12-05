@@ -439,13 +439,29 @@ class TestCalculateSingle:
     def test_descriptor_function_called_with_mol(
         self, MockChem, calculator, mock_registry, mock_validator, mock_mol
     ):
-        """Test that the descriptor function is called with the molecule."""
+        """A 2D descriptor is called with the molecule's hydrogen-suppressed copy."""
         MockChem.MolToSmiles.return_value = "mock_smiles"
         desc_func = MagicMock(return_value=10.0)
         mock_registry.get_descriptor.return_value = desc_func
 
         calculator.calculate_single(mock_mol, "TestDesc", "mol_001")
 
+        MockChem.RemoveHs.assert_called_once_with(mock_mol)
+        desc_func.assert_called_once_with(MockChem.RemoveHs.return_value)
+
+    @patch("milia_pipeline.descriptors.descriptor_calculator.Chem")
+    def test_3d_descriptor_function_called_with_complete_mol(
+        self, MockChem, calculator, mock_registry, mock_validator, mock_mol
+    ):
+        """A 3D descriptor is called with the molecule itself (every atom, its coordinates)."""
+        MockChem.MolToSmiles.return_value = "mock_smiles"
+        mock_registry.get_metadata.return_value = MagicMock(requires_3d=True)
+        desc_func = MagicMock(return_value=10.0)
+        mock_registry.get_descriptor.return_value = desc_func
+
+        calculator.calculate_single(mock_mol, "PMI1", "mol_001")
+
+        MockChem.RemoveHs.assert_not_called()
         desc_func.assert_called_once_with(mock_mol)
 
     @patch("milia_pipeline.descriptors.descriptor_calculator.Chem")
@@ -671,6 +687,7 @@ class TestRequirementHandling:
         ]
         desc_func = MagicMock(return_value=1.5)
         mock_registry.get_descriptor.return_value = desc_func
+        mock_registry.get_metadata.return_value = MagicMock(requires_3d=True)
 
         # Mock conformer generation chain
         mock_mol.GetNumConformers.return_value = 0
@@ -987,6 +1004,7 @@ class TestCalculateForMolecules:
     ):
         """Test that results are returned in the same order as input molecules."""
         MockChem.MolToSmiles.side_effect = lambda m: f"mock_smiles_{id(m)}"
+        MockChem.RemoveHs.side_effect = lambda m: m  # each molecule's own (2D) copy
         call_order = []
 
         def tracking_func(mol):
