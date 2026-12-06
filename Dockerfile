@@ -39,7 +39,7 @@ FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 # Common parent of the `deps` (→ builder → runtime) and `test-base` (→ test) chains. Nothing here
 # depends on pyproject.toml/uv.lock, so everything derived from it before a `COPY ... uv.lock` stays
 # cached across lock changes (Docker: a changed layer invalidates all later layers) — PA-0h / F36.
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS base
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS base
 COPY --from=uv /uv /uvx /usr/local/bin/
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -116,7 +116,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
 # e.g. docker run --rm <test-image> pytest -m smoke -q tests/
 
 # ---- Stage 5: runtime — minimal, non-root, production (DEFAULT build target) ----
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS runtime
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS runtime
 # libgomp1: OpenMP runtime required by torch / scikit-learn at import.
 # gcc g++ libc6-dev (PA-0b): torch.compile's default Inductor backend generates C++ kernels and compiles
 # them at run time; without a working C++ compiler it raises InvalidCxxCompiler. Inductor also imports
