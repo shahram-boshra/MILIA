@@ -665,6 +665,7 @@ class miliaDataset(InMemoryDataset):
 
         # Initialize descriptor calculator if enabled
         self._descriptor_calculator = None
+        self._descriptor_computation: dict[str, Any] = {}
         self._descriptor_enabled = False
         self._selected_descriptors = []
         if DESCRIPTORS_AVAILABLE:
@@ -2576,14 +2577,9 @@ class miliaDataset(InMemoryDataset):
                 self.logger.warning("No supported descriptors after filtering")
                 return
 
-            # Create descriptor calculator
-            self._descriptor_calculator = DescriptorCalculator(
-                enable_cache=desc_config.get("computation", {}).get("cache_results", True),
-                fallback_on_error=desc_config.get("computation", {}).get("fallback_on_error", True),
-                generate_conformers=desc_config.get("computation", {}).get(
-                    "generate_conformers", True
-                ),
-            )
+            # Create descriptor calculator (its settings are kept to rebuild it in an unpickled copy)
+            self._descriptor_computation = dict(desc_config.get("computation", {}))
+            self._descriptor_calculator = self._new_descriptor_calculator()
 
             self._descriptor_enabled = True
 
@@ -2601,6 +2597,45 @@ class miliaDataset(InMemoryDataset):
         except Exception as e:
             self.logger.error(f"Failed to initialize descriptor system: {e}", exc_info=True)
             self._descriptor_enabled = False
+
+    def _new_descriptor_calculator(self) -> "DescriptorCalculator":
+        """A descriptor calculator built from the recorded ``computation`` settings."""
+        computation = self._descriptor_computation
+        return DescriptorCalculator(
+            enable_cache=computation.get("cache_results", True),
+            fallback_on_error=computation.get("fallback_on_error", True),
+            generate_conformers=computation.get("generate_conformers", True),
+        )
+
+    def __getstate__(self) -> dict[str, Any]:
+        """The dataset's state for pickling, without its descriptor calculator.
+
+        DataLoader workers started by ``spawn`` or ``forkserver`` (Python 3.14's default on Linux;
+        macOS and Windows use ``spawn``) receive the dataset through pickle (PyTorch,
+        ``torch.utils.data``: platform-specific behaviors). The calculator cannot be pickled: its
+        registry holds RDKit descriptor functions defined as lambdas, and pickle stores a function
+        by its qualified name (Python ``pickle``: what can be pickled). It is left out and rebuilt
+        by :meth:`__setstate__` (Python ``pickle``: handling stateful objects).
+        """
+        state = self.__dict__.copy()
+        state["_descriptor_calculator"] = None
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Restore a pickled dataset; a new descriptor calculator when descriptors are enabled."""
+        self.__dict__.update(state)
+        if self._descriptor_enabled:
+            self._descriptor_calculator = self._new_descriptor_calculator()
+
+    def __copy__(self) -> "miliaDataset":
+        """A shallow copy sharing every attribute, the descriptor calculator included.
+
+        PyG's ``index_select`` and ``copy`` make subsets with ``copy.copy``, which would otherwise
+        go through :meth:`__getstate__` and :meth:`__setstate__` and build a calculator per subset.
+        """
+        duplicate = self.__class__.__new__(self.__class__)
+        duplicate.__dict__.update(self.__dict__)
+        return duplicate
 
     def _validate_handler_configuration_enhanced(self, handler) -> bool:
         """

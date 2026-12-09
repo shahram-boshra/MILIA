@@ -484,6 +484,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Training with DataLoader workers started by `spawn` or `forkserver` works. Such a worker receives the dataset
+  through pickle, and the dataset carried its descriptor calculator, whose RDKit descriptor functions are lambdas
+  that pickle cannot store ("Can't pickle <function <lambda>>"). `forkserver` is Python 3.14's default start method
+  on Linux and `spawn` the default on macOS and Windows; `fork`, the Linux default before 3.14, copied the dataset
+  without pickling it. The dataset now leaves the calculator out of its pickled state and rebuilds it from its
+  recorded settings when unpickled; subsets still share it.
 - A molecule built from an identifier and a QM record (QM9, DFT, DMC, and any dataset declaring the
   `identifier_coordinate_based` strategy) is the record's molecule. Its atoms took the identifier's order and each
   atom the coordinates of the first unused record atom of its element, so positions sat on other atoms than the
