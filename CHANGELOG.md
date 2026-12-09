@@ -921,6 +921,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- filelock 4.3.0 (before, 4.2.10; installed with torch, ray and cdk-pywrapper). 4.3.0 is the lowest release that
+  fixes the 30 advisories against 4.2.10 that the OSV scan reports since 2026-12-07 (5 Moderate, 25 Low;
+  GHSA-386w-3w6q-9c53 is fixed from 4.2.12, the other 29 from 4.3.0): lock races and denial-of-service by a local
+  account sharing the lock directory, in `ReadWriteLock`, the soft and async locks and, on Windows, the soft-lock
+  recovery. MILIA does not import filelock; torch uses it for its compilation (inductor) caches, and ray in its
+  runtime.
 - certifi 2026.11.20 (before, 2026.10.18; installed with requests). 2026.10.18, the first fix of
   GHSA-6q48-6c7w-9gw2 (eMudhra intermediates with compromised keys), removed every emSign root; the advisory
   recommends 2026.10.19 or later, which trust again the emSign roots those intermediates do not chain to.
