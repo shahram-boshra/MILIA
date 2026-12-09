@@ -25,11 +25,11 @@ name = "milia-py"
 dynamic = ["version"]
 description = "Molecular graph processing and machine learning framework for molecular sciences"
 readme = "README.md"
-# 3.11.5: tarfile extraction filters arrived in 3.11.4 (PEP 706; MILIA's archive extraction uses
-# filter="data"), and 3.11.5 fixes CVE-2023-40217 (ssl: TLS handshake bypass on closed sockets; Python
-# security advisory: "Upgrade to Python 3.11.5"). soupsieve 3.0.2 and later (fixes for
-# CVE-2026-126191/-126193; 4.0 for CVE-2026-126190), used by the docs theme, also need 3.11.5.
-requires-python = ">=3.11.5,<3.13"
+# 3.12: NumPy 2.5, SciPy 1.18 and NetworkX 3.7 require it (3.11 left SPEC 0's window in 2025 Q4); every
+# 3.12 release has tarfile extraction filters (PEP 706; MILIA's archive extraction uses filter="data") and
+# the CVE-2023-40217 ssl fix. Below 3.15: torch 2.12.1, RDKit 2025.3.6, NumPy, SciPy and ray publish no
+# Linux cp315 wheels at the locked versions (torch and RDKit no sdist either); the bound rises with them (F55).
+requires-python = ">=3.12,<3.15"
 license = "MIT"
 license-files = ["LICENSE"]
 
@@ -56,8 +56,9 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Chemistry",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Operating System :: OS Independent",
     "Typing :: Typed",
 ]
@@ -417,7 +418,7 @@ torch-sparse = [
 
 # ruff (linter + formatter)
 [tool.ruff]
-target-version = "py311"
+target-version = "py312"
 line-length = 100
 # Ruff 0.16+ formats Python code blocks inside Markdown by default. MILIA's
 # formatting scope is Python-only (mirrors the ruff-format pre-commit hook),

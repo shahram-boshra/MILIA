@@ -5,7 +5,7 @@
 # Tests across the Python version matrix declared in pyproject.toml classifiers.
 #
 # Source evidence:
-#   - pyproject.toml: Python 3.11/3.12 classifiers, [tool.pytest], [tool.ruff]
+#   - pyproject.toml: Python 3.12/3.13/3.14 classifiers, [tool.pytest], [tool.ruff]
 #   - pyproject.toml: [project.optional-dependencies].dev (pytest>=8.0, pytest-mock>=3.14, ruff)
 #   - CONTRIBUTING.md: conda install for heavy deps, pip install -e ".[dev]", smoke marker
 #   - GitHub Docs: actions/checkout@v6, actions/setup-python@v6 (current latest Feb 2026)
@@ -79,8 +79,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # From pyproject.toml classifiers: Python 3.11, 3.12
-        python-version: ["3.11", "3.12"]
+        # From pyproject.toml classifiers: Python 3.12, 3.13, 3.14 (every supported version)
+        python-version: ["3.12", "3.13", "3.14"]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -118,20 +118,20 @@ jobs:
 
   # Gate the opt-in DEP-BOUND `cdk_substructure` plugin (Pace 11 / v1.14.0). It requires the
   # `[descriptors-cdk]` extra (CDK-pywrapper + jpype1) and a JRE — so it is not exercised by the
-  # default pipeline, and its tests importorskip elsewhere. This job installs Java + the extra on Python 3.12 and runs the
+  # default pipeline, and its tests importorskip elsewhere. This job installs Java + the extra on Python 3.14 and runs the
   # plugin's tests explicitly, so the CDK compute path is actually verified in CI.
   test-cdk:
-    name: Test CDK plugin (Python 3.12 + Java)
+    name: Test CDK plugin (Python 3.14 + Java)
     runs-on: ubuntu-24.04
     # F47 (R70): p50 1.6 min; the 21.3-min max was the removed apt step (19.9 min, R67).
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: Set up uv + Python 3.12
+      - name: Set up uv + Python 3.14
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.7"  # = Dockerfile UV_VERSION (PA-0i)
-          python-version: "3.12"
+          python-version: "3.14"
           enable-cache: true
       # F47: Java 21 (= the openjdk-21 that `default-jre-headless` gave on noble, so the verified
       # runtime is unchanged; the CDK-pywrapper jar holds a Java-19 class file). The runner image
@@ -164,7 +164,7 @@ jobs:
   # image is the one compose.yaml pins (P2-4c). The concurrency tests run 5 times: one green run of a
   # race-sensitive test proves little.
   test-postgres:
-    name: Test PostgreSQL storage (Python 3.12)
+    name: Test PostgreSQL storage (Python 3.14)
     runs-on: ubuntu-24.04
     needs: lint
     # F47 rule for a job without history: bound from its own steps — the sync retry and the 5 test
@@ -195,11 +195,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up uv + Python 3.12
+      - name: Set up uv + Python 3.14
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.7"  # = Dockerfile UV_VERSION (PA-0i)
-          python-version: "3.12"
+          python-version: "3.14"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
       - name: Sync deps (+ hpo-postgres extra)
@@ -218,8 +218,8 @@ jobs:
           done
 
   # Documentation build with warnings as errors (`sphinx-build -W`). It installs only
-  # docs/requirements.txt on Python 3.12, exactly as Read the Docs does (.readthedocs.yaml), so the
-  # job builds what Read the Docs publishes; Read the Docs fails on warnings too
+  # docs/requirements.txt on Python 3.12 (the oldest supported version), exactly as Read the Docs does
+  # (.readthedocs.yaml), so the job builds what Read the Docs publishes; Read the Docs fails on warnings too
   # (`sphinx.fail_on_warning: true`). `-E` rebuilds the environment from scratch.
   docs:
     name: Docs (Sphinx, warnings as errors)

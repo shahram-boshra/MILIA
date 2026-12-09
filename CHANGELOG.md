@@ -226,6 +226,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Supported Python: 3.12, 3.13 and 3.14 (`requires-python = ">=3.12,<3.15"`; before, 3.11.5–3.12). 3.11 is dropped:
+  NumPy 2.5, SciPy 1.18 and NetworkX 3.7 require 3.12, and 3.11 left SPEC 0's support window in 2025 Q4. 3.12 stays
+  (no dependency requires dropping it; Python security fixes until 2028-10). 3.15 is not yet supported: torch
+  2.12.1, RDKit 2025.3.6, NumPy, SciPy and ray publish no Linux wheels for it at the locked versions. CI tests
+  every supported version; the Docker image and CI's single-version jobs run Python 3.14 (`python:3.14-slim`),
+  after the full suite and a training run with DataLoader workers passed on it (3.14 starts worker processes with
+  `forkserver` on Linux); the documentation build stays on 3.12, as Read the Docs builds it. Ruff targets 3.12.
 - `milia --predict` reads an SDF/MOL file (or `--predict-format sdf`) only as structures: every atom, hydrogens
   included, with its coordinates, built as the training dataset built its molecules. A model that does not accept
   structures refuses the file, naming the reason and what to do instead (SMILES in a CSV file when the model accepts
