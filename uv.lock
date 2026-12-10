@@ -1163,7 +1163,7 @@ requires-dist = [
     { name = "pytest-mock", marker = "extra == 'dev'", specifier = ">=3.15.1" },
     { name = "pyyaml", specifier = "==6.0.4" },
     { name = "qc-iodata", specifier = "==1.0.1" },
-    { name = "ray", extras = ["tune"], specifier = "==2.60.0" },
+    { name = "ray", extras = ["tune"], specifier = "==2.60.1" },
     { name = "rdkit", specifier = "==2025.3.6" },
     { name = "requests", specifier = "==2.34.2" },
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.17.6" },
@@ -2230,7 +2230,7 @@ wheels = [
 
 [[package]]
 name = "ray"
-version = "2.60.0"
+version = "2.60.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -2243,9 +2243,9 @@ dependencies = [
     { name = "requests" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/26/5a/a9c289609e6f401aa94a7c5500fd5c4cd5158113828a9d1b2e9b4ecb7000/ray-2.60.0-cp312-cp312-manylinux2014_x86_64.whl", hash = "sha256:b951b40965947a63615830916be04f26440d234de1e9a29dbf2155d03fa9ad2a", size = 79321593, upload-time = "2026-11-04T02:00:25.556Z" },
-    { url = "https://files.pythonhosted.org/packages/e8/dd/0078893a61998d17e8cb60628bea759730d5f0426e6ad4dc29857c5f83b1/ray-2.60.0-cp313-cp313-manylinux2014_x86_64.whl", hash = "sha256:7f7fb209a2df375f141e8d0e132e7644b8e8efe3855b70f4844fbfb14ea6672c", size = 79246526, upload-time = "2026-11-04T02:00:46.006Z" },
-    { url = "https://files.pythonhosted.org/packages/d7/cc/f1e0d6121540b8235a70c4fa844a8fd95d26606849f1064f69d6a973f023/ray-2.60.0-cp314-cp314-manylinux2014_x86_64.whl", hash = "sha256:0ec3f44af2961d8cad2f8d699b470e2f6843d443ccc6f403948aeeeb77ad35c3", size = 79213605, upload-time = "2026-11-04T02:01:06.808Z" },
+    { url = "https://files.pythonhosted.org/packages/54/2b/b94375df4df1da21566e8cb154192de508aab2fdd61a281e42cb667cc4fc/ray-2.60.1-cp312-cp312-manylinux2014_x86_64.whl", hash = "sha256:f54dff964e4ea2b3cb988966b12a370a69efc002d1156c34181e726ee235248a", size = 79327010, upload-time = "2026-11-23T18:34:15.202Z" },
+    { url = "https://files.pythonhosted.org/packages/83/b3/14ad82b0613196f9a5f905d0831d7cb3090971a1cec01e976f95c6b401fa/ray-2.60.1-cp313-cp313-manylinux2014_x86_64.whl", hash = "sha256:6d06ad245435e2099a378d0ceadb449f0a38d20c1e4d40eb2f7ff80baf3c09eb", size = 79252505, upload-time = "2026-11-23T18:34:36.793Z" },
+    { url = "https://files.pythonhosted.org/packages/1f/e6/66e3f3a83beb956c967bf71af4008ca6a71a1fd6f5adcc7234b5295cb7d0/ray-2.60.1-cp314-cp314-manylinux2014_x86_64.whl", hash = "sha256:85beea059bdf702b35e5ebd3d220876e54aba4a02a2ca2fffee01b7f977b2314", size = 79220783, upload-time = "2026-11-23T18:34:57.153Z" },
 ]
 
 [package.optional-dependencies]
