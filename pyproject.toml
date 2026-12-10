@@ -89,7 +89,7 @@ dependencies = [
     # sqlalchemy: models/hpo/shared_study.py (storage URLs).
     "sqlalchemy==2.1.9",
     # networkx: 4 shipped transformation plugins.
-    "networkx==3.6.1",
+    "networkx==3.7",
     "torchmetrics==1.9.0",
     "optuna==4.9.0",
     "optuna-dashboard==0.21.0",
