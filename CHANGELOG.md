@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A model declares where its learned representation is, the input of its prediction head or of its last
+  layer: `RepresentationSpec` (submodule path, `input` or `output`, node or graph level) in `ModelCapabilities`,
+  from a model's own `milia_capabilities`, a `milia_representation(hyperparameters)` classmethod, or a provider
+  (`register_representation`). `check_model_capabilities` verifies it on two batches: the submodule runs exactly
+  once per forward and gives a finite 2-D tensor with one row per node or per graph, of constant width, that is
+  not the input features. Declared for PyG's GCN, GraphSAGE, GIN, GAT, PNA, EdgeCNN and MLP (with two or more
+  layers, or `jk`), AttentiveFP, SchNet, ViSNet, GraphUNet, SGFormer, Polynormer and RECT_L, and for the example
+  plugin; the plugin template shows how. Models without a single site (DimeNet, DimeNet++, NeuralFingerprint,
+  PMLP, GNNFF), the transductive LINKX, and PyG's layers, decoders and embedding models declare none.
+  `milia_pipeline.models.representation` takes the representation while a built model predicts
+  (`recording_representation`): one block per network (each member of a parallel ensemble; the last stage of a
+  sequential or hierarchical one), averaged per molecule (`molecule_blocks`), on the eager module of a compiled
+  model; a network without a representation makes the whole model unavailable, with the network named, and a
+  forward in which a site did not run exactly once is refused. This is the basis of the applicability domain.
+
 - A model is checked against its own training outputs wherever it is loaded to predict. At the end of training the
   best checkpoint predicts its recorded examples (the training SMILES and structure example, for the input kinds it
   accepts) through the inference path on CPU, and stores the model's outputs (before unscaling) with the library

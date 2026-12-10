@@ -309,6 +309,10 @@ class GraphLevelModelWrapper(torch.nn.Module):
         """One row per graph for a graph-level task: this wrapper pools node outputs per graph."""
         return self._is_graph_level_task()
 
+    def representation_parts(self) -> tuple[torch.nn.Module, ...]:
+        """The wrapped network carries the representation (``models/representation.py``)."""
+        return (self.model,)
+
     def _is_graph_level_task(self) -> bool:
         """
         Determine if current task is graph-level.
@@ -626,6 +630,10 @@ class EdgeLevelModelWrapper(torch.nn.Module):
     def embedding_channels(self) -> int | None:
         """The width of the node embeddings the edge decoder reads."""
         return self._model_out_channels
+
+    def representation_parts(self) -> tuple[torch.nn.Module, ...]:
+        """The wrapped network carries the representation (``models/representation.py``)."""
+        return (self.model,)
 
     def _infer_model_out_channels(self) -> int | None:
         """The embedding width the wrapped model declares, or ``None`` if it declares none."""

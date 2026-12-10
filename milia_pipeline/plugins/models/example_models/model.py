@@ -68,6 +68,14 @@ class ExampleGNN(nn.Module):
         )
         self.readout = nn.Linear(hidden_channels, out_channels)
 
+    @classmethod
+    def milia_representation(cls, hyperparameters):
+        """The last hidden layer, the input of ``readout``: where MILIA measures how far a
+        molecule is from the training molecules (its applicability domain)."""
+        from milia_pipeline.models.capabilities import RepresentationSpec
+
+        return RepresentationSpec("readout", "input", "node")
+
     def forward(
         self,
         x: torch.Tensor,

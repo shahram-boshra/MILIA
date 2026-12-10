@@ -14,13 +14,20 @@ for a model class and its hyperparameters, before the model is built, in this or
 The tasks a model supports are computed from its capabilities (``supported_tasks``), and
 ``check_model_capabilities`` builds a model and verifies its capabilities against its actual
 outputs (the role of scikit-learn's ``check_estimator``): a declaration is checked, not trusted.
+
+A model may also declare where its learned representation is (``RepresentationSpec``: the module,
+whether its input or its output, and the level), which the applicability domain measures distances
+in (``models/representation.py``). It is resolved like the rest: the ``representation`` of the
+class's own ``milia_capabilities``, else a ``milia_representation(hyperparameters)`` classmethod,
+else a provider registered for the class or a base (``register_representation``), else none. A
+model without one has no applicability domain, never a substitute one.
 """
 
 from __future__ import annotations
 
 import inspect
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 import torch
@@ -30,9 +37,11 @@ __all__ = [
     "NODE_TASKS",
     "EDGE_TASKS",
     "OutputSpec",
+    "RepresentationSpec",
     "ModelCapabilities",
     "ModelCapabilityError",
     "register_capabilities",
+    "register_representation",
     "get_model_capabilities",
     "supported_tasks",
     "check_model_capabilities",
@@ -46,7 +55,9 @@ __all__ = [
 
 OutputLevel = Literal["node", "graph"]
 OutputKind = Literal["features", "property", "vector", "embedding"]
+RepresentationTap = Literal["input", "output"]
 CapabilityProvider = Callable[[Mapping[str, Any]], "ModelCapabilities"]
+RepresentationProvider = Callable[[Mapping[str, Any]], "RepresentationSpec | None"]
 
 NODE_TASKS = ("node_classification", "node_regression")
 GRAPH_TASKS = ("graph_classification", "graph_regression")
@@ -92,6 +103,51 @@ class OutputSpec:
 
 
 @dataclass(frozen=True)
+class RepresentationSpec:
+    """Where a model's learned representation is: one tensor taken during its forward.
+
+    The representation is the hidden layer the model's prediction head reads (Janet et al.,
+    Chem. Sci. 2019: the latent space after the last hidden layer). It is taken with a forward
+    pre-hook (``site="input"``: the head's positional argument ``index``) or a forward hook
+    (``site="output"``: the module's output, element ``index`` of a tuple), so ``module`` must be
+    called through ``Module.__call__`` exactly once per forward; ``check_model_capabilities``
+    verifies it.
+
+    Args:
+        module: Dotted path of the submodule from the model's root (``"lin2"``,
+            ``"convs.-1"``); an integer part indexes a ``ModuleList``/``Sequential`` (negative
+            from the end).
+        site: ``"input"`` or ``"output"`` of that module.
+        level: ``"node"`` (one row per atom) or ``"graph"`` (one row per molecule).
+        index: Positional argument (``"input"``) or tuple element (``"output"``), default 0.
+    """
+
+    module: str
+    site: RepresentationTap
+    level: OutputLevel
+    index: int = 0
+
+    def __post_init__(self) -> None:
+        parts = self.module.split(".") if isinstance(self.module, str) else []
+        if not parts or not all(parts):
+            raise ModelCapabilityError(
+                f"RepresentationSpec.module must be a dotted path, got {self.module!r}"
+            )
+        if self.site not in ("input", "output"):
+            raise ModelCapabilityError(
+                f"RepresentationSpec.site must be 'input' or 'output', got {self.site!r}"
+            )
+        if self.level not in ("node", "graph"):
+            raise ModelCapabilityError(
+                f"RepresentationSpec.level must be 'node' or 'graph', got {self.level!r}"
+            )
+        if not isinstance(self.index, int) or isinstance(self.index, bool) or self.index < 0:
+            raise ModelCapabilityError(
+                f"RepresentationSpec.index must be a non-negative integer, got {self.index!r}"
+            )
+
+
+@dataclass(frozen=True)
 class ModelCapabilities:
     """Typed capability tags of a model class for given hyperparameters.
 
@@ -103,6 +159,8 @@ class ModelCapabilities:
         accepts_edge_attr: The forward can use edge features.
         differentiates_inputs: The forward differentiates an output with respect to its inputs
             (forces = -dE/dpos), so it cannot run under ``torch.no_grad``.
+        representation: Where the learned representation is (``RepresentationSpec``), or
+            ``None``: the model has no applicability domain.
     """
 
     outputs: tuple[OutputSpec, ...]
@@ -110,11 +168,19 @@ class ModelCapabilities:
     uses_graph_structure: bool = True
     accepts_edge_attr: bool = False
     differentiates_inputs: bool = False
+    representation: RepresentationSpec | None = None
     _tasks: tuple[str, ...] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.outputs:
             raise ModelCapabilityError("ModelCapabilities needs at least one output")
+        if self.representation is not None and not isinstance(
+            self.representation, RepresentationSpec
+        ):
+            raise ModelCapabilityError(
+                "ModelCapabilities.representation must be a RepresentationSpec or None, got "
+                f"{type(self.representation).__name__}"
+            )
         primary = self.outputs[0]
         key = (primary.level, primary.kind)
         if key not in _TASKS:
@@ -184,6 +250,55 @@ def register_capabilities(
     return decorator
 
 
+_REPRESENTATION_PROVIDERS: dict[str, RepresentationProvider] = {}
+
+
+def register_representation(
+    *targets: type | str,
+) -> Callable[[RepresentationProvider], RepresentationProvider]:
+    """Register where the representation of classes MILIA does not own is.
+
+    As ``register_capabilities``: a target is a class or its qualified name, and the provider
+    applies to subclasses that register nothing themselves. The provider receives the
+    hyperparameters the model will be built with and returns a ``RepresentationSpec``, or
+    ``None`` when these hyperparameters leave no learned representation to take, or not enough
+    of them are known to say where it is (fail closed).
+    """
+
+    def decorator(provider: RepresentationProvider) -> RepresentationProvider:
+        for target in targets:
+            key = target if isinstance(target, str) else _qualified_name(target)
+            existing = _REPRESENTATION_PROVIDERS.get(key)
+            if existing is not None and existing is not provider:
+                raise ModelCapabilityError(f"Representation already registered for {key}")
+            _REPRESENTATION_PROVIDERS[key] = provider
+        return provider
+
+    return decorator
+
+
+def _resolve_representation(
+    model_class: type, params: Mapping[str, Any]
+) -> RepresentationSpec | None:
+    """The class's ``milia_representation`` classmethod, else a provider for it or a base."""
+    declare = getattr(model_class, "milia_representation", None)
+    if callable(declare):
+        spec = declare(params)
+    else:
+        spec = None
+        for cls in model_class.__mro__:
+            provider = _REPRESENTATION_PROVIDERS.get(_qualified_name(cls))
+            if provider is not None:
+                spec = provider(params)
+                break
+    if spec is not None and not isinstance(spec, RepresentationSpec):
+        raise ModelCapabilityError(
+            f"Representation of {model_class.__name__} must be a RepresentationSpec or None, "
+            f"got {type(spec).__name__}"
+        )
+    return spec
+
+
 def _forward_parameters(model_class: type) -> list[str]:
     try:
         parameters = inspect.signature(model_class.forward).parameters
@@ -229,17 +344,28 @@ def get_model_capabilities(
     """Resolve the capabilities of ``model_class`` built with ``hyperparameters``.
 
     Order: the class's ``milia_capabilities`` classmethod, then a provider registered for the class
-    or its nearest base, then ``default_capabilities``.
+    or its nearest base, then ``default_capabilities``. A ``representation`` the result does not
+    carry is then resolved on its own (``milia_representation``, then a registered
+    representation provider), so declaring where the representation is does not require
+    restating the outputs.
     """
     params: Mapping[str, Any] = dict(hyperparameters or {})
     declare = getattr(model_class, "milia_capabilities", None)
     if callable(declare):
-        return _validated(declare(params), model_class)
-    for cls in model_class.__mro__:
-        provider = _PROVIDERS.get(_qualified_name(cls))
-        if provider is not None:
-            return _validated(provider(params), model_class)
-    return default_capabilities(model_class)
+        capabilities = _validated(declare(params), model_class)
+    else:
+        for cls in model_class.__mro__:
+            provider = _PROVIDERS.get(_qualified_name(cls))
+            if provider is not None:
+                capabilities = _validated(provider(params), model_class)
+                break
+        else:
+            capabilities = default_capabilities(model_class)
+    if capabilities.representation is None:
+        spec = _resolve_representation(model_class, params)
+        if spec is not None:
+            capabilities = replace(capabilities, representation=spec)
+    return capabilities
 
 
 def _validated(value: Any, model_class: type) -> ModelCapabilities:
@@ -330,6 +456,11 @@ def check_model_capabilities(
 
     ``graphs`` are at least two PyG ``Data`` objects with different node counts (so one row per
     node can never be mistaken for one row per graph). The model runs once in eval mode. Raises ``ModelCapabilityError`` naming every mismatch; returns the capabilities.
+
+    A declared ``representation`` is verified on two batches (all graphs, then all but the
+    first): its site resolves and runs exactly once per forward, and gives a 2-D, finite,
+    floating-point tensor with one row per node or per graph as declared, the same width on both
+    batches, and not the input features themselves (a first layer's input is not learned).
     """
     from torch_geometric.data import Batch
 
@@ -361,9 +492,56 @@ def check_model_capabilities(
             )
         if spec.width is not None and value.size(-1) != spec.width:
             problems.append(f"output {spec.name!r} width {value.size(-1)}, declared {spec.width}")
+    if capabilities.representation is not None:
+        attach_capabilities(model, capabilities)
+        problems.extend(_representation_problems(model, capabilities.representation, graphs))
     if problems:
         raise ModelCapabilityError(f"{model_class.__name__}: " + "; ".join(problems))
     return capabilities
+
+
+def _representation_problems(
+    model: torch.nn.Module, spec: RepresentationSpec, graphs: Sequence[Any]
+) -> list[str]:
+    """What is wrong with ``model``'s declared representation on two batches of ``graphs``."""
+    from torch_geometric.data import Batch
+
+    from milia_pipeline.models.representation import (
+        RepresentationUnavailableError,
+        recording_representation,
+    )
+
+    problems: list[str] = []
+    widths = []
+    for graph_list in (list(graphs), list(graphs)[1:]):
+        batch = Batch.from_data_list(graph_list)
+        try:
+            with recording_representation(model) as recorder:
+                _call_by_name(recorder.model, batch)
+                (block,) = recorder.take()
+        except RepresentationUnavailableError as error:
+            return [f"representation: {error.reason}"]
+        value = block.values
+        rows = batch.num_nodes if spec.level == "node" else batch.num_graphs
+        if value.dim() != 2:
+            problems.append(f"representation is {value.dim()}-D, not 2-D")
+        if not value.is_floating_point():
+            problems.append(f"representation dtype {value.dtype} is not floating point")
+        elif not bool(torch.isfinite(value).all()):
+            problems.append("representation has non-finite values")
+        if value.size(0) != rows:
+            problems.append(
+                f"representation declared {spec.level}-level ({rows} rows), got {value.size(0)}"
+            )
+        x = getattr(batch, "x", None)
+        if torch.is_tensor(x) and x.shape == value.shape and torch.equal(x.to(value.dtype), value):
+            problems.append("representation equals the input features x (no learned layer)")
+        widths.append(value.size(-1))
+        if problems:
+            return problems
+    if len(set(widths)) != 1:
+        problems.append(f"representation width differs between batches: {widths}")
+    return problems
 
 
 # Providers for third-party classes register on import of this module.

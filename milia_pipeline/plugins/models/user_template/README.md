@@ -45,6 +45,14 @@ Scaffold for adding your own **model** plugin, symmetric with
   regression only). The tasks the registry lists for the model follow from it when the
   manifest omits `supported_tasks`. `check_model_capabilities(MyModel, hyperparameters,
   graphs)` builds the model and checks the declaration against its real outputs.
+- Declare where the model's learned representation is with a `milia_representation(cls,
+  hyperparameters)` classmethod returning `milia_pipeline.models.capabilities.RepresentationSpec`:
+  the submodule's dotted path, whether its `"input"` or `"output"` is taken, and its level
+  (`"node"` or `"graph"`), e.g. `RepresentationSpec("lin_out", "input", "node")` for the last
+  hidden layer. MILIA measures there how far a molecule is from the training molecules (the
+  applicability domain). The submodule must be called (as `module(...)`) exactly once per
+  forward; `check_model_capabilities` verifies it. A model that declares none has no
+  applicability domain, and an ensemble containing it has none either.
 
 A model that does not follow them is still registered, with a warning:
 

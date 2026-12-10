@@ -36,6 +36,16 @@ class YourModelClass(nn.Module):
         self.lin_in = nn.Linear(in_channels, hidden_channels)
         self.lin_out = nn.Linear(hidden_channels, out_channels)
 
+    @classmethod
+    def milia_representation(cls, hyperparameters):
+        """Where the learned representation is: here the input of ``lin_out``, the last hidden
+        layer (one row per node). MILIA measures a molecule's distance to the training molecules
+        there (its applicability domain). Return ``None`` if the model has no such layer; a model
+        without one has no applicability domain."""
+        from milia_pipeline.models.capabilities import RepresentationSpec
+
+        return RepresentationSpec("lin_out", "input", "node")
+
     def forward(
         self,
         x: torch.Tensor,

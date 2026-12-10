@@ -805,6 +805,10 @@ class ParallelEnsemble(nn.Module):
         """One row per graph: a graph-level task's ensemble that reads out (pools per graph)."""
         return self.readout and self._is_graph_level_task()
 
+    def representation_parts(self) -> tuple[nn.Module, ...]:
+        """Every member carries one block of the representation (``models/representation.py``)."""
+        return tuple(self.models)
+
     def _is_graph_level_task(self) -> bool:
         """
         Determine if the current task requires graph-level predictions.
@@ -1527,6 +1531,10 @@ class SequentialStack(nn.Module):
         """One row per graph for a graph-level task (the final output is pooled per graph)."""
         return self._is_graph_level_task()
 
+    def representation_parts(self) -> tuple[nn.Module, ...]:
+        """The last stage, which produces the output, carries the representation."""
+        return tuple(self.models)[-1:]
+
     def _is_graph_level_task(self) -> bool:
         """
         Determine if the current task requires graph-level predictions.
@@ -2138,6 +2146,10 @@ class HierarchicalComposition(nn.Module):
     def produces_graph_output(self) -> bool:
         """As the last level, the only one that reads out."""
         return produces_graph_output(self.level_ensembles[-1])
+
+    def representation_parts(self) -> tuple[nn.Module, ...]:
+        """The last level's ensemble, which produces the output, carries the representation."""
+        return tuple(self.level_ensembles)[-1:]
 
     def forward(
         self,
