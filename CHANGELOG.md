@@ -24,6 +24,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   model; a network without a representation makes the whole model unavailable, with the network named, and a
   forward in which a site did not run exactly once is refused. This is the basis of the applicability domain.
 
+- The best checkpoint records its applicability domain (`models.evaluation.applicability_domain`: `enabled`, `k`
+  = 10, `alpha` = 0.05, `max_reference` = 20000; an unknown key or an invalid value stops `milia` before any
+  dataset is processed, and `--validate-config` checks it too). After the test pass and the conformal
+  calibration, a reference of at most `max_reference` training molecules is drawn on a stream derived from the
+  training seed (`SeedSequence` spawn key, independent of the shuffling), and each molecule's representation
+  blocks are standardized per dimension with the reference's population statistics (dimensions constant over the
+  reference dropped), weighted by 1/√dimensions and concatenated. A molecule's score is its mean Euclidean
+  distance to its `k` nearest reference molecules (float64, CPU); the validation molecules calibrate the scores,
+  and a molecule whose conformal p-value is at most `alpha` is outside the domain, flagged and still predicted. The
+  record (`applicability_domain` in `best.pt`) holds the reference, the block statistics, the sorted calibration
+  scores, the seeds, whether any molecule can be flagged (n ≥ 1/alpha − 1), and the test molecules' counts, loss
+  and per-target MAE and RMSE, in and out of the domain and over all of them (equal to the test pass's per-target
+  errors). A model without a representation, a run without a validation split or a training split that cannot be
+  indexed records why the domain is not available; a run without a best checkpoint records nothing and warns.
+  HPO trials do not fit it; the final model does.
+
 - A model is checked against its own training outputs wherever it is loaded to predict. At the end of training the
   best checkpoint predicts its recorded examples (the training SMILES and structure example, for the input kinds it
   accepts) through the inference path on CPU, and stores the model's outputs (before unscaling) with the library

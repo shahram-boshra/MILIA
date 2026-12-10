@@ -245,6 +245,9 @@ from milia_pipeline.datasets.milia_dataset import miliaDataset
 
 if TYPE_CHECKING:
     from milia_pipeline.models.deployment.settings import DeploymentSettings
+    from milia_pipeline.models.post_training.applicability_domain import (
+        ApplicabilityDomainSettings,
+    )
 
 # Exceptions
 from milia_pipeline.exceptions import (
@@ -3178,6 +3181,7 @@ def handle_training_mode(
     logger: logging.Logger,
     dataset: "miliaDataset",
     config: dict[str, Any],
+    applicability_domain: "ApplicabilityDomainSettings | None" = None,
 ) -> int:
     """
     Handle model training mode execution.
@@ -3189,6 +3193,8 @@ def handle_training_mode(
         logger: Logger instance
         dataset: Loaded miliaDataset
         config: Full configuration dict (from cli_manager.config)
+        applicability_domain: The validated ``models.evaluation.applicability_domain`` section
+            (``None``: read it from ``config``); used by standard training, not by HPO trials
 
     Returns:
         Exit code (0 = success, 1 = failure)
@@ -3210,6 +3216,16 @@ def handle_training_mode(
     except ConfigurationError as exc:
         logger.error(str(exc))
         return 1
+    if applicability_domain is None:
+        from milia_pipeline.models.post_training.applicability_domain import (
+            load_applicability_domain_settings,
+        )
+
+        try:
+            applicability_domain = load_applicability_domain_settings(models_config)
+        except ConfigurationError as exc:
+            logger.error(str(exc))
+            return 1
 
     # HPO enabled from merged config (CLI overrides already applied by cli_manager)
     hpo_enabled = models_config.get("hpo", {}).get("enabled", False)
@@ -3218,7 +3234,12 @@ def handle_training_mode(
         return _run_hpo_training(args, logger, dataset, config)
     else:
         return _run_standard_training(
-            args, logger, dataset, config, deployment_settings=deployment_settings
+            args,
+            logger,
+            dataset,
+            config,
+            deployment_settings=deployment_settings,
+            applicability_domain=applicability_domain,
         )
 
 
@@ -3771,12 +3792,15 @@ def _run_standard_training(
     dataset: "miliaDataset",
     config: dict[str, Any],
     deployment_settings: "DeploymentSettings | None" = None,
+    applicability_domain: "ApplicabilityDomainSettings | None" = None,
 ) -> int:
     """Execute standard (non-HPO) training workflow.
 
     With ``models.deployment.enabled``, the best checkpoint is then gated and deployed
     (:func:`_deploy_after_training`); ``deployment_settings`` is the validated section
-    (``None``: read it from ``config``).
+    (``None``: read it from ``config``). ``applicability_domain`` is the validated
+    ``models.evaluation.applicability_domain`` section (``None``: read it from ``config``);
+    with it enabled, the best checkpoint records its applicability domain.
     """
     logger.info("=" * 60)
     logger.info("STANDARD TRAINING MODE")
@@ -4176,6 +4200,14 @@ def _run_standard_training(
                 "(val_loss and metrics unweighted)"
             )
 
+        # The applicability domain of the best checkpoint (models.evaluation.applicability_domain)
+        if applicability_domain is None:
+            from milia_pipeline.models.post_training.applicability_domain import (
+                load_applicability_domain_settings,
+            )
+
+            applicability_domain = load_applicability_domain_settings(models_config)
+
         # 7. Create trainer with model_info for target selection
         trainer = Trainer(
             model=train_model,
@@ -4198,6 +4230,8 @@ def _run_standard_training(
             # Histograms of the training inputs, which serving compares requests with
             record_input_reference=True,
             sample_weighting=sample_weighting,
+            # Latent k-NN applicability domain of the best checkpoint (enabled: false: none)
+            applicability_domain=applicability_domain,
         )
 
         # 8. Check for checkpoint resume
@@ -4816,6 +4850,9 @@ def _run_hpo_training(
 
         from milia_pipeline.models.deployment.settings import load_deployment_settings
         from milia_pipeline.models.hpo.best_params import apply_best_params
+        from milia_pipeline.models.post_training.applicability_domain import (
+            load_applicability_domain_settings,
+        )
 
         final_config = copy.deepcopy(config)
         final_config["models"] = apply_best_params(
@@ -4829,11 +4866,17 @@ def _run_hpo_training(
         )
         try:
             final_deployment = load_deployment_settings(final_config["models"].get("deployment"))
+            final_domain = load_applicability_domain_settings(final_config["models"])
         except ConfigurationError as exc:
             logger.error(str(exc))
             return 1
         status = _run_standard_training(
-            args, logger, dataset, final_config, deployment_settings=final_deployment
+            args,
+            logger,
+            dataset,
+            final_config,
+            deployment_settings=final_deployment,
+            applicability_domain=final_domain,
         )
         if status != 0:
             logger.error(
@@ -5416,6 +5459,9 @@ def main():
             experimental_setup=args.experimental_setup,
         )
 
+        # models.evaluation.applicability_domain: refused before any dataset is processed
+        applicability_domain = _validated_applicability_domain(cli_manager.config, logger)
+
         # Handle handler testing mode
         if args.test_handlers_only:
             success = handler_integration_test(
@@ -5529,7 +5575,13 @@ def main():
             logger.info("ENTERING TRAINING MODE")
             logger.info("=" * 60)
 
-            exit_code = handle_training_mode(args, logger, dataset, cli_manager.config)
+            exit_code = handle_training_mode(
+                args,
+                logger,
+                dataset,
+                cli_manager.config,
+                applicability_domain=applicability_domain,
+            )
 
             if exit_code != 0:
                 logger.error("Training workflow failed")
@@ -5885,6 +5937,21 @@ def handle_transform_validation(logger: logging.Logger, experimental_setup: str 
         sys.exit(1)
 
 
+def _validated_applicability_domain(
+    config: dict[str, Any], logger: logging.Logger
+) -> "ApplicabilityDomainSettings":
+    """The validated ``models.evaluation.applicability_domain`` section; exit 1 when invalid."""
+    from milia_pipeline.models.post_training.applicability_domain import (
+        load_applicability_domain_settings,
+    )
+
+    try:
+        return load_applicability_domain_settings((config or {}).get("models", {}))
+    except ConfigurationError as exc:
+        logger.error(f"Configuration validation failed: {exc}")
+        sys.exit(1)
+
+
 def handle_config_validation(
     logger: logging.Logger, args: argparse.Namespace, cli_manager: CLIManager
 ) -> None:
@@ -5892,6 +5959,7 @@ def handle_config_validation(
     try:
         config = cli_manager.load_and_merge_config(args)
         cli_manager.validate_configuration(args)
+        _validated_applicability_domain(config, logger)
 
         logger.info("=" * 60)
         logger.info("CONFIGURATION VALIDATION SUCCESSFUL")

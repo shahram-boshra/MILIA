@@ -657,6 +657,17 @@ models:
     # calibrated on the validation set; intervals cover the true value with probability >= 1 - alpha
     # per target for molecules like the validation set. null: no calibration.
     calibration_alpha: 0.1
+
+    # Applicability domain of the best checkpoint: the mean distance of a molecule's learned
+    # representation to its k nearest training molecules, turned into a conformal p-value against
+    # the validation molecules. A molecule with p <= alpha is flagged as outside the domain; its
+    # prediction is still made. Recorded in best.pt with the test set's in- and out-of-domain errors.
+    # Models that declare no representation record why the domain is not available.
+    applicability_domain:
+      enabled: true
+      k: 10                              # neighbours (>= 1)
+      alpha: 0.05                        # flag level, 0 < alpha < 1
+      max_reference: 20000               # training molecules sampled as the reference (>= k)
     save_predictions: true
     predictions_dir: null                # null = auto-generate
 

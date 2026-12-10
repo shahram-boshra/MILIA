@@ -28,13 +28,14 @@ import inspect
 import logging
 import re
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 from torch_geometric.data import Batch, Data
 
 from milia_pipeline.exceptions import CheckpointError, TrainingError
@@ -46,11 +47,26 @@ from milia_pipeline.models.capabilities import (
 )
 from milia_pipeline.models.checkpoint_io import load_checkpoint_file, record_in_checkpoint
 from milia_pipeline.models.edge_rows import molecule_pair_rows, scored_pairs
+from milia_pipeline.models.post_training.applicability_domain import (
+    ApplicabilityDomainSettings,
+    calibrate_domain,
+    derive_sampling_seed,
+    domain_summary,
+    fit_domain,
+    reference_indices,
+    score_domain,
+    unavailable_record,
+)
 from milia_pipeline.models.post_training.conformal import (
     DEFAULT_ALPHA,
     conformal_quantiles,
     member_spread,
     recording_members,
+)
+from milia_pipeline.models.representation import (
+    RepresentationUnavailableError,
+    molecule_blocks,
+    recording_representation,
 )
 from milia_pipeline.models.training.sample_weighting import SampleWeighting
 from milia_pipeline.models.training.target_scaling import (
@@ -61,7 +77,16 @@ from milia_pipeline.models.training.target_scaling import (
     unscale_spread,
 )
 
+from .loaders import LoaderOptions, make_loader
 from .module_utils import unwrap_compiled
+
+
+def _target_errors(
+    predicted: torch.Tensor, actual: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """MAE and RMSE of each target (the last dimension) over all rows, NaN targets skipped."""
+    error = (predicted - actual).reshape(-1, predicted.size(-1))
+    return error.abs().nanmean(dim=0), error.pow(2).nanmean(dim=0).sqrt()
 
 
 class _DeviceLossSum:
@@ -194,6 +219,7 @@ class Trainer:
         target_scaling: str | None = None,
         record_input_reference: bool = False,
         sample_weighting: SampleWeighting | None = None,
+        applicability_domain: ApplicabilityDomainSettings | None = None,
     ):
         """
         Initialize trainer.
@@ -252,8 +278,16 @@ class Trainer:
                     (``training/sample_weighting.py``, resolved and scope-checked by
                     ``resolve_sample_weighting``); ``val_loss`` and the metrics stay unweighted.
                     ``None`` (default): unweighted.
+            applicability_domain: The validated ``models.evaluation.applicability_domain``
+                    section. When enabled, after the test step and conformal calibration the best
+                    checkpoint's latent-space domain is fitted on a sample of the training split,
+                    calibrated on the validation set, scored on the test set (metrics inside and
+                    outside the domain) and stored in the best checkpoint as
+                    ``applicability_domain`` (``post_training/applicability_domain.py``). ``None``
+                    (default, and HPO trials): none.
         """
         self.model = model
+        self.applicability_domain = applicability_domain
         self.train_loader = train_loader
         self.val_loader = val_loader
         self.test_loader = test_loader
@@ -558,6 +592,21 @@ class Trainer:
                     f"{calibration['alpha']}, n {calibration['n']}) stored in {best}"
                 )
 
+            # Applicability domain of the best checkpoint (latent k-NN, conformal p-values)
+            applicability_domain = None
+            if self.applicability_domain is not None and self.applicability_domain.enabled:
+                if best is None:
+                    logger.warning(
+                        "Applicability domain not recorded: no best checkpoint was saved"
+                    )
+                else:
+                    record = self._fit_applicability_domain(
+                        best, tested=tested_checkpoint is not None
+                    )
+                    self._record_in_checkpoint(best, "applicability_domain", record)
+                    applicability_domain = domain_summary(record)
+                    logger.info(f"Applicability domain stored in {best}: {applicability_domain}")
+
             # Find best epoch
             best_epoch = None
             if "val_loss" in self.metrics_history:
@@ -574,6 +623,7 @@ class Trainer:
                 "test_metrics": test_metrics,
                 "tested_checkpoint": str(tested_checkpoint) if tested_checkpoint else None,
                 "calibration": calibration,
+                "applicability_domain": applicability_domain,
                 "training_time": self.training_time,
                 "best_epoch": best_epoch,
                 "best_val_loss": self.best_val_loss if best_epoch is not None else None,
@@ -959,9 +1009,7 @@ class Trainer:
         actual = torch.cat(targets).detach().float()
         if predicted.dim() < 2 or predicted.size(-1) < 2 or predicted.shape != actual.shape:
             return {}
-        error = (predicted - actual).reshape(-1, predicted.size(-1))
-        mae = error.abs().nanmean(dim=0)
-        rmse = error.pow(2).nanmean(dim=0).sqrt()
+        mae, rmse = _target_errors(predicted, actual)
         results = {}
         for label, a, r in zip(
             self._target_labels(predicted.size(-1)), mae.tolist(), rmse.tolist(), strict=True
@@ -992,6 +1040,181 @@ class Trainer:
     def _record_test_metrics(self, path: Path, metrics: dict[str, float]) -> None:
         """Store ``metrics`` in the checkpoint at ``path`` as ``test_metrics`` (atomic rewrite)."""
         self._record_in_checkpoint(path, "test_metrics", dict(metrics))
+
+    def _fit_applicability_domain(self, path: Path, *, tested: bool) -> dict[str, Any]:
+        """The applicability-domain record of the checkpoint at ``path``.
+
+        The reference is a seeded sample of the training split (at most ``max_reference``
+        molecules, drawn on a stream of its own derived from the training seed), passed through
+        a non-shuffled loader; the validation split calibrates the scores; the test split, when
+        the test pass evaluated this checkpoint (``tested``), is scored and its in-domain and
+        out-of-domain molecules' errors are recorded.
+
+        Returns:
+            The record (:func:`fit_domain`), or an unavailable record with its reason: no
+            validation split, an empty training split, or a model without a representation.
+
+        Raises:
+            CheckpointError: The checkpoint's weights cannot be loaded.
+            TrainingError: A forward pass fails.
+        """
+        settings = self.applicability_domain
+        if self.val_loader is None:
+            reason = "no validation split to calibrate the applicability domain on"
+            logger.warning(f"Applicability domain not available: {reason}")
+            return unavailable_record(reason, settings)
+        try:
+            population = len(self.train_loader.dataset)
+        except TypeError:
+            population = 0
+        if population < 1:
+            reason = "the training split has no indexable molecules to draw the reference from"
+            logger.warning(f"Applicability domain not available: {reason}")
+            return unavailable_record(reason, settings)
+        training_seed = (self.run_info or {}).get("training_seed")
+        seed_source = "run_info" if training_seed is not None else "default"
+        training_seed = int(training_seed) if training_seed is not None else 0
+        sampling_seed = derive_sampling_seed(training_seed)
+        indices = reference_indices(population, settings.max_reference, sampling_seed)
+        reference_loader = make_loader(
+            Subset(self.train_loader.dataset, indices.tolist()),
+            batch_size=getattr(self.train_loader, "batch_size", None) or 1,
+            shuffle=False,
+            options=LoaderOptions(),
+        )
+        with self._checkpoint_weights(path, "fit the applicability domain of"):
+            self.model.eval()
+            try:
+                with recording_representation(self.model) as recorder:
+                    reference, info, _ = self._domain_pass(reference_loader, recorder, "reference")
+                    record = fit_domain(
+                        reference,
+                        info,
+                        settings,
+                        training_seed=training_seed,
+                        seed_source=seed_source,
+                        sampling_seed=sampling_seed,
+                        n_reference_population=population,
+                    )
+                    if not record["available"]:
+                        logger.warning(f"Applicability domain not available: {record['reason']}")
+                        return record
+                    calibration, _, _ = self._domain_pass(self.val_loader, recorder, "validation")
+                    calibrate_domain(record, calibration)
+                    if tested:
+                        self._domain_test(record, recorder)
+                    else:
+                        record["test_reason"] = (
+                            "the test pass did not evaluate the best checkpoint (no test split, "
+                            "or testing disabled)"
+                        )
+            except RepresentationUnavailableError as error:
+                logger.warning(f"Applicability domain not available: {error.reason}")
+                return unavailable_record(error.reason, settings)
+        return record
+
+    @torch.no_grad()
+    def _domain_pass(
+        self, loader: Any, recorder: Any, split: str, *, outputs: bool = False
+    ) -> tuple[list[torch.Tensor], list[dict[str, str]], dict[str, torch.Tensor] | None]:
+        """One forward over ``loader`` recording the representation, molecule by molecule.
+
+        Returns:
+            The blocks (one ``[molecules, width]`` CPU tensor each), their label / network /
+            level, and with ``outputs`` the unscaled outputs, the targets (shaped as the test
+            pass compares them) and the molecule of each output row.
+        """
+        columns: list[list[torch.Tensor]] | None = None
+        info: list[dict[str, str]] = []
+        rows: dict[str, list[torch.Tensor]] = {"output": [], "target": [], "molecule": []}
+        molecules = 0
+        for batch in loader:
+            batch = batch.to(self.device)
+            try:
+                out = self._forward_pass(batch, model=recorder.model, before_call=recorder.reset)
+            except TrainingError:
+                raise
+            except Exception as error:
+                raise TrainingError(f"Applicability-domain forward failed: {error}") from error
+            blocks = recorder.take()
+            values = molecule_blocks(blocks, getattr(batch, "batch", None), batch.num_graphs)
+            if columns is None:
+                columns = [[] for _ in values]
+                info = [{"label": b.label, "network": b.network, "level": b.level} for b in blocks]
+            for column, value in zip(columns, values, strict=True):
+                column.append(value.detach().cpu())
+            if outputs:
+                out = unscale_outputs(out, self.target_scaler)
+                rows["output"].append(out.detach())
+                rows["target"].append(self._target_like(out, self._get_target(batch)).detach())
+                rows["molecule"].append(self._row_molecules(batch, out) + molecules)
+            molecules += batch.num_graphs
+        if columns is None:
+            raise RepresentationUnavailableError(f"the {split} split has no molecules")
+        blocks_out = [torch.cat(column) for column in columns]
+        if not outputs:
+            return blocks_out, info, None
+        return blocks_out, info, {key: torch.cat(value) for key, value in rows.items()}
+
+    def _row_molecules(self, batch: Any, out: torch.Tensor) -> torch.Tensor:
+        """The molecule (within ``batch``) of each output row, as the test pass reports rows."""
+        level = output_level(self._task_type)
+        atoms = getattr(batch, "batch", None)
+        if level == "graph":
+            molecule = torch.arange(batch.num_graphs, device=out.device)
+        elif level == "node":
+            molecule = atoms
+        elif level == "edge":
+            molecule = atoms[scored_pairs(batch)[0]] if atoms is not None else None
+        else:
+            raise TrainingError(
+                f"The applicability domain cannot map the output rows of task "
+                f"{self._task_type!r} to molecules"
+            )
+        if molecule is None or molecule.numel() != out.size(0):
+            raise TrainingError(
+                f"{self._task_type}: {out.size(0)} output rows cannot be mapped to the "
+                "batch's molecules"
+            )
+        return molecule.to(out.device)
+
+    @torch.no_grad()
+    def _domain_test(self, record: dict[str, Any], recorder: Any) -> None:
+        """Score the test molecules and record the errors of the in- and out-of-domain rows."""
+        blocks, _, rows = self._domain_pass(self.test_loader, recorder, "test", outputs=True)
+        _, _, in_domain = score_domain(record, blocks)
+        row_in = in_domain.to(rows["molecule"].device)[rows["molecule"]]
+        record["test_in_domain"] = self._domain_subset(rows, row_in, in_domain)
+        record["test_out_of_domain"] = self._domain_subset(rows, ~row_in, ~in_domain)
+        record["test_all"] = self._domain_subset(
+            rows, torch.ones_like(row_in), torch.ones_like(in_domain)
+        )
+        record["test_reason"] = None
+
+    def _domain_subset(
+        self, rows: dict[str, torch.Tensor], row_mask: torch.Tensor, molecule_mask: torch.Tensor
+    ) -> dict[str, Any]:
+        """Counts, the loss over the subset's rows (one call on all of them) and, for
+        regression, each target's MAE and RMSE."""
+        n_rows = int(row_mask.sum())
+        subset: dict[str, Any] = {
+            "n_molecules": int(molecule_mask.sum()),
+            "n_rows": n_rows,
+            "loss": None,
+        }
+        if n_rows == 0:
+            return subset
+        output, target = rows["output"][row_mask], rows["target"][row_mask]
+        subset["loss"] = float(self._loss(output, target))
+        if self.is_regression:
+            predicted = output.detach().float()
+            actual = target.detach().float()
+            width = predicted.size(-1) if predicted.dim() > 1 else 1
+            mae, rmse = _target_errors(predicted.reshape(-1, width), actual.reshape(-1, width))
+            labels = self._target_labels(width)
+            subset["mae"] = dict(zip(labels, mae.tolist(), strict=True))
+            subset["rmse"] = dict(zip(labels, rmse.tolist(), strict=True))
+        return subset
 
     @torch.no_grad()
     def _evaluate_test(self) -> dict[str, float]:
@@ -1271,8 +1494,15 @@ class Trainer:
         return {"batch": vector} if isinstance(vector, torch.Tensor) else {}
 
     @staticmethod
-    def _call_forward_strategies(strategies: list[tuple[str, Any]], context: str) -> torch.Tensor:
+    def _call_forward_strategies(
+        strategies: list[tuple[str, Any]],
+        context: str,
+        before_call: Callable[[], None] | None = None,
+    ) -> torch.Tensor:
         """Run forward calling conventions in order; fall back ONLY when a call does not fit (PA-5).
+
+        ``before_call`` runs before each attempt (a representation recorder's ``reset``), so what
+        a failed attempt recorded before its ``TypeError`` does not count for the one that runs.
 
         A ``TypeError`` is what Python raises when arguments do not match a callable's signature —
         the case these conventions exist for (variadic wrappers whose signature cannot be
@@ -1283,6 +1513,8 @@ class Trainer:
         """
         attempts: list[tuple[str, TypeError]] = []
         for name, call in strategies:
+            if before_call is not None:
+                before_call()
             try:
                 return call()
             except TypeError as e:
@@ -1293,7 +1525,12 @@ class Trainer:
             f"Forward pass failed ({context}): no calling convention matched. Tried: {tried}"
         ) from attempts[0][1]
 
-    def _forward_with_dynamic_signature(self, batch: Data | Batch) -> torch.Tensor | None:
+    def _forward_with_dynamic_signature(
+        self,
+        batch: Data | Batch,
+        model: nn.Module | None = None,
+        before_call: Callable[[], None] | None = None,
+    ) -> torch.Tensor | None:
         """
         Execute forward pass using dynamically introspected signature.
 
@@ -1307,6 +1544,8 @@ class Trainer:
 
         Args:
             batch: PyG Data or Batch object
+            model: The module to call (``None``: ``self.model``).
+            before_call: Run just before the call (see ``_call_forward_strategies``).
 
         Returns:
             Model output tensor, or None if dynamic forward fails
@@ -1316,6 +1555,7 @@ class Trainer:
             >>> out = trainer._forward_with_dynamic_signature(batch)
             >>> # Calls: model(z=batch.z, pos=batch.pos, batch=batch.batch)
         """
+        model = self.model if model is None else model
         forward_params = self._get_forward_signature_params()
 
         if not forward_params:
@@ -1383,7 +1623,7 @@ class Trainer:
         # Verify we have all required parameters
         try:
             sig = inspect.signature(
-                self.model.forward if not hasattr(self.model, "model") else self.model.model.forward
+                model.forward if not hasattr(model, "model") else model.model.forward
             )
             for param_name, param in sig.parameters.items():
                 if param_name == "self":
@@ -1422,7 +1662,9 @@ class Trainer:
             else:
                 logger.debug("[DIAGNOSTIC] edge_attr NOT in kwargs (correct for ensembles)")
 
-            return self.model(**kwargs)
+            if before_call is not None:
+                before_call()
+            return model(**kwargs)
         except TypeError as e:
             # PA-5: only a calling-convention mismatch hands over to the standard strategies;
             # errors raised inside a model that accepted the call propagate unmasked.
@@ -1450,13 +1692,18 @@ class Trainer:
             # =====================================================================
             if not getattr(self, "_dynamic_forward_fallback_logged", False):
                 logger.debug(
-                    f"Dynamic forward not applicable for {type(self.model).__name__}, "
+                    f"Dynamic forward not applicable for {type(model).__name__}, "
                     f"using standard forward strategies. Reason: {e}"
                 )
                 self._dynamic_forward_fallback_logged = True
             return None
 
-    def _forward_pass(self, batch: Data | Batch) -> torch.Tensor:
+    def _forward_pass(
+        self,
+        batch: Data | Batch,
+        model: nn.Module | None = None,
+        before_call: Callable[[], None] | None = None,
+    ) -> torch.Tensor:
         """
         Execute forward pass through model.
 
@@ -1478,6 +1725,11 @@ class Trainer:
 
         Args:
             batch: PyG Data or Batch object
+            model: The module to call (``None``: ``self.model``). The applicability-domain passes
+                give the eager module, where the representation hooks sit
+                (``models/representation.py``).
+            before_call: Run before each calling convention is tried (a representation
+                recorder's ``reset``), so only the attempt that runs is recorded.
 
         Returns:
             Model output tensor
@@ -1485,13 +1737,14 @@ class Trainer:
         Raises:
             TrainingError: If all forward signature attempts fail
         """
+        model = self.model if model is None else model
         # =====================================================================
         # STRATEGY 0: DYNAMIC SIGNATURE-BASED FORWARD (PRIORITY)
         # =====================================================================
         # Try dynamic introspection first - handles SchNet, DimeNet, etc.
         # This is the most future-proof approach as it works with any signature
         # =====================================================================
-        result = self._forward_with_dynamic_signature(batch)
+        result = self._forward_with_dynamic_signature(batch, model, before_call)
         if result is not None:
             return result
 
@@ -1512,11 +1765,18 @@ class Trainer:
         # Try the appropriate forward signature
         if use_edge_features and has_edge_attr:
             # Model is configured to use edge features
-            return self._forward_with_edge_features(batch, has_batch, has_edge_label_index)
+            return self._forward_with_edge_features(
+                batch, has_batch, has_edge_label_index, model=model, before_call=before_call
+            )
         else:
             # Model doesn't use edge features, or no edge_attr in data
             return self._forward_without_edge_features(
-                batch, has_batch, has_edge_attr, has_edge_label_index
+                batch,
+                has_batch,
+                has_edge_attr,
+                has_edge_label_index,
+                model=model,
+                before_call=before_call,
             )
 
     def _should_use_edge_features(self, has_edge_attr: bool) -> bool:
@@ -1552,7 +1812,13 @@ class Trainer:
             return False
 
     def _forward_with_edge_features(
-        self, batch: Data | Batch, has_batch: bool, has_edge_label_index: bool = False
+        self,
+        batch: Data | Batch,
+        has_batch: bool,
+        has_edge_label_index: bool = False,
+        *,
+        model: nn.Module | None = None,
+        before_call: Callable[[], None] | None = None,
     ) -> torch.Tensor:
         """
         Execute forward pass WITH edge features.
@@ -1600,26 +1866,29 @@ class Trainer:
         # Calling conventions in preference order; the runner falls back only on a signature
         # mismatch (TypeError) and surfaces any other error unmasked (PA-5 / F44).
         batch_kw = {"batch": batch.batch} if has_batch else {}
+        model = self.model if model is None else model
         strategies: list[tuple[str, Any]] = [
             (
                 "positional edge_attr",
-                lambda: self.model(
+                lambda: model(
                     batch.x, batch.edge_index, batch.edge_attr, **batch_kw, **extra_kwargs
                 ),
             ),
             (
                 "keyword edge_attr",
-                lambda: self.model(
+                lambda: model(
                     batch.x, batch.edge_index, edge_attr=batch.edge_attr, **batch_kw, **extra_kwargs
                 ),
             ),
             (  # misconfiguration recovery
                 "no edge_attr",
-                lambda: self.model(batch.x, batch.edge_index, **batch_kw, **extra_kwargs),
+                lambda: model(batch.x, batch.edge_index, **batch_kw, **extra_kwargs),
             ),
-            ("batch object", lambda: self.model(batch)),
+            ("batch object", lambda: model(batch)),
         ]
-        return self._call_forward_strategies(strategies, "model configured for edge features")
+        return self._call_forward_strategies(
+            strategies, "model configured for edge features", before_call
+        )
 
     def _forward_without_edge_features(
         self,
@@ -1627,6 +1896,9 @@ class Trainer:
         has_batch: bool,
         has_edge_attr: bool,
         has_edge_label_index: bool = False,
+        *,
+        model: nn.Module | None = None,
+        before_call: Callable[[], None] | None = None,
     ) -> torch.Tensor:
         """
         Execute forward pass WITHOUT edge features.
@@ -1676,23 +1948,26 @@ class Trainer:
         # Calling conventions in preference order; the runner falls back only on a signature
         # mismatch (TypeError) and surfaces any other error unmasked (PA-5 / F44).
         batch_kw = {"batch": batch.batch} if has_batch else {}
+        model = self.model if model is None else model
         strategies: list[tuple[str, Any]] = [
             (
                 "basic signature",
-                lambda: self.model(batch.x, batch.edge_index, **batch_kw, **extra_kwargs),
+                lambda: model(batch.x, batch.edge_index, **batch_kw, **extra_kwargs),
             )
         ]
         if has_edge_attr:  # model might need edge_attr despite metadata
             strategies.append(
                 (
                     "with edge_attr",
-                    lambda: self.model(
+                    lambda: model(
                         batch.x, batch.edge_index, batch.edge_attr, **batch_kw, **extra_kwargs
                     ),
                 )
             )
-        strategies.append(("batch object", lambda: self.model(batch)))
-        return self._call_forward_strategies(strategies, "model not using edge features")
+        strategies.append(("batch object", lambda: model(batch)))
+        return self._call_forward_strategies(
+            strategies, "model not using edge features", before_call
+        )
 
     def _is_edge_level_task(self) -> bool:
         """
