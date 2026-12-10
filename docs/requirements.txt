@@ -5,8 +5,8 @@
 #
 # These requirements equal the `docs` extra in pyproject.toml (tests/test_docs_requirements.py keeps
 # them equal); uv.lock pins the versions the `docs` extra resolves to.
-#   - Sphinx >=9.0.4: the newest release line for Python 3.11. Sphinx 9.1 needs Python 3.12 and
-#     9.2 needs 3.13, so on Python 3.12 (Read the Docs, below) pip installs 9.1.x.
+#   - Sphinx >=9.1.1: 9.1 is the newest release line for Python 3.12, MILIA's oldest supported
+#     version and the one Read the Docs builds on (below); Sphinx 9.2 needs Python 3.13.
 #   - pydata-sphinx-theme >=0.24.0 and myst-parser >=5.2.0: current releases (both allow Sphinx <10).
 #
 # Source: Sphinx install docs — "it is advisable to pin sphinx and
@@ -16,7 +16,7 @@
 # =============================================================================
 
 # Sphinx documentation generator
-sphinx>=9.0.4
+sphinx>=9.1.1
 
 # PyData Sphinx theme (scientific Python ecosystem standard)
 pydata-sphinx-theme>=0.24.0

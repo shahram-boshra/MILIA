@@ -233,6 +233,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every supported version; the Docker image and CI's single-version jobs run Python 3.14 (`python:3.14-slim`),
   after the full suite and a training run with DataLoader workers passed on it (3.14 starts worker processes with
   `forkserver` on Linux); the documentation build stays on 3.12, as Read the Docs builds it. Ruff targets 3.12.
+- NumPy 2.5.5 (before, 2.4.6), now that MILIA requires Python 3.12. NumPy 2.5 removes APIs deprecated in 2.0
+  (`row_stack`, `recfromtxt`/`recfromcsv`, `np.chararray`, the `'a'` dtype alias, two-element vectors in `cross`,
+  non-integer input to `bincount`) and `linalg.eig` always returns complex arrays. MILIA uses none of the removed
+  APIs, and its one `eig` call (BCUT descriptors) already keeps the real part. Dependabot proposes NumPy minor
+  updates again; a major update stays a deliberate change.
+- Locked dependency updates (Dependabot): FastAPI 0.165.0 (its new request-body and form-parsing limits apply only
+  when configured), PyYAML 6.0.4, SQLAlchemy 2.1.9, kaleido 1.5.2 and Ruff 0.17.6. Ruff's pins in pyproject.toml,
+  `.pre-commit-config.yaml` and CI move together, and a test now keeps them equal (Dependabot updates only the
+  pyproject.toml pin). The `docs` extra and `docs/requirements.txt` require Sphinx 9.1.1, the version locked since
+  Python 3.11 was dropped.
 - `milia --predict` reads an SDF/MOL file (or `--predict-format sdf`) only as structures: every atom, hydrogens
   included, with its coordinates, built as the training dataset built its molecules. A model that does not accept
   structures refuses the file, naming the reason and what to do instead (SMILES in a CSV file when the model accepts

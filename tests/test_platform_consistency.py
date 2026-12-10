@@ -132,3 +132,26 @@ def test_workflows_pin_the_uv_that_writes_the_lock(workflow):
 def test_dockerfile_pins_the_uv_that_writes_the_lock():
     match = re.search(r"^ARG UV_VERSION=(\S+)", DOCKERFILE.read_text(), flags=re.MULTILINE)
     assert match and match.group(1) == _uv_floor()
+
+
+def _dev_pin(name: str) -> str:
+    for line in PYPROJECT["project"]["optional-dependencies"]["dev"]:
+        requirement = Requirement(line)
+        if requirement.name == name:
+            (specifier,) = requirement.specifier
+            assert specifier.operator == "==", line
+            return specifier.version
+    raise AssertionError(f"{name} is not pinned in the dev extra")
+
+
+def test_ruff_is_one_version_in_the_dev_extra_pre_commit_and_ci():
+    # Dependabot bumps the dev-extra pin alone; local hooks, CI's lint job and the extra must run the
+    # same Ruff, or a format change passes in one place and fails in another.
+    pin = _dev_pin("ruff")
+    hooks = yaml.safe_load((REPO / ".pre-commit-config.yaml").read_text())
+    (rev,) = [repo["rev"] for repo in hooks["repos"] if repo["repo"].endswith("/ruff-pre-commit")]
+    assert rev == f"v{pin}"
+    ci = (REPO / ".github" / "workflows" / "ci.yml").read_text()
+    versions = re.findall(r"uvx ruff@(\S+)", ci)
+    assert versions, "no uvx ruff@<version> in ci.yml"
+    assert set(versions) == {pin}

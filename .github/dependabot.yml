@@ -73,10 +73,10 @@ updates:
       # Optuna 5 is a gated phase of the HPO strategy; minor/patch updates stay automated.
       - dependency-name: "optuna"
         update-types: ["version-update:semver-major"]
-      # NumPy stays on 2.4.x while MILIA supports Python 3.11: NumPy 2.5 needs Python 3.12, so a
-      # minor update moves with the Python-range change. Patch updates stay automated.
+      # A NumPy major release can remove APIs that the compiled dependencies (torch, RDKit, SciPy,
+      # pandas) use, so it moves in a deliberate pace. Minor and patch updates stay automated.
       - dependency-name: "numpy"
-        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+        update-types: ["version-update:semver-major"]
     labels:
       - "dependencies"
     # `include: scope` appends "(deps)" / "(deps-dev)" to the prefix (GitHub Docs — Dependabot

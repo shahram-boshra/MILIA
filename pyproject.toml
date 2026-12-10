@@ -69,10 +69,10 @@ classifiers = [
 # per-accelerator indexes in [tool.uv.sources]. See UV_MIGRATION_STRATEGY.md.
 dependencies = [
     "torch-geometric==2.8.1",       # pure-Python; compiled kernels are in the accelerator extras
-    "numpy==2.4.6",                 # 2.4.x: the last NumPy series for Python 3.11 (2.5 needs 3.12)
+    "numpy==2.5.5",                 # 2.5.x: supports Python 3.12-3.14 (3.15 from 2.5.2), MILIA's range
     "scipy==1.17.1",
     "pandas==3.1.1",
-    "pyyaml==6.0.3",
+    "pyyaml==6.0.4",
     "rdkit==2025.3.6",              # 2025.3.6 fixes GETAWAY nondeterminism (rdkit#7264; req. by addcore_3d)
     # Held at 2025.3.6: RDKit 2026.x changes NumRotatableBonds for molecules with explicit hydrogens
     # (rotatable-bond SMARTS fix, rdkit#9096) and the generated conformers; move only after a check of
@@ -87,14 +87,14 @@ dependencies = [
     "requests==2.34.2",
     "tqdm==4.70.1",
     # sqlalchemy: models/hpo/shared_study.py (storage URLs).
-    "sqlalchemy==2.1.8",
+    "sqlalchemy==2.1.9",
     # networkx: 4 shipped transformation plugins.
     "networkx==3.6.1",
     "torchmetrics==1.9.0",
     "optuna==4.9.0",
     "optuna-dashboard==0.21.0",
     "plotly==7.1.0",
-    "kaleido==1.5.1",
+    "kaleido==1.5.2",
     "ase==3.29.0",
     "qc-iodata==1.0.1",
     "ray[tune]==2.60.0",
@@ -110,19 +110,19 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "pytest-mock>=3.15.1",
-    # Pinned to match .pre-commit-config.yaml (ruff-pre-commit rev v0.17.4) and ci.yml so
+    # Pinned to match .pre-commit-config.yaml (ruff-pre-commit rev v0.17.6) and ci.yml so
     # local hooks and CI run byte-identical Ruff. Leaving 'ruff' unpinned let CI
     # pull 0.16.0 (released 2026-07-23), whose breaking default — formatting
     # Python code blocks inside Markdown — failed `ruff format --check .` on
     # unchanged docs. Bump this and the pre-commit rev together in a deliberate
     # upgrade. Ref: astral-sh/ruff 0.16.0 release notes (Breaking changes).
-    "ruff==0.17.4",
+    "ruff==0.17.6",
 ]
 # Documentation build dependencies (installed via: pip install -e ".[docs]")
-# Sphinx <8.2: 8.2+ drops Python 3.10 support (sphinx-doc/sphinx#13325).
+# Sphinx >=9.1.1: 9.1 is the newest line for Python 3.12 (9.2 needs 3.13); Read the Docs builds on 3.12.
 # Also available as: pip install -r docs/requirements.txt
 docs = [
-    "sphinx>=9.0.4",
+    "sphinx>=9.1.1",
     "pydata-sphinx-theme>=0.24.0",
     "myst-parser>=5.2.0",
     "sphinx-copybutton>=0.5.2",
