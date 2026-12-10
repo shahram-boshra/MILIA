@@ -855,18 +855,18 @@ wheels = [
 
 [[package]]
 name = "jpype1"
-version = "1.7.1"
+version = "1.8.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "packaging" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/48/a2/5d27e81d24eef64668bf702bfe0e091cc48388b4666f36e025243eb9d827/jpype1-1.7.1.tar.gz", hash = "sha256:3cd88838dc3d2d546f7eaeadaaff864e590010c15f2b6a44b6f37e60796a14b2", size = 783791, upload-time = "2026-05-06T23:55:10.664Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b9/3d/2bb10e23d532f7e8dba758fa54f59870fd8186146c0e58724c1740704f57/jpype1-1.8.1.tar.gz", hash = "sha256:d3b49ba73868eb16045d2870f23d50326caefad7782bb754a82a40738ca369ca", size = 1051000, upload-time = "2026-11-30T16:11:10.554Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/03/ed/bc55cc34dd54864a5a717c3f76ff2771961154325aef683d8e4b85b7c51a/jpype1-1.7.1-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:4de86ec7f9f381c7aea8cbbecaa189c020e5fb700620bd96f4762f954757656b", size = 438525, upload-time = "2026-05-06T23:54:21.395Z" },
-    { url = "https://files.pythonhosted.org/packages/86/34/1a45d77fc164daef989b650254144c323462ba00895cedfcb794a7a5dbab/jpype1-1.7.1-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:907a4dcc89cca1655fe3fad389e9f60d5c681ddf070927a9013a6d0f64ccf118", size = 438527, upload-time = "2026-05-06T23:54:33.033Z" },
-    { url = "https://files.pythonhosted.org/packages/29/a9/0576c3d54bfa0bd6b9392f4624bd39bc9cc924a5362ba95d16e3ad77778a/jpype1-1.7.1-cp313-cp313t-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:7605e33971f8f16634e4786ce0a4b2d1691aebd09ca21fdc7a700e9a0f3dd6a7", size = 439563, upload-time = "2026-05-06T23:54:40.188Z" },
-    { url = "https://files.pythonhosted.org/packages/b2/7f/858a229a9525bc717594dc394cc1d0677c786513285da54d0c0ba90d9342/jpype1-1.7.1-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:29977b16a6f88a617fb274994108d816b59680fdab10edb03fd57b1da4ff3e61", size = 438408, upload-time = "2026-05-06T23:54:52.404Z" },
-    { url = "https://files.pythonhosted.org/packages/9f/87/f5b46e288dc3a0c7c6fb02e00f68a621035fa03cac3b6b489effd4170b13/jpype1-1.7.1-cp314-cp314t-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:b230c9475525b29114e6396b864c154f02f7cb041f2ac6bde006ed569e579aea", size = 439454, upload-time = "2026-05-06T23:54:59.609Z" },
+    { url = "https://files.pythonhosted.org/packages/45/ab/03fd68084e1ccc45fe9df1c61b4fd1b10020d256b4ae62d3e1d609086cac/jpype1-1.8.1-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:31007cadaed1296e945920bc9a7d2bc4b109be5a231078878a3eb2e7cd3740a1", size = 4151521, upload-time = "2026-11-30T16:10:16.25Z" },
+    { url = "https://files.pythonhosted.org/packages/77/93/483966e2e2572b6550b2f361a7121c98520ceb82baaa3046f87056740622/jpype1-1.8.1-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:e8aee7b2437fb760f73fe6ecc615eeab2b600a647bbccdcf507af0c15424b94e", size = 4152887, upload-time = "2026-11-30T16:10:23.855Z" },
+    { url = "https://files.pythonhosted.org/packages/0d/84/221cd7248e37d7c2c0282c4190631e323cb32fe5888d9c9a5353f4fcb61c/jpype1-1.8.1-cp313-cp313t-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:2805d2bd020964d1b723d840125ad28e1d151396e78fdfd076155f986e88109b", size = 4181318, upload-time = "2026-11-30T16:10:30.489Z" },
+    { url = "https://files.pythonhosted.org/packages/17/60/a62f47c1f40efc72743ef3dcf57f752a4d42952da1221797e3e3bd9d56b1/jpype1-1.8.1-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:5fd3eff757e30d8060ffa83ccae48cdcd134cca7ddb907db574a3539d1de3953", size = 4154247, upload-time = "2026-11-30T16:10:36.294Z" },
+    { url = "https://files.pythonhosted.org/packages/9a/1e/37854341138f8c29669effd8b22bfd1b0ca901ed74832b233f69aee3f07b/jpype1-1.8.1-cp314-cp314t-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:b7918a13b386f81b3c4f04569d9ed4174b058e13e126eeea408ac40cae12589a", size = 4181418, upload-time = "2026-11-30T16:10:42.63Z" },
 ]
 
 [[package]]
