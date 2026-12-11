@@ -17,6 +17,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from milia_pipeline.models.capabilities import LABEL_TASKS, REGRESSION_TASKS
+
 logger = logging.getLogger(__name__)
 
 
@@ -475,21 +477,22 @@ class LossRegistry:
         task_lower = task_type.lower() if task_type else ""
         name_lower = name.lower() if name else ""
 
-        # Determine task category
-        is_classification = "classification" in task_lower
-        is_regression = "regression" in task_lower
+        # Determine task category: one declaration (capabilities.LABEL_TASKS / REGRESSION_TASKS),
+        # the same one is_loss_compatible_with_task, the metrics and the Trainer read
+        is_classification = task_lower in LABEL_TASKS
+        is_regression = task_lower in REGRESSION_TASKS
 
         final_loss_name = None
 
         if name_lower:
             # User specified a loss - check compatibility
             if is_classification and name_lower in cls._regression_losses:
-                # INCOMPATIBLE: regression loss for classification task
+                # INCOMPATIBLE: regression loss for a task whose targets are class labels
                 default = cls._task_to_default_loss.get(task_lower, "cross_entropy")
                 logger.warning(
                     f"Task '{task_type}' is classification but loss '{name}' is for regression. "
-                    f"Classification targets are Long (class indices) but '{name}' expects Float. "
-                    f"Auto-selecting '{default}' to prevent dtype mismatch error."
+                    f"Its targets are class labels, not values, so '{name}' cannot fit them. "
+                    f"Auto-selecting '{default}'."
                 )
                 final_loss_name = default
             elif is_regression and name_lower in cls._classification_losses:
@@ -552,8 +555,8 @@ class LossRegistry:
         name_lower = loss_name.lower() if loss_name else ""
         task_lower = task_type.lower() if task_type else ""
 
-        is_classification = "classification" in task_lower or task_lower == "link_prediction"
-        is_regression = "regression" in task_lower
+        is_classification = task_lower in LABEL_TASKS
+        is_regression = task_lower in REGRESSION_TASKS
 
         if is_classification and name_lower in cls._regression_losses:
             return False

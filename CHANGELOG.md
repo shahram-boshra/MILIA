@@ -545,6 +545,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Link prediction trains with binary cross-entropy whatever regression loss is configured: the loss selection
+  treated a task as classification only when its name contained "classification", so the shipped `loss: mse` was
+  kept for link prediction (while the loss compatibility check refused it) and dot-product logits were regressed onto
+  0/1 labels. A task's category is declared once (`capabilities.LABEL_TASKS`: the classification tasks and
+  `BINARY_TASKS`, link prediction; `REGRESSION_TASKS`) and read by the loss selection, the loss and metric
+  compatibility checks, the Trainer's target types and the edge rows; a configured regression loss for link
+  prediction is replaced by `bce_with_logits` with a warning.
 - Networks whose own last layer cannot be trained on as the task's output now train: PyG Polynormer and SGFormer
   end with `log_softmax` (with one target the output was exactly 0 and every gradient 0; with more, every value
   was at most 0, and link prediction scored every atom pair at P ≥ 0.5), NeuralFingerprint returns a sum of

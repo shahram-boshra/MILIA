@@ -77,6 +77,11 @@ EDGE_TASKS = ("link_prediction", "edge_regression", "edge_classification")
 REGRESSION_TASKS = ("node_regression", "graph_regression", "edge_regression")
 # Single-label classification: class scores per row against one class index per row
 CLASSIFICATION_TASKS = ("node_classification", "graph_classification", "edge_classification")
+# Binary classification: one logit per row against a 0/1 label (a node pair is an edge or not)
+BINARY_TASKS = ("link_prediction",)
+# Tasks whose loss compares outputs with class labels (cross-entropy, binary cross-entropy), not
+# values: what a loss, a metric or an averaged output is checked against
+LABEL_TASKS = (*CLASSIFICATION_TASKS, *BINARY_TASKS)
 
 # (level, kind) of the primary output -> the tasks it can serve.
 # - node features: a representation per node; MILIA heads turn it into node predictions, pool it

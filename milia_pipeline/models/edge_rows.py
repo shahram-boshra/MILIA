@@ -24,6 +24,8 @@ from collections.abc import Sequence
 import torch
 from torch_geometric.data import Batch, Data
 
+from milia_pipeline.models.capabilities import LABEL_TASKS
+
 __all__ = [
     "molecule_pair_rows",
     "pair_outputs",
@@ -40,8 +42,8 @@ def scored_pairs(data: Data) -> torch.Tensor:
 
 
 def is_probability_task(task: str) -> bool:
-    """A task whose outputs are averaged as probabilities (classification, link prediction)."""
-    return task == "link_prediction" or "classification" in task
+    """A task whose outputs are averaged as probabilities (``capabilities.LABEL_TASKS``)."""
+    return task in LABEL_TASKS
 
 
 def pair_scores(raw: torch.Tensor, task: str) -> torch.Tensor:

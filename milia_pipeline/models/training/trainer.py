@@ -42,6 +42,7 @@ from milia_pipeline.exceptions import CheckpointError, TrainingError
 from milia_pipeline.models._batch_input import consumes_batch
 from milia_pipeline.models.capabilities import (
     CLASSIFICATION_TASKS,
+    LABEL_TASKS,
     REGRESSION_TASKS,
     output_level,
 )
@@ -2454,12 +2455,11 @@ class Trainer:
             return target
 
         # Determine if this is a classification task requiring integer targets
-        # Classification tasks include: link_prediction, *_classification
+        # (capabilities.LABEL_TASKS: link_prediction and *_classification)
         is_classification = False
 
         if self._task_type is not None:
-            task_lower = self._task_type.lower()
-            is_classification = task_lower == "link_prediction" or "classification" in task_lower
+            is_classification = self._task_type.lower() in LABEL_TASKS
 
         # Also check the explicit classification flag from model_info
         if self._is_classification_task:

@@ -19,6 +19,8 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from milia_pipeline.models.capabilities import LABEL_TASKS, REGRESSION_TASKS
+
 # TorchMetrics imports - MUST be available (added to environment.yml)
 try:
     from torchmetrics import Metric, MetricCollection
@@ -446,8 +448,8 @@ class MetricsRegistry:
         task_lower = task_type.lower() if task_type else ""
         params = params or {}
 
-        # Determine task category
-        is_classification = "classification" in task_lower or task_lower == "link_prediction"
+        # Determine task category (capabilities.LABEL_TASKS, as the loss selection)
+        is_classification = task_lower in LABEL_TASKS
 
         # Get default metrics for this task type
         default_metrics = cls._task_to_default_metrics.get(task_lower, ["mse", "mae"])
@@ -554,8 +556,8 @@ class MetricsRegistry:
         name_lower = metric_name.lower() if metric_name else ""
         task_lower = task_type.lower() if task_type else ""
 
-        is_classification_task = "classification" in task_lower or task_lower == "link_prediction"
-        is_regression_task = "regression" in task_lower
+        is_classification_task = task_lower in LABEL_TASKS
+        is_regression_task = task_lower in REGRESSION_TASKS
 
         if is_classification_task and name_lower in cls._regression_metrics:
             return False
