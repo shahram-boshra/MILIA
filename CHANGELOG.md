@@ -545,6 +545,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Networks whose own last layer cannot be trained on as the task's output now train: PyG Polynormer and SGFormer
+  end with `log_softmax` (with one target the output was exactly 0 and every gradient 0; with more, every value
+  was at most 0, and link prediction scored every atom pair at P ≥ 0.5), NeuralFingerprint returns a sum of
+  softmax readouts (with one target, atoms × layers whatever the weights), and GIN and EdgeCNN without `jk` pass
+  their output through `out_channels` activations (with one target, one unit that could output the same value for
+  every molecule). Each declares why in `ModelCapabilities.head` (one of `HEAD_REASONS`), proved by
+  `check_model_capabilities` on the network without the head; the factory builds a declared network at its hidden
+  width with a trainable `Linear(hidden_channels, out_channels)` prediction head on its primary output (before
+  graph pooling or edge decoding; after NeuralFingerprint's readout), for every task type, job and ensemble
+  member. The network keeps its class name, forward signature and representation; NeuralFingerprint gains one,
+  the input of its head. The head is recorded with the hyperparameters (`head`: the reason, `null`, or one entry
+  per ensemble member), so a checkpoint, a package or a registered model rebuilds as it was trained; a checkpoint
+  from before has none and is rebuilt without heads, with a warning to retrain a declared network trained for
+  regression or link prediction. The plugin template documents the declaration.
 - Models whose forward requires `batch` (PyG Polynormer, SGFormer) can be trained for link prediction, edge
   regression and edge classification: the edge wrapper measured its embedding width on the single graph `milia`
   builds a model from, without a batch vector, and the build failed. It now measures on that graph collated as

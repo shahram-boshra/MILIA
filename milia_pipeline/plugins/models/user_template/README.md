@@ -53,6 +53,13 @@ Scaffold for adding your own **model** plugin, symmetric with
   applicability domain). The submodule must be called (as `module(...)`) exactly once per
   forward; `check_model_capabilities` verifies it. A model that declares none has no
   applicability domain, and an ensemble containing it has none either.
+- A model whose last layer cannot be trained on as the task's output (it returns
+  log-probabilities, a sum of softmax readouts, or passes its output through `out_channels`
+  activations) says so in `ModelCapabilities(head=...)` with one of
+  `milia_pipeline.models.capabilities.HEAD_REASONS`. The factory then builds it with
+  `out_channels = hidden_channels` and adds a trainable linear prediction head to
+  `out_channels`; `check_model_capabilities` proves the reason on the model built without it.
+  Such a model needs `hidden_channels` and `out_channels` constructor parameters.
 
 A model that does not follow them is still registered, with a warning:
 

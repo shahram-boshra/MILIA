@@ -21,10 +21,17 @@ in (``models/representation.py``). It is resolved like the rest: the ``represent
 class's own ``milia_capabilities``, else a ``milia_representation(hyperparameters)`` classmethod,
 else a provider registered for the class or a base (``register_representation``), else none. A
 model without one has no applicability domain, never a substitute one.
+
+A model whose own last layer cannot be trained on as MILIA's output declares why (``head``, one of
+``HEAD_REASONS``): its output is log-probabilities, a sum of softmax readouts, or passes through
+``out_channels`` activations. The factory then builds it at its hidden width with a trainable
+prediction head (``models/prediction_head.py``), and ``check_model_capabilities`` proves the
+reason on the model built without the head.
 """
 
 from __future__ import annotations
 
+import copy
 import inspect
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -36,6 +43,10 @@ __all__ = [
     "GRAPH_TASKS",
     "NODE_TASKS",
     "EDGE_TASKS",
+    "HEAD_LOG_PROBABILITIES",
+    "HEAD_NARROW_LAST_LAYER",
+    "HEAD_REASONS",
+    "HEAD_SOFTMAX_READOUT",
     "OutputSpec",
     "RepresentationSpec",
     "ModelCapabilities",
@@ -79,6 +90,14 @@ _TASKS: dict[tuple[str, str], tuple[str, ...]] = {
     ("node", "vector"): ("node_regression",),
     ("node", "embedding"): ("link_prediction", "node_embedding"),
 }
+
+
+# Why a model's own last layer cannot be what MILIA trains on (``ModelCapabilities.head``). Each is
+# proved by ``check_model_capabilities`` on the model built without the head.
+HEAD_LOG_PROBABILITIES = "its output is log-probabilities (log_softmax over the output channels)"
+HEAD_SOFTMAX_READOUT = "its output sums softmax readouts (row sums are set by the graph)"
+HEAD_NARROW_LAST_LAYER = "its last layer passes the output through out_channels activations"
+HEAD_REASONS = (HEAD_LOG_PROBABILITIES, HEAD_SOFTMAX_READOUT, HEAD_NARROW_LAST_LAYER)
 
 
 class ModelCapabilityError(ValueError):
@@ -161,6 +180,11 @@ class ModelCapabilities:
             (forces = -dE/dpos), so it cannot run under ``torch.no_grad``.
         representation: Where the learned representation is (``RepresentationSpec``), or
             ``None``: the model has no applicability domain.
+        head: Why the model's own last layer cannot be trained on as the task's output (one of
+            ``HEAD_REASONS``), so the factory adds a prediction head; ``None`` when it can.
+            The representation of a model built with its head follows a fixed precedence
+            (``prediction_head.with_head_representation``): the declared ``representation``;
+            failing that, the head's input at the primary output's level; otherwise none.
     """
 
     outputs: tuple[OutputSpec, ...]
@@ -169,11 +193,16 @@ class ModelCapabilities:
     accepts_edge_attr: bool = False
     differentiates_inputs: bool = False
     representation: RepresentationSpec | None = None
+    head: str | None = None
     _tasks: tuple[str, ...] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.outputs:
             raise ModelCapabilityError("ModelCapabilities needs at least one output")
+        if self.head is not None and self.head not in HEAD_REASONS:
+            raise ModelCapabilityError(
+                f"ModelCapabilities.head must be None or one of {HEAD_REASONS}, got {self.head!r}"
+            )
         if self.representation is not None and not isinstance(
             self.representation, RepresentationSpec
         ):
@@ -461,6 +490,11 @@ def check_model_capabilities(
     first): its site resolves and runs exactly once per forward, and gives a 2-D, finite,
     floating-point tensor with one row per node or per graph as declared, the same width on both
     batches, and not the input features themselves (a first layer's input is not learned).
+
+    A declared ``head`` is proved on the model built without it (``_head_problems``), then the
+    model is built the way the factory builds it (hidden width + prediction head) and checked: its
+    output has ``out_channels`` columns and its representation (the network's own, else the
+    head's input) passes the checks above.
     """
     from torch_geometric.data import Batch
 
@@ -495,9 +529,119 @@ def check_model_capabilities(
     if capabilities.representation is not None:
         attach_capabilities(model, capabilities)
         problems.extend(_representation_problems(model, capabilities.representation, graphs))
+    if capabilities.head is not None and results and torch.is_tensor(results[0]):
+        problems.extend(
+            _head_problems(model_class, hyperparameters, capabilities, model, batch, results[0])
+        )
+        if not problems:
+            problems.extend(_headed_problems(model_class, hyperparameters, capabilities, graphs))
     if problems:
         raise ModelCapabilityError(f"{model_class.__name__}: " + "; ".join(problems))
     return capabilities
+
+
+def _primary(model: torch.nn.Module, batch: Any) -> torch.Tensor:
+    result = _call_by_name(model, batch)
+    return result[0] if isinstance(result, tuple) else result
+
+
+def _head_problems(
+    model_class: type,
+    hyperparameters: Mapping[str, Any],
+    capabilities: ModelCapabilities,
+    model: torch.nn.Module,
+    batch: Any,
+    output: torch.Tensor,
+) -> list[str]:
+    """What contradicts the declared ``head`` reason on the model built without the head."""
+    reason = capabilities.head
+    declared = f"declares head {reason!r}"
+    if reason == HEAD_LOG_PROBABILITIES:
+        # log_softmax: every row's logsumexp is 0 (its exponentials sum to 1), whatever the weights
+        totals = torch.logsumexp(output.detach().double(), dim=-1)
+        if not torch.allclose(totals, torch.zeros_like(totals), atol=1e-4):
+            return [f"{declared}, but its output rows are not log-probabilities"]
+        return []
+    if reason == HEAD_SOFTMAX_READOUT:
+        # The row sums stay when every weight changes; the values do not
+        perturbed = copy.deepcopy(model)
+        generator = torch.Generator().manual_seed(0)
+        with torch.no_grad():
+            for parameter in perturbed.parameters():
+                noise = torch.randn(parameter.shape, generator=generator, dtype=parameter.dtype)
+                parameter.add_(noise.to(parameter.device))
+        other = _primary(perturbed, batch).detach()
+        sums, other_sums = output.detach().sum(-1), other.sum(-1)
+        if not torch.allclose(sums, other_sums, rtol=1e-4, atol=1e-4) or torch.allclose(
+            output.detach(), other
+        ):
+            return [f"{declared}, but its row sums depend on the weights"]
+        return []
+    # HEAD_NARROW_LAST_LAYER: with one output channel the output is one unit after an activation;
+    # for some weights a row whose unit is inactive is a constant, its gradient with respect to
+    # every input 0 (equal rows alone prove nothing: atoms with equal features give equal
+    # outputs). Which rows are inactive depends on the weights, so the property is looked for on
+    # the model's own weights, then on up to nine perturbations of every weight (a seeded
+    # generator: the outcome is reproducible), each with the inputs and their negation. A last
+    # layer without such a unit (linear, tanh) never gives an exactly zero gradient.
+    narrow = model_class(**{**hyperparameters, "out_channels": 1}).eval()
+    generator = torch.Generator().manual_seed(0)
+    for attempt in range(10):
+        candidate = narrow
+        if attempt:
+            candidate = copy.deepcopy(narrow)
+            with torch.no_grad():
+                for parameter in candidate.parameters():
+                    noise = torch.randn(parameter.shape, generator=generator, dtype=parameter.dtype)
+                    parameter.add_(noise.to(parameter.device))
+        for sign in (1.0, -1.0):
+            inputs = batch.clone()
+            inputs.x = (inputs.x.detach().float() * sign).requires_grad_(True)
+            values = _primary(candidate, inputs).reshape(-1)
+            for row in range(values.numel()):
+                (gradient,) = torch.autograd.grad(values[row], inputs.x, retain_graph=True)
+                if not bool(gradient.any()):
+                    return []
+    return [f"{declared}, but with out_channels=1 no output row is cut off from its inputs"]
+
+
+def _headed_problems(
+    model_class: type,
+    hyperparameters: Mapping[str, Any],
+    capabilities: ModelCapabilities,
+    graphs: Sequence[Any],
+) -> list[str]:
+    """What is wrong with ``model_class`` built the way the factory builds a declared head."""
+    from torch_geometric.data import Batch
+
+    from milia_pipeline.models.prediction_head import (
+        attach_prediction_head,
+        headed_parameters,
+        with_head_representation,
+    )
+
+    width = hyperparameters.get("out_channels")
+    try:
+        params = headed_parameters(hyperparameters, model_class.__name__)
+    except ValueError as error:
+        return [str(error)]
+    model = model_class(**params).eval()
+    attach_prediction_head(model, capabilities.head, params["out_channels"], width)
+    headed = with_head_representation(capabilities)
+    attach_capabilities(model, headed)
+    batch = Batch.from_data_list(list(graphs))
+    output = _primary(model, batch)
+    problems = []
+    if output.size(-1) != width:
+        problems.append(
+            f"with its prediction head the output width is {output.size(-1)}, not {width}"
+        )
+    if headed.representation is not None:
+        problems.extend(
+            f"with its prediction head, {problem}"
+            for problem in _representation_problems(model, headed.representation, graphs)
+        )
+    return problems
 
 
 def _representation_problems(

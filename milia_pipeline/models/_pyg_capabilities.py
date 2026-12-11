@@ -3,16 +3,23 @@
 Each entry follows the class's own documentation and source (PyG 2.8.1); ``check_model_capabilities``
 verifies them against the real outputs in ``tests/test_model_capabilities.py``. Classes not listed
 here get ``default_capabilities`` (one feature row per node), which is correct for PyG's node-level
-GNNs (``BasicGNN`` and its subclasses, ``PMLP``, ``Polynormer``, ...).
+GNNs (``BasicGNN`` and its subclasses, ``PMLP``, ...).
 
 Representations (``register_representation``, end of module) name the input of each model's
 prediction head, or of its last layer, as the PyG 2.8.1 source calls it. Classes without one have
 no applicability domain: DimeNet and DimeNetPlusPlus and NeuralFingerprint sum one output per
-block or layer (no single site); PMLP applies its weights by matrix product (``x @ W.t()``, no
+block or layer (no single site; NeuralFingerprint built with its prediction head has one, the
+head's input); PMLP applies its weights by matrix product (``x @ W.t()``, no
 module call) and calls one convolution per layer; GNNFF's head reads edge embeddings; LINKX is
 transductive (its edge layer has one row per node of the graph it was built for, ``num_nodes``,
 whatever graph it is given); the rest are layers, decoders or transductive and embedding models,
 not property predictors.
+
+Heads (``ModelCapabilities.head``): Polynormer and SGFormer end with ``log_softmax``
+(polynormer.py:206, sgformer.py:219), NeuralFingerprint returns the sum over layers of
+``global_add_pool(lin(x).softmax(dim=-1))`` (neural_fingerprint.py:64-68), and GIN and EdgeCNN
+without ``jk`` build their last convolution's MLP as ``[in, out_channels, out_channels]`` with the
+activation between (basic_gnn.py:518-519, 682-683). The factory builds them with a prediction head.
 """
 
 from __future__ import annotations
@@ -21,6 +28,9 @@ from collections.abc import Mapping
 from typing import Any
 
 from milia_pipeline.models.capabilities import (
+    HEAD_LOG_PROBABILITIES,
+    HEAD_NARROW_LAST_LAYER,
+    HEAD_SOFTMAX_READOUT,
     ModelCapabilities,
     OutputSpec,
     RepresentationSpec,
@@ -32,6 +42,23 @@ _PYG = "torch_geometric.nn.models"
 _GRAPH_PROPERTY = OutputSpec("property", "graph", "property")
 _FORCES = OutputSpec("forces", "node", "vector", width=3)
 _NODE_EMBEDDING = OutputSpec("embedding", "node", "embedding")
+_NODE_FEATURES = OutputSpec("features", "node", "features")
+
+
+@register_capabilities(f"{_PYG}.polynormer.Polynormer", f"{_PYG}.sgformer.SGFormer")
+def _log_softmax_gnn(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
+    # forward(x, edge_index, batch) -> F.log_softmax(x, dim=-1): one log-probability row per node
+    return ModelCapabilities(outputs=(_NODE_FEATURES,), head=HEAD_LOG_PROBABILITIES)
+
+
+@register_capabilities(f"{_PYG}.basic_gnn.GIN", f"{_PYG}.basic_gnn.EdgeCNN")
+def _mlp_conv_gnn(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
+    # Without jk the last conv's MLP is [in, out_channels, out_channels] with the activation and
+    # norm between; with jk every conv emits hidden_channels and `lin` maps to out_channels.
+    narrow = hyperparameters.get("jk") is None and hyperparameters.get("out_channels") is not None
+    return ModelCapabilities(
+        outputs=(_NODE_FEATURES,), head=HEAD_NARROW_LAST_LAYER if narrow else None
+    )
 
 
 @register_capabilities(f"{_PYG}.basic_gnn.GAT", f"{_PYG}.basic_gnn.PNA")
@@ -54,7 +81,7 @@ def _attentive_fp(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
 @register_capabilities(f"{_PYG}.neural_fingerprint.NeuralFingerprint")
 def _neural_fingerprint(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
     # forward(x, edge_index, batch, batch_size): sum of per-layer softmax readouts -> [num_graphs, out]
-    return ModelCapabilities(outputs=(_GRAPH_PROPERTY,))
+    return ModelCapabilities(outputs=(_GRAPH_PROPERTY,), head=HEAD_SOFTMAX_READOUT)
 
 
 @register_capabilities(f"{_PYG}.schnet.SchNet", f"{_PYG}.dimenet.DimeNet")

@@ -50,6 +50,19 @@ from ..capabilities import (
     get_model_capabilities,
     select_primary_output,
 )
+from ..prediction_head import (
+    HEAD_KEY,
+    attach_prediction_head,
+    ensemble_record,
+    head_for,
+    headed_parameters,
+    is_declared,
+    member_head,
+    prediction_head_reason,
+    record_member_heads,
+    recorded_heads,
+    with_head_representation,
+)
 from ..readout import DEFAULT_READOUT, READOUT_KEY, global_pool, validate_readout
 from ..registry.model_registry import ModelRegistry
 
@@ -1505,19 +1518,40 @@ class ModelFactory:
         # backend is not installed (PyG's own message names the package).
         validate_model_dependencies(model_class, name)
 
+        # A network whose own last layer cannot be trained on (capabilities.head) is built at its
+        # hidden width with a prediction head: as its record says (a rebuild), else as declared
+        capabilities = get_model_capabilities(model_class, processed_params)
+        try:
+            head = head_for(capabilities, hyperparameters, name)
+            build_params = (
+                headed_parameters(processed_params, name) if head is not None else processed_params
+            )
+        except ValueError as e:
+            raise ModelInstantiationError(str(e), model_name=name) from e
+
         # Instantiate model
         try:
-            model = model_class(**processed_params)
+            model = model_class(**build_params)
         except Exception as e:
             raise ModelInstantiationError(
                 f"Failed to instantiate model '{name}': {e}",
                 model_name=name,
-                hyperparameters=processed_params,
+                hyperparameters=build_params,
             ) from e
+
+        if head is not None:
+            attach_prediction_head(
+                model, head, build_params["out_channels"], processed_params["out_channels"]
+            )
+            capabilities = with_head_representation(capabilities)
+            logger.info(
+                f"{name}: built at hidden width {build_params['out_channels']} with a prediction "
+                f"head to {processed_params['out_channels']} ({head})"
+            )
 
         # What this instance does depends on how it was built (PNA/GAT use edge features only
         # with edge_dim); record it for the wrapper, the ensembles and the Predictor.
-        attach_capabilities(model, get_model_capabilities(model_class, processed_params))
+        attach_capabilities(model, capabilities)
 
         # Wrap model for graph-level tasks
         # PyG BasicGNN models output node-level predictions [num_nodes, out_channels]
@@ -2119,6 +2153,9 @@ class ModelFactory:
                 "Ensure sample_data is provided during model creation."
             )
 
+        # The prediction heads it was built with (a reason, None, or one per ensemble member): a
+        # rebuild from the checkpoint builds the same networks
+        processed_hyperparams[HEAD_KEY] = recorded_heads(model)
         model_info["hyperparameters_values"] = processed_hyperparams
         # The readout MILIA applies (None: not a graph-level task, or a model with its own readout)
         model_info["readout"] = applied_readout(model)
@@ -2393,6 +2430,11 @@ class ModelFactory:
                 # Track output dimension of previous model/level (for dimension chaining)
                 prev_out_channels = None
 
+                # The members' prediction heads: as the ensemble's record lists them (a rebuild,
+                # in build order), else as each member declares; recorded on the built ensemble
+                recorded_heads_list = ensemble_record(hyperparameters)
+                member_heads: list[str | None] = []
+
                 # ================================================================
                 # FIX 23: PROPAGATE in_channels/out_channels FROM CHECKPOINT
                 # ================================================================
@@ -2527,6 +2569,9 @@ class ModelFactory:
                         # graph-level pooling at the composition level, not per-model.
                         # This prevents the issue where each model pools prematurely,
                         # causing node/edge index mismatches in hierarchical compositions.
+                        recorded_head = member_head(recorded_heads_list, len(member_heads))
+                        if not is_declared(recorded_head) and HEAD_KEY not in model_hparams:
+                            model_hparams[HEAD_KEY] = recorded_head
                         individual_model = self.create_model(
                             name=model_name,
                             hyperparameters=model_hparams,
@@ -2537,6 +2582,7 @@ class ModelFactory:
                         )
 
                         composer.add_model(individual_model, weight=weight, level=level)
+                        member_heads.append(prediction_head_reason(individual_model))
 
                         # Track output dimension for dimension chaining
                         # Applies to both hierarchical (between levels) and sequential (between models)
@@ -2590,6 +2636,8 @@ class ModelFactory:
             raise ModelInstantiationError(
                 f"Failed to build ensemble: {e}", model_name="ensemble"
             ) from e
+        if "models" in config and isinstance(config, dict):
+            record_member_heads(model, member_heads)
 
         # =====================================================================
         # WRAP ENSEMBLE FOR GRAPH-LEVEL TASKS

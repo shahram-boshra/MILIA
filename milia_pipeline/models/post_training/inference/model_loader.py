@@ -20,7 +20,9 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from ...capabilities import REGRESSION_TASKS
 from ...factory.model_factory import get_factory
+from ...prediction_head import as_trained_head, unheaded_networks
 from ..checkpoint.checkpoint_manager import CheckpointManager
 
 logger = logging.getLogger(__name__)
@@ -54,6 +56,27 @@ def _as_trained_readout(
             "models.readout, so it was trained with mean pooling; it is rebuilt with mean"
         )
     return result
+
+
+# Tasks whose loss needs outputs of either sign and any size: regression, and link prediction
+# (its dot-product decoder scores every pair of log-probability embeddings at P >= 0.5)
+_UNBOUNDED_OUTPUT_TASKS = (*REGRESSION_TASKS, "link_prediction")
+
+
+def _warn_bounded_output(model: nn.Module, model_name: str, task_type: str) -> None:
+    """Warn for each network of a checkpoint from before prediction heads that declares one.
+
+    Such a network was trained on its own bounded last layer for a task that needs any value;
+    it is rebuilt and loaded as it was trained, and the warning says to retrain it.
+    """
+    if task_type not in _UNBOUNDED_OUTPUT_TASKS:
+        return
+    for network, reason in unheaded_networks(model):
+        logger.warning(
+            f"{model_name}: this checkpoint predates prediction heads, so its {network} was "
+            f"trained on a bounded output for {task_type} ({reason}); it is loaded as trained. "
+            "Retrain it: MILIA now builds this network with a prediction head."
+        )
 
 
 class ModelLoader:
@@ -306,6 +329,8 @@ class ModelLoader:
         resolved_hyperparams = _as_trained_readout(
             resolved_hyperparams, hyper_params.get("model_info") or {}, resolved_model_name
         )
+        # A record without the prediction head key predates it: rebuilt without heads
+        resolved_hyperparams, predates_head = as_trained_head(resolved_hyperparams)
 
         # ═══════════════════════════════════════════════════════════════
         # DYNAMIC MODEL RECREATION
@@ -326,6 +351,8 @@ class ModelLoader:
             device=device,
             target_selection_config=target_selection_config,
         )
+        if predates_head:
+            _warn_bounded_output(model, resolved_model_name, resolved_task_type)
 
         # ═══════════════════════════════════════════════════════════════
         # LOAD STATE DICT

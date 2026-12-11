@@ -403,7 +403,8 @@ class TestLoadFromCheckpoint:
         call_kwargs = mock_factory.create_model_with_info.call_args
         assert call_kwargs[1]["name"] == "GAT"
         assert call_kwargs[1]["task_type"] == "node_classification"
-        assert call_kwargs[1]["hyperparameters"] == override_hyperparams
+        # A record without the prediction head key predates it: rebuilt without heads
+        assert call_kwargs[1]["hyperparameters"] == {**override_hyperparams, "head": None}
 
     @patch("milia_pipeline.models.post_training.inference.model_loader.CheckpointManager")
     @patch("milia_pipeline.models.post_training.inference.model_loader.get_factory")
@@ -591,9 +592,10 @@ class TestLoadInternalMethod:
         call_kwargs = mock_factory.create_model_with_info.call_args[1]
         assert call_kwargs["name"] == "GCN"
         assert call_kwargs["task_type"] == "graph_regression"
-        assert (
-            call_kwargs["hyperparameters"] == v2_checkpoint["hyper_parameters"]["hyperparameters"]
-        )
+        assert call_kwargs["hyperparameters"] == {
+            **v2_checkpoint["hyper_parameters"]["hyperparameters"],
+            "head": None,
+        }
 
     @patch("milia_pipeline.models.post_training.inference.model_loader.CheckpointManager")
     @patch("milia_pipeline.models.post_training.inference.model_loader.get_factory")
@@ -703,7 +705,7 @@ class TestLoadInternalMethod:
         )
 
         call_kwargs = mock_factory.create_model_with_info.call_args[1]
-        assert call_kwargs["hyperparameters"] == override_hyperparams
+        assert call_kwargs["hyperparameters"] == {**override_hyperparams, "head": None}
 
     @patch("milia_pipeline.models.post_training.inference.model_loader.CheckpointManager")
     @patch("milia_pipeline.models.post_training.inference.model_loader.get_factory")
@@ -1588,7 +1590,7 @@ class TestEdgeCases:
         model, _ = ModelLoader.load_from_checkpoint("test.pt", working_root_dir=tmp_path)
 
         call_kwargs = mock_factory.create_model_with_info.call_args[1]
-        assert call_kwargs["hyperparameters"] == {}
+        assert call_kwargs["hyperparameters"] == {"head": None}
 
     @patch("milia_pipeline.models.post_training.inference.model_loader.CheckpointManager")
     @patch("milia_pipeline.models.post_training.inference.model_loader.get_factory")
