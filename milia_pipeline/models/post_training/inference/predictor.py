@@ -15,7 +15,11 @@ Version: 1.1.0
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -41,6 +45,16 @@ from milia_pipeline.models.input_contract import (
     input_contract,
     model_requires_positions,
 )
+from milia_pipeline.models.post_training.applicability_domain import (
+    OUTSIDE_DOMAIN_NOTE,
+    DomainResult,
+    assess_domain,
+)
+from milia_pipeline.models.representation import (
+    RepresentationUnavailableError,
+    molecule_blocks,
+    recording_representation,
+)
 from milia_pipeline.models.training.module_utils import unwrap_compiled
 from milia_pipeline.models.training.target_scaling import unscale_outputs, unscale_spread
 
@@ -49,6 +63,88 @@ if TYPE_CHECKING:
     from torch_geometric.data import Dataset
 
 logger = logging.getLogger(__name__)
+
+
+#: Columns of a prediction file that report the applicability domain (``save_predictions``)
+DOMAIN_COLUMNS = ("ad_score", "ad_p_value", "in_domain")
+#: Suffix of the domain sidecar of an npy/pt prediction file (owner decision C4)
+DOMAIN_SIDECAR_SUFFIX = ".domain.json"
+
+
+def _domain_values(domain: DomainResult) -> tuple[Any, Any, Any]:
+    """The per-molecule lists behind :data:`DOMAIN_COLUMNS` (``None`` when not available)."""
+    return domain.scores, domain.p_values, domain.in_domain
+
+
+def write_domain_sidecar(output_path: str | Path, domain: DomainResult) -> Path:
+    """Write ``<output>.domain.json`` beside a prediction file whose format holds no columns.
+
+    The sidecar holds the :class:`DomainResult` (molecules in the prediction array's order), the
+    prediction file's name and its SHA-256, so the pair cannot be mismatched (strict JSON, RFC 8259).
+    """
+    import hashlib
+    import json
+
+    output = Path(output_path)
+    digest = hashlib.sha256()
+    with output.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    sidecar = output.with_name(output.name + DOMAIN_SIDECAR_SUFFIX)
+    payload = {
+        "output_file": output.name,
+        "output_sha256": digest.hexdigest(),
+        "domain": domain.model_dump(),
+    }
+    sidecar.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n")
+    return sidecar
+
+
+@dataclass
+class _Pass:
+    """One forward pass (:meth:`Predictor._run`): the model's output, the ensemble's member spread,
+    and the representation per molecule or why it could not be taken."""
+
+    output: torch.Tensor
+    spread: torch.Tensor | None = None
+    blocks: list[torch.Tensor] | None = None
+    unavailable: str | None = None
+
+
+def _num_graphs(data: Data | Batch) -> int:
+    return int(getattr(data, "num_graphs", 1) or 1)
+
+
+class _DomainCollector:
+    """The representation of a prediction call's molecules, gathered pass by pass, then scored
+    against the checkpoint's record (:func:`assess_domain`)."""
+
+    def __init__(self, record: dict[str, Any] | None, active: bool):
+        self.record = record
+        self.active = active
+        self.columns: list[list[torch.Tensor]] | None = None
+        self.unavailable: str | None = None
+
+    def add(self, run: _Pass) -> None:
+        if not self.active or self.unavailable is not None:
+            return
+        if run.unavailable is not None or run.blocks is None:
+            self.unavailable = run.unavailable or "no representation taken"
+            return
+        if self.columns is None:
+            self.columns = [[] for _ in run.blocks]
+        for column, values in zip(self.columns, run.blocks, strict=True):
+            column.append(values)
+
+    def result(self) -> DomainResult:
+        if not self.active:
+            return assess_domain(self.record)
+        if self.unavailable is not None:
+            return assess_domain(self.record, unavailable=self.unavailable)
+        blocks = [torch.cat(column) for column in self.columns] if self.columns else None
+        if blocks is None:
+            return assess_domain(self.record, unavailable="no molecules")
+        return assess_domain(self.record, blocks)
 
 
 class Predictor:
@@ -93,6 +189,7 @@ class Predictor:
         calibration: dict[str, Any] | None = None,
         target_scaler: dict[str, Any] | None = None,
         output_names: list[str] | None = None,
+        applicability_domain: dict[str, Any] | None = None,
     ):
         """
         Initialize predictor.
@@ -111,8 +208,17 @@ class Predictor:
                 in the targets' own units
             output_names: Names of the model's outputs in order (the checkpoint's
                 ``run_info.targets.names``); :meth:`save_predictions` names its columns with them
+            applicability_domain: The checkpoint's applicability-domain record
+                (``post_training/applicability_domain.py``; ``None``: not recorded), which the
+                prediction methods' ``domain=True`` scores molecules against
+
+        Every forward pass of this predictor runs under one lock (:meth:`_run`): attaching the
+        recording hooks, the forward and reading what they recorded are one step, so requests
+        served from threads (``serving.py``) never see each other's hooks or member outputs.
         """
         self.model = model
+        self.applicability_domain = applicability_domain
+        self._capture_lock = threading.Lock()
         self.output_names = list(output_names) if output_names else None
         self.calibration = calibration
         self.target_scaler = target_scaler
@@ -395,6 +501,7 @@ class Predictor:
             calibration=checkpoint.get("calibration"),
             target_scaler=checkpoint.get("target_scaler"),
             output_names=((checkpoint.get("run_info") or {}).get("targets") or {}).get("names"),
+            applicability_domain=checkpoint.get("applicability_domain"),
         )
 
     def predict(
@@ -417,10 +524,9 @@ class Predictor:
         # Move data to device
         data = data.to(self.device)
 
-        # Run inference
-        with torch.no_grad():
-            # In the targets' own units when the model was trained on standardized targets
-            output = unscale_outputs(self._forward(data), self.target_scaler)
+        # Run inference; in the targets' own units when the model was trained on standardized
+        # targets
+        output = unscale_outputs(self._run(data).output, self.target_scaler)
 
         # Post-process based on task type
         output = self._postprocess(output, data)
@@ -429,9 +535,70 @@ class Predictor:
             return output.cpu().numpy()
         return output
 
-    def _forward(self, data: Data | Batch) -> torch.Tensor:
+    @property
+    def scores_domain(self) -> bool:
+        """The checkpoint records an available, calibrated applicability domain, so ``domain=True``
+        takes the representation in the prediction's own forward pass."""
+        record = self.applicability_domain
+        return bool(
+            record and record.get("available") and record.get("calibration_scores") is not None
+        )
+
+    @torch.no_grad()
+    def _run(
+        self, data: Data | Batch, *, members: bool = False, representation: bool = False
+    ) -> _Pass:
+        """One forward pass under the predictor's lock (see :meth:`__init__`).
+
+        Args:
+            members: Record the output ensemble's member outputs (``conformal.recording_members``)
+                and return their spread (in the model's own units).
+            representation: Take the representation (``models/representation.py``) and return
+                it per molecule (CPU), or why it could not be taken.
+        """
+        from ..conformal import member_spread, recording_members
+
+        with self._capture_lock, contextlib.ExitStack() as stack:
+            ensemble = stack.enter_context(recording_members(self.model)) if members else None
+            recorder, reason = None, None
+            if representation:
+                try:
+                    recorder = stack.enter_context(recording_representation(self.model))
+                except RepresentationUnavailableError as error:
+                    reason = error.reason
+            output = self._forward(
+                data,
+                model=recorder.model if recorder is not None else None,
+                before_call=recorder.reset if recorder is not None else None,
+            )
+            spread = member_spread(ensemble) if members else None
+            blocks = None
+            if recorder is not None:
+                try:
+                    blocks = [
+                        values.detach().cpu()
+                        for values in molecule_blocks(
+                            recorder.take(), getattr(data, "batch", None), _num_graphs(data)
+                        )
+                    ]
+                except RepresentationUnavailableError as error:
+                    reason = error.reason
+        return _Pass(output, spread, blocks, reason)
+
+    def _forward(
+        self,
+        data: Data | Batch,
+        model: nn.Module | None = None,
+        before_call: Callable[[], None] | None = None,
+    ) -> torch.Tensor:
         """
         Forward pass handling PyG-specific attributes.
+
+        ``model`` (default :attr:`model`) is the module called and introspected: the
+        representation recorder's eager module when the representation is taken. ``before_call``
+        runs before each call of the model, the fallback convention's included, so a convention
+        that fails with ``TypeError`` after a hooked site ran leaves nothing recorded (the
+        recorder's ``reset``; as ``Trainer._forward_pass``).
 
         =======================================================================
         FIX 23: DYNAMIC FORWARD SIGNATURE INTROSPECTION
@@ -465,7 +632,14 @@ class Predictor:
         # =================================================================
         # Get the actual model (unwrap if wrapped by GraphLevelModelWrapper)
         # =================================================================
-        actual_model = self.model
+        target = self.model if model is None else model
+
+        def call(*args: Any, **kwargs: Any) -> torch.Tensor:
+            if before_call is not None:
+                before_call()
+            return target(*args, **kwargs)
+
+        actual_model = target
         while hasattr(actual_model, "model") and actual_model.model is not actual_model:
             actual_model = actual_model.model
 
@@ -488,7 +662,7 @@ class Predictor:
             # =============================================================
             # F73: the called model pools by graph (declares `consumes_batch`), so it gets `batch`
             # even when the model it wraps (whose signature is read here) takes none.
-            batch_consumed = consumes_batch(unwrap_compiled(self.model))
+            batch_consumed = consumes_batch(unwrap_compiled(target))
 
             first_params = params[:3] if len(params) >= 3 else params
             is_3d_molecular_model = "z" in first_params and "pos" in first_params
@@ -537,7 +711,7 @@ class Predictor:
                     f"with z.shape={list(z.shape)}, pos.shape={list(pos.shape)}"
                 )
 
-                return self.model(z, pos, **kwargs_3d)
+                return call(z, pos, **kwargs_3d)
 
             # =============================================================
             # STANDARD GNN FORWARD PATH
@@ -590,7 +764,7 @@ class Predictor:
             # The pairs to score are the edge decoder's argument (EdgeLevelModelWrapper), which
             # wraps the model whose signature is read above
             if "edge_label_index" in candidate_kwargs and "edge_label_index" in (
-                inspect.signature(self.model.forward).parameters
+                inspect.signature(target.forward).parameters
             ):
                 kwargs["edge_label_index"] = candidate_kwargs["edge_label_index"]
 
@@ -603,15 +777,15 @@ class Predictor:
             # Called directly, a model that does not read the edges (PyG MLP) gets x only;
             # through the graph-level wrapper, the wrapper drops edge_index itself.
             if (
-                actual_model is self.model
+                actual_model is target
                 and built is not None
                 and not built.uses_graph_structure
                 and not built.requires_positions
             ):
-                return self.model(x, **kwargs)
+                return call(x, **kwargs)
 
             # Call model with filtered kwargs
-            return self.model(x, edge_index, **kwargs)
+            return call(x, edge_index, **kwargs)
 
         except (ValueError, TypeError) as e:
             # Fallback: If signature introspection fails, try both approaches
@@ -628,7 +802,7 @@ class Predictor:
                 pos = data.pos
                 batch = getattr(data, "batch", None)
                 kwargs_3d = {"batch": batch} if batch is not None else {}
-                return self.model(z, pos, **kwargs_3d)
+                return call(z, pos, **kwargs_3d)
 
             # Fallback to standard GNN approach
             x = data.x
@@ -638,7 +812,7 @@ class Predictor:
                 kwargs["edge_attr"] = data.edge_attr
             if hasattr(data, "batch") and data.batch is not None:
                 kwargs["batch"] = data.batch
-            return self.model(x, edge_index, **kwargs)
+            return call(x, edge_index, **kwargs)
 
     def _postprocess(self, output: torch.Tensor, data: Data | Batch) -> torch.Tensor:
         """Post-process output based on task type."""
@@ -662,6 +836,7 @@ class Predictor:
         "atom_j",
         "atomic_number_i",
         "atomic_number_j",
+        *DOMAIN_COLUMNS,
     )
 
     @property
@@ -679,8 +854,12 @@ class Predictor:
         return scored_pairs(data)
 
     def predict_edges(
-        self, dataset: list[Data] | Dataset, batch_size: int = 32, intervals: bool = False
-    ) -> list[dict[str, Any]]:
+        self,
+        dataset: list[Data] | Dataset,
+        batch_size: int = 32,
+        intervals: bool = False,
+        domain: bool = False,
+    ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], DomainResult]:
         """An edge-level model's predictions: per molecule, one row per atom pair.
 
         The model scores directed pairs (a bond is stored in both directions); a bond or pair
@@ -695,11 +874,14 @@ class Predictor:
                 ``"std"``, the member spread, for an ensemble), from the checkpoint's
                 calibration of the same rows, per molecule (``"scope": "molecule"``);
                 ``edge_regression`` only.
+            domain: Also return the molecules' applicability domain (:class:`DomainResult`),
+                taken in the same forward passes.
 
         Returns:
             Per molecule, in dataset order: ``{"pairs": int array [n, 2]`` (atom indices ``i < j``,
             in the order first scored), ``"values"``: ``[n, k]`` regression outputs, ``[n]``
-            class indices or ``[n, 1]`` probabilities ``}``, plus the interval arrays.
+            class indices or ``[n, 1]`` probabilities ``}``, plus the interval arrays; with
+            ``domain``, ``(molecules, domain)``.
 
         Raises:
             ValueError: The model is not edge-level, gives a number of rows other than the pairs
@@ -708,7 +890,6 @@ class Predictor:
         import numpy as np
 
         from ..conformal import intervals as conformal_intervals
-        from ..conformal import member_spread, recording_members
 
         if self.output_level != "edge":
             raise ValueError(f"predict_edges needs an edge-level model, not {self.task_type}")
@@ -720,11 +901,13 @@ class Predictor:
             )
         task = (self.task_type or "").lower()
         molecules: list[dict[str, Any]] = []
+        collector = _DomainCollector(self.applicability_domain, domain and self.scores_domain)
         for batch in DataLoader(dataset, batch_size=batch_size, shuffle=False):
             batch = batch.to(self.device)
-            with torch.no_grad(), recording_members(self.model) as ensemble:
-                raw = unscale_outputs(self._forward(batch), self.target_scaler)
-                spread = unscale_spread(member_spread(ensemble), self.target_scaler)
+            run = self._run(batch, members=intervals, representation=collector.active)
+            collector.add(run)
+            raw = unscale_outputs(run.output, self.target_scaler)
+            spread = unscale_spread(run.spread, self.target_scaler)
             columns = [pair_scores(raw, task)]
             if intervals and spread is not None:
                 columns.append(spread.reshape(columns[0].shape).float())
@@ -740,7 +923,7 @@ class Predictor:
                     if std is not None:
                         row["std"] = std.numpy()
                 molecules.append(row)
-        return molecules
+        return (molecules, collector.result()) if domain else molecules
 
     def output_labels(self, count: int) -> list[str] | None:
         """The output names for ``count`` prediction columns, or ``None`` when they cannot name them.
@@ -768,7 +951,8 @@ class Predictor:
         batch_size: int = 32,
         num_workers: int = 0,
         return_numpy: bool = False,
-    ) -> torch.Tensor | numpy.ndarray:
+        domain: bool = False,
+    ) -> torch.Tensor | numpy.ndarray | tuple[Any, DomainResult]:
         """
         Make predictions on entire dataset.
 
@@ -777,9 +961,11 @@ class Predictor:
             batch_size: Batch size for DataLoader
             num_workers: Number of worker processes
             return_numpy: If True, return numpy array
+            domain: Also return the molecules' applicability domain (:class:`DomainResult`),
+                taken in the same forward passes
 
         Returns:
-            Concatenated predictions
+            Concatenated predictions; with ``domain``, ``(predictions, domain)``
 
         Example:
             >>> predictions = predictor.predict_batch(test_dataset)
@@ -787,45 +973,59 @@ class Predictor:
         loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers)
 
         all_predictions = []
+        collector = _DomainCollector(self.applicability_domain, domain and self.scores_domain)
 
         for batch in loader:
-            preds = self.predict(batch, return_numpy=False)
-            all_predictions.append(preds)
+            batch = batch.to(self.device)
+            run = self._run(batch, representation=collector.active)
+            collector.add(run)
+            output = unscale_outputs(run.output, self.target_scaler)
+            all_predictions.append(self._postprocess(output, batch))
 
         # Concatenate all predictions
         output = torch.cat(all_predictions, dim=0)
 
         if return_numpy:
-            return output.cpu().numpy()
-        return output
+            output = output.cpu().numpy()
+        return (output, collector.result()) if domain else output
 
     @torch.no_grad()
-    def model_outputs(self, dataset: list[Data] | Dataset, batch_size: int = 32) -> torch.Tensor:
+    def model_outputs(
+        self, dataset: list[Data] | Dataset, batch_size: int = 32, domain: bool = False
+    ) -> torch.Tensor | tuple[torch.Tensor, DomainResult]:
         """The model's own outputs on ``dataset``, before unscaling and post-processing (on CPU).
 
         What the network computes from its inputs: standardized under target scaling, logits for a
         classifier. Reference outputs (``models/reference_outputs.py``) are compared here, so a
-        tolerance means the same for every target whatever its units.
+        tolerance means the same for every target whatever its units. With ``domain``,
+        ``(outputs, domain)`` (:class:`DomainResult`, from the same forward passes).
         """
         loader = DataLoader(dataset, batch_size=batch_size, shuffle=False)
-        outputs = [self._forward(batch.to(self.device)).cpu() for batch in loader]
-        return torch.cat(outputs, dim=0)
+        collector = _DomainCollector(self.applicability_domain, domain and self.scores_domain)
+        outputs = []
+        for batch in loader:
+            run = self._run(batch.to(self.device), representation=collector.active)
+            collector.add(run)
+            outputs.append(run.output.cpu())
+        output = torch.cat(outputs, dim=0)
+        return (output, collector.result()) if domain else output
 
     def predict_with_intervals(
-        self, dataset: list[Data] | Dataset, batch_size: int = 32
+        self, dataset: list[Data] | Dataset, batch_size: int = 32, domain: bool = False
     ) -> dict[str, Any]:
         """Predictions with split conformal intervals (``post_training/conformal.py``).
 
         Returns:
             ``{"mean", "lower", "upper", "alpha", "method"}`` (``[n, k]`` numpy arrays), plus
-            ``"std"``, the member spread, for an ensemble.
+            ``"std"``, the member spread, for an ensemble; with ``domain``, ``"domain"``
+            (:class:`DomainResult`, from the same forward passes).
 
         Raises:
             ValueError: The checkpoint has no calibration (trained before it was recorded, or
                 not a regression task), or a node-level model's calibration pooled its atoms
                 (recorded before it was calibrated per molecule, ``"scope": "molecule"``).
         """
-        from ..conformal import intervals, member_spread, recording_members
+        from ..conformal import intervals
 
         if not self.calibration:
             raise ValueError(
@@ -840,10 +1040,13 @@ class Predictor:
             )
         loader = DataLoader(dataset, batch_size=batch_size, shuffle=False)
         means, lowers, uppers, spreads = [], [], [], []
+        collector = _DomainCollector(self.applicability_domain, domain and self.scores_domain)
         for batch in loader:
-            with recording_members(self.model) as ensemble:
-                out = self.predict(batch, return_numpy=False)
-                spread = unscale_spread(member_spread(ensemble), self.target_scaler)
+            batch = batch.to(self.device)
+            run = self._run(batch, members=True, representation=collector.active)
+            collector.add(run)
+            out = self._postprocess(unscale_outputs(run.output, self.target_scaler), batch)
+            spread = unscale_spread(run.spread, self.target_scaler)
             rows = out.detach().float().reshape(out.size(0), -1).cpu()
             spread = spread.reshape(rows.shape).cpu() if spread is not None else None
             lower, upper = intervals(rows, self.calibration, spread)
@@ -861,6 +1064,8 @@ class Predictor:
         }
         if spreads:
             result["std"] = torch.cat(spreads).numpy()
+        if domain:
+            result["domain"] = collector.result()
         return result
 
     def save_predictions(
@@ -873,6 +1078,7 @@ class Predictor:
         intervals: dict[str, Any] | None = None,
         molecule_atoms: list[Any] | None = None,
         edge_pairs: list[Any] | None = None,
+        domain: DomainResult | None = None,
     ) -> Path:
         """
         Save predictions to file.
@@ -895,6 +1101,13 @@ class Predictor:
                 ``csv`` and ``json`` files of a node- or edge-level model
             edge_pairs: Each molecule's atom pairs (``[n, 2]``, :meth:`predict_edges`), one per
                 prediction row; needed for the ``csv`` and ``json`` files of an edge-level model
+            domain: The molecules' applicability domain (the prediction methods' ``domain=True``).
+                ``csv``: ``ad_score``, ``ad_p_value`` and ``in_domain`` columns (an atom's or
+                pair's row repeats its molecule's values; empty when not scored); ``json``: a
+                ``domain`` object, and with intervals ``intervals.outside_domain`` (the flagged
+                molecules, whose intervals carry no coverage guarantee); ``npy``/``pt``: a JSON
+                sidecar ``<output>.domain.json`` with the same object, the prediction file's name
+                and SHA-256 (:func:`write_domain_sidecar`)
 
         A node-level model's ``csv`` has one row per atom (``molecule``, ``atom``,
         ``atomic_number``, then the outputs; ``input`` repeats the molecule's identifier), and its
@@ -976,6 +1189,19 @@ class Predictor:
                         labels = names if names and values.shape[1] == width else None
                         for i in range(values.shape[1]):
                             df[f"{key}_{labels[i] if labels else i}"] = values[:, i]
+            if domain is not None:
+                repeats = counts if grouped else [1] * len(df)
+                for column, values in zip(DOMAIN_COLUMNS, _domain_values(domain), strict=True):
+                    if values is None:
+                        values = [None] * len(repeats)
+                    if len(values) != len(repeats):
+                        raise ValueError(
+                            f"the domain has {len(values)} molecules; the predictions "
+                            f"{len(repeats)}"
+                        )
+                    df[column] = pd.Series(
+                        np.repeat(np.asarray(values, dtype=object), repeats), dtype=object
+                    )
             if per_atom:
                 df.insert(0, "molecule", np.repeat(np.arange(len(counts)), counts))
                 df.insert(1, "atom", np.concatenate([np.arange(c) for c in counts] or [[]]))
@@ -1033,12 +1259,17 @@ class Predictor:
                 output_data["atomic_numbers"] = [
                     np.asarray(a).astype(int).tolist() for a in molecule_atoms
                 ]
+            if domain is not None:
+                output_data["domain"] = domain.model_dump()
             if intervals is not None:
                 output_data["intervals"] = {
                     key: nested(value, bound=key in ("lower", "upper", "std"))
                     for key, value in intervals.items()
-                    if key != "mean"
+                    if key not in ("mean", "domain")
                 }
+                if domain is not None and domain.available:
+                    output_data["intervals"]["outside_domain"] = domain.outside()
+                    output_data["intervals"]["outside_domain_note"] = OUTSIDE_DOMAIN_NOTE
                 unbounded = unbounded_outputs(
                     *(intervals[key] for key in ("lower", "upper") if key in intervals)
                 )
@@ -1063,6 +1294,10 @@ class Predictor:
 
         else:
             raise ValueError(f"Unsupported format: {format}. Use 'csv', 'json', 'npy', or 'pt'.")
+
+        if domain is not None and format in ("npy", "pt"):
+            sidecar = write_domain_sidecar(resolved_path, domain)
+            logger.info(f"Applicability domain of these predictions written to: {sidecar}")
 
         logger.info(f"Predictions saved to: {resolved_path}")
         return resolved_path

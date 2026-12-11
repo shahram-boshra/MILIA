@@ -172,7 +172,7 @@ def test_a_molecule_can_be_flagged_from_one_over_alpha_minus_one_calibration_mol
     )
     calibrate_domain(record, [torch.zeros(n, 2)])
     assert record["n_calibration"] == n and record["flaggable"] is flaggable
-    _, p, in_domain = score_domain(record, [torch.full((1, 2), 1e6)])
+    _, p, in_domain, _ = score_domain(record, [torch.full((1, 2), 1e6)])
     assert math.isclose(float(p), 1 / (n + 1))
     assert bool(in_domain) is (not flaggable)
 
@@ -222,7 +222,7 @@ def test_the_record_scores_against_its_stored_float32_reference():
     record = _fit([torch.randn(30, 6, generator=generator)], INFO)
     calibrate_domain(record, [torch.randn(19, 6, generator=generator)])
     queries = [torch.randn(5, 6, generator=generator)]
-    scores, _, _ = score_domain(record, queries)
+    scores = score_domain(record, queries).scores
     standardized = ad._standardize(queries, record["blocks"])
     expected = knn_scores(record["reference"].to(torch.float64), standardized, 3)
     assert torch.equal(scores, expected)

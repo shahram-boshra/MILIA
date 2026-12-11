@@ -22,6 +22,12 @@ Decisions (owner, 2026-12-10, D-AD1-D-AD8, B1-B11):
   score (calibration, test, serving) is computed against the stored values.
 * A molecule is only flagged, never refused. ``flaggable`` is false when no p-value can reach alpha
   (1 / (n + 1) > alpha).
+* A molecule whose representation is not finite is not scored (no score, p-value or flag, with a reason);
+  a reference or calibration molecule that is not finite makes the domain not available (F81c G3).
+
+Outputs (F81c, owner decisions C1-C10): :class:`DomainResult` is the one shape every output reports
+(``--predict``, the package's server, the MLflow model): per molecule, its score, p-value, flag and the
+reason it was not scored; for the request, whether the domain is available and why not.
 
 Everything this module stores is tensors, numbers, strings, booleans, ``None``, lists and dicts, so a
 checkpoint holding it loads with ``torch.load(weights_only=True)``.
@@ -31,7 +37,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import torch
@@ -44,7 +50,12 @@ __all__ = [
     "DISTANCE_BLOCK_BYTES",
     "METHOD",
     "RECORD_VERSION",
+    "NOT_RECORDED",
+    "OUTSIDE_DOMAIN_NOTE",
     "ApplicabilityDomainSettings",
+    "DomainResult",
+    "DomainScores",
+    "assess_domain",
     "calibrate_domain",
     "constant_dimensions",
     "derive_sampling_seed",
@@ -63,6 +74,10 @@ RECORD_VERSION = 1
 # Spawn key of the reference-sampling stream (SeedSequence child of the training seed): the bytes "AD".
 AD_STREAM = 0x4144
 DISTANCE_BLOCK_BYTES = 64 * 2**20  # largest float64 distance block computed at once
+NOT_RECORDED = "not recorded: trained before MILIA recorded an applicability domain"
+NOT_FINITE = "not available: non-finite representation"
+#: Why a flagged molecule's prediction interval has no coverage guarantee (owner decision D-AD6)
+OUTSIDE_DOMAIN_NOTE = "outside the domain: interval coverage not supported"
 
 
 class ApplicabilityDomainSettings(BaseModel):
@@ -220,6 +235,7 @@ def unavailable_record(reason: str, settings: ApplicabilityDomainSettings) -> di
         "test_in_domain": None,
         "test_out_of_domain": None,
         "test_all": None,
+        "test_not_scored": None,
         "test_reason": "the applicability domain is not available",
     }
 
@@ -264,6 +280,16 @@ def fit_domain(
     Returns:
         The record, or :func:`unavailable_record` when a block has no varying dimension.
     """
+    unscored = sum(
+        int((~torch.isfinite(values.to(torch.float64)).all(dim=1)).sum())
+        for values in reference_blocks
+    )
+    if unscored:
+        n = int(reference_blocks[0].size(0)) if reference_blocks else 0
+        return unavailable_record(
+            f"non-finite representation of {unscored} block rows of the {n} reference molecules",
+            settings,
+        )
     statistics = []
     for values, info in zip(reference_blocks, block_info, strict=True):
         data = values.to(torch.float64)
@@ -312,14 +338,21 @@ def fit_domain(
         "test_in_domain": None,
         "test_out_of_domain": None,
         "test_all": None,
+        "test_not_scored": None,
         "test_reason": None,
     }
 
 
 def _raw_scores(record: Mapping[str, Any], blocks: Sequence[torch.Tensor]) -> torch.Tensor:
+    """Scores against the stored reference; ``NaN`` for a molecule whose representation is not
+    finite (it is not scored)."""
     queries = _standardize(blocks, record["blocks"])
+    finite = torch.isfinite(queries).all(dim=1)
     reference = record["reference"].to(torch.float64)  # the stored float32 values
-    return knn_scores(reference, queries, int(record["k_eff"]))
+    scores = torch.full((queries.size(0),), math.nan, dtype=torch.float64)
+    if bool(finite.any()):
+        scores[finite] = knn_scores(reference, queries[finite], int(record["k_eff"]))
+    return scores
 
 
 def calibrate_domain(
@@ -328,19 +361,44 @@ def calibrate_domain(
     """Add the validation molecules' scores (sorted) and whether a molecule can be flagged."""
     scores = _raw_scores(record, calibration_blocks)
     n = int(scores.numel())
+    unscored = int((~torch.isfinite(scores)).sum())
+    if unscored:
+        reason = (
+            f"non-finite representation of {unscored} of {n} validation molecules: no calibration"
+        )
+        record.update(
+            available=False,
+            reason=reason,
+            reference=None,
+            blocks=None,
+            calibration_scores=None,
+            n_calibration=0,
+            flaggable=False,
+            test_reason="the applicability domain is not available",
+        )
+        return record
     record["calibration_scores"] = torch.sort(scores).values
     record["n_calibration"] = n
     record["flaggable"] = _flaggable(n, float(record["alpha"]))
     return record
 
 
-def score_domain(
-    record: Mapping[str, Any], blocks: Sequence[torch.Tensor]
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+class DomainScores(NamedTuple):
+    """Per molecule: ``scores`` and ``p_values`` (float64, ``NaN`` when not scored), ``in_domain``
+    (``False`` when not scored) and ``scored`` (its representation was finite)."""
+
+    scores: torch.Tensor
+    p_values: torch.Tensor
+    in_domain: torch.Tensor
+    scored: torch.Tensor
+
+
+def score_domain(record: Mapping[str, Any], blocks: Sequence[torch.Tensor]) -> DomainScores:
     """Scores, conformal p-values and in-domain flags of molecules (one row per molecule per block).
 
-    A record that is not ``flaggable`` gives every molecule ``in_domain`` true: no p-value it can
-    produce reaches alpha.
+    A record that is not ``flaggable`` gives every scored molecule ``in_domain`` true: no p-value it
+    can produce reaches alpha. A molecule whose representation is not finite is not scored: its
+    score and p-value are ``NaN`` and ``scored`` is false (never a p-value from a ``NaN``).
 
     Raises:
         ValueError: The record is not available or not calibrated, or the blocks do not match it.
@@ -350,6 +408,92 @@ def score_domain(
     if record.get("calibration_scores") is None:
         raise ValueError("applicability domain not calibrated")
     scores = _raw_scores(record, blocks)
-    p = p_values(record["calibration_scores"], scores)
-    in_domain = p > float(record["alpha"])
-    return scores, p, in_domain
+    scored = torch.isfinite(scores)
+    p = torch.full_like(scores, math.nan)
+    if bool(scored.any()):
+        p[scored] = p_values(record["calibration_scores"], scores[scored])
+    in_domain = scored & (p > float(record["alpha"]))
+    return DomainScores(scores, p, in_domain, scored)
+
+
+class DomainResult(BaseModel):
+    """The applicability domain of the molecules of one prediction call, as every output reports it.
+
+    ``available``: whether the molecules were scored; when false, ``reason`` says why (not
+    recorded, not available as recorded, or a representation that could not be taken) and the
+    lists are ``None``. When true: ``method``, ``k`` (the neighbours each score averages),
+    ``alpha``, ``flaggable`` and ``n_calibration`` describe the recorded domain (``reason`` notes
+    when no molecule can be flagged), and per molecule, in input order: ``scores``, ``p_values``,
+    ``in_domain`` (``False``: outside the domain, flagged; the prediction is still made) and
+    ``reasons`` (``None`` for a scored molecule; a molecule not scored has ``None`` values).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    available: bool
+    reason: str | None = None
+    method: str | None = None
+    k: int | None = None
+    alpha: float | None = None
+    flaggable: bool | None = None
+    n_calibration: int | None = None
+    scores: list[float | None] | None = None
+    p_values: list[float | None] | None = None
+    in_domain: list[bool | None] | None = None
+    reasons: list[str | None] | None = None
+
+    def outside(self) -> list[int]:
+        """The molecules flagged as outside the domain (scored, ``in_domain`` false)."""
+        return [i for i, flag in enumerate(self.in_domain or []) if flag is False]
+
+
+def assess_domain(
+    record: Mapping[str, Any] | None,
+    blocks: Sequence[torch.Tensor] | None = None,
+    unavailable: str | None = None,
+) -> DomainResult:
+    """The :class:`DomainResult` of molecules given their representation ``blocks``.
+
+    Args:
+        record: The checkpoint's ``applicability_domain`` record (``None``: not recorded).
+        blocks: One ``[molecules, width]`` tensor per block, molecules in input order.
+        unavailable: Why the representation of these molecules could not be taken (the reason of
+            :class:`~milia_pipeline.models.representation.RepresentationUnavailableError`).
+    """
+    if record is None:
+        return DomainResult(available=False, reason=NOT_RECORDED)
+    if not record.get("available"):
+        return DomainResult(available=False, reason=f"not available: {record.get('reason')}")
+    if record.get("calibration_scores") is None:
+        return DomainResult(available=False, reason="not available: not calibrated")
+    if unavailable is not None or blocks is None:
+        return DomainResult(
+            available=False, reason=f"not available: {unavailable or 'no representation taken'}"
+        )
+    result = score_domain(record, blocks)
+    n, alpha = int(record["n_calibration"]), float(record["alpha"])
+    flaggable = bool(record["flaggable"])
+    scored = result.scored.tolist()
+    return DomainResult(
+        available=True,
+        reason=(
+            None
+            if flaggable
+            else f"cannot flag at alpha = {alpha:g} with {n} calibration molecules"
+        ),
+        method=str(record["method"]),
+        k=int(record["k_eff"]),
+        alpha=alpha,
+        flaggable=flaggable,
+        n_calibration=n,
+        scores=[
+            float(v) if ok else None for v, ok in zip(result.scores.tolist(), scored, strict=True)
+        ],
+        p_values=[
+            float(v) if ok else None for v, ok in zip(result.p_values.tolist(), scored, strict=True)
+        ],
+        in_domain=[
+            bool(v) if ok else None for v, ok in zip(result.in_domain.tolist(), scored, strict=True)
+        ],
+        reasons=[None if ok else NOT_FINITE for ok in scored],
+    )

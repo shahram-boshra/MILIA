@@ -115,7 +115,7 @@ def test_manifest_records_signature_example_metrics_and_lineage(recorded):
     checkpoint, package, in_channels = recorded
     manifest = _manifest(package)
 
-    assert manifest["format"] == PACKAGE_FORMAT == "milia-deployment/4"
+    assert manifest["format"] == PACKAGE_FORMAT == "milia-deployment/5"
     kinds = manifest["signature"]["inputs"]["kinds"]
     assert kinds["accepted"] == ["identifier", "dataset"]
     assert set(kinds["refused"]) == {"structure"}

@@ -35,6 +35,7 @@ from milia_pipeline.models.deployment.package import (
 from milia_pipeline.models.deployment.serving import write_serving_dockerfile
 from milia_pipeline.models.deployment.settings import DeploymentSettings
 from milia_pipeline.models.input_contract import IDENTIFIER
+from milia_pipeline.models.post_training.applicability_domain import NOT_RECORDED
 
 if TYPE_CHECKING:
     from milia_pipeline.models.deployment.registry import RegistryResult
@@ -181,4 +182,19 @@ def manifest_summary(manifest: dict[str, Any]) -> list[str]:
             else "monitored metric not recorded"
         )
         + ("; test metrics recorded" if metrics.get("test") else "; no test metrics"),
+        _domain_line(manifest.get("applicability_domain")),
     ]
+
+
+def _domain_line(summary: dict[str, Any] | None) -> str:
+    """The applicability domain a package reports with each prediction, or why it reports none."""
+    if not summary:
+        return f"Applicability domain: {NOT_RECORDED}"
+    if not summary.get("available"):
+        return f"Applicability domain: not available: {summary.get('reason')}"
+    return (
+        f"Applicability domain: {summary.get('method')}, k {summary.get('k_eff')}, alpha "
+        f"{summary.get('alpha')}, {summary.get('n_reference')} reference and "
+        f"{summary.get('n_calibration')} calibration molecules"
+        + ("" if summary.get("flaggable") else " (too few calibration molecules to flag)")
+    )

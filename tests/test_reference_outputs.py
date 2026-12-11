@@ -109,7 +109,7 @@ def test_version_differences_compare_only_the_recorded_libraries():
 
 def test_the_record_holds_the_model_outputs_before_unscaling(recorded):
     record = load_checkpoint_file(recorded, map_location="cpu")[REFERENCE_OUTPUTS_KEY]
-    assert record["format"] == 1
+    assert record["format"] == 2
     assert record["versions"] == library_versions()
     assert record["identifier"]["inputs"] == EXAMPLE
     assert "structure" not in record  # no structure example recorded

@@ -39,6 +39,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   errors). A model without a representation, a run without a validation split or a training split that cannot be
   indexed records why the domain is not available; a run without a best checkpoint records nothing and warns.
   HPO trials do not fit it; the final model does.
+- Every prediction reports its molecules' applicability domain: a score, a conformal p-value and `in_domain`
+  (false: outside the domain, flagged; the prediction is still made), taken in the same forward pass as the
+  prediction, or `available: false` with the reason (not recorded, not available, no representation). `--predict`
+  writes `ad_score`, `ad_p_value` and `in_domain` csv columns (an atom's or pair's row repeats its molecule's
+  values), a `domain` object in json, and a `<file>.domain.json` sidecar with the file's SHA-256 for npy and pt;
+  with `--predict-uncertainty`, `intervals.outside_domain` names the flagged molecules, whose intervals carry no
+  coverage guarantee. The server's `/predict` response gains a typed `domain` key; the MLflow model gains optional
+  `ad_score`, `ad_p_value` and `in_domain` columns. Packages are `milia-deployment/5`: `model.pt` keeps the
+  domain record (formats 1–4 still load and report it as not recorded), the manifest holds its summary, and the
+  model card has an applicability-domain section. Reference outputs (format 2) record each example's domain score
+  and check it with the outputs' tolerances.
+- A molecule whose representation is not finite is not scored (its domain values are null, with a reason); a
+  reference or validation molecule that is not finite makes the domain not available.
 
 - A model is checked against its own training outputs wherever it is loaded to predict. At the end of training the
   best checkpoint predicts its recorded examples (the training SMILES and structure example, for the input kinds it
@@ -532,6 +545,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A prediction server answering concurrent requests could mix their ensemble member outputs, giving one request's
+  intervals another's member spread: every forward pass of a predictor, with the hooks that record from it, now
+  runs under one lock.
 - Training with DataLoader workers started by `spawn` or `forkserver` works. Such a worker receives the dataset
   through pickle, and the dataset carried its descriptor calculator, whose RDKit descriptor functions are lambdas
   that pickle cannot store ("Can't pickle <function <lambda>>"). `forkserver` is Python 3.14's default start method

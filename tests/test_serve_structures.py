@@ -329,7 +329,7 @@ def test_packaging_records_and_verifies_the_structure_example(structure_package)
 
     _, package = structure_package
     manifest = _manifest(package)
-    assert manifest["format"] == "milia-deployment/4"
+    assert manifest["format"] == "milia-deployment/5"
     assert [s["atomic_numbers"] for s in manifest["structure_example"]] == [[8, 1, 1], [7, 1, 1, 1]]
     assert manifest["signature"]["inputs"]["kinds"]["accepted"] == [STRUCTURE, DATASET]
     card = (package / MODEL_CARD).read_text()

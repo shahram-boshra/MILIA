@@ -62,7 +62,7 @@ import os
 from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 import torch
@@ -73,6 +73,10 @@ from milia_pipeline.models.capabilities import output_level
 from milia_pipeline.models.deployment.drift import DriftMonitor, drift_settings
 from milia_pipeline.models.deployment.package import MAX_SMILES_LENGTH, verify_package
 from milia_pipeline.models.input_contract import IDENTIFIER, STRUCTURE, unserved_reason
+from milia_pipeline.models.post_training.applicability_domain import (
+    OUTSIDE_DOMAIN_NOTE,
+    DomainResult,
+)
 from milia_pipeline.models.post_training.conformal import json_bounds, unbounded_outputs
 
 __all__ = [
@@ -148,6 +152,15 @@ class PredictResponse(BaseModel):
     bounds are ``null`` and ``intervals.unbounded`` names it. ``classes`` (a classifier whose
     package records them): what a predicted class index stands for, the classified target and,
     for discretized targets, each class's value range ``(lower, upper]`` (``null``: open-ended).
+    ``domain`` (always): the instances' applicability domain (:class:`DomainResult`): per
+    instance its score, conformal p-value and ``in_domain`` (``false``: outside the domain,
+    flagged; its prediction is still made), or ``available: false`` with the reason (not
+    recorded, not available). With intervals, ``intervals.outside_domain`` lists the flagged
+    instances, whose intervals carry no coverage guarantee (``outside_domain_note``).
+
+    Through Vertex AI, the keys besides ``predictions`` are guaranteed to reach the caller with
+    ``rawPredict`` or a direct call to the container; ``predict`` may return only
+    ``predictions``.
     """
 
     predictions: list[list[float]] | list[list[list[float]]]
@@ -159,6 +172,26 @@ class PredictResponse(BaseModel):
     atom_pairs: list[list[list[int]]] | None = None
     intervals: dict[str, Any] | None = None
     classes: dict[str, Any] | None = None
+    domain: DomainResult | None = None
+
+
+class ServedPrediction(NamedTuple):
+    """What :meth:`PackagedPredictor.predict_served` returns: rows per instance, their intervals
+    (or ``None``), each instance's atomic numbers (node and edge level), its scored atom pairs
+    (edge level) and the instances' applicability domain."""
+
+    rows: list[Any]
+    intervals: dict[str, Any] | None
+    atomic_numbers: list[list[int]] | None
+    atom_pairs: list[list[list[int]]] | None
+    domain: DomainResult
+
+
+def _mark_outside(intervals: dict[str, Any] | None, domain: DomainResult) -> None:
+    """Name the flagged instances in ``intervals`` (owner decision D-AD6)."""
+    if intervals is not None and domain.available:
+        intervals["outside_domain"] = domain.outside()
+        intervals["outside_domain_note"] = OUTSIDE_DOMAIN_NOTE
 
 
 def output_level_refusal(task_type: str | None) -> str | None:
@@ -523,15 +556,31 @@ class PackagedPredictor:
     ) -> tuple[list[Any], dict[str, Any] | None, list[list[int]] | None]:
         """Rows and intervals as :meth:`predict_instances_with_intervals`, and each instance's
         atomic numbers for a node- or edge-level model (:meth:`atomic_numbers`); an edge-level
-        model's scored pairs are :meth:`predict_edge_response`'s."""
+        model's scored pairs are :meth:`predict_edge_response`'s, and the domain
+        :meth:`predict_served`'s."""
+        served = self.predict_served(instances, batch_size)
+        return served.rows, served.intervals, served.atomic_numbers
+
+    def predict_served(self, instances: Sequence[Any], batch_size: int = 32) -> ServedPrediction:
+        """Everything a response reports, built once for the server and the MLflow model: rows,
+        intervals (when the package has them), atomic numbers, atom pairs (edge level) and the
+        applicability domain, taken in the same forward passes as the rows.
+
+        Raises:
+            ValueError, InputRefusedError: As :meth:`featurize`.
+        """
         if self.output_level == "edge":
-            rows, intervals, atomic_numbers, _ = self.predict_edge_response(instances, batch_size)
-            return rows, intervals, atomic_numbers
+            return self._predict_edges_served(instances, batch_size)
         graphs = self.featurize(instances)
         if not self.predictor.calibration:
-            rows = self.predictor.predict_batch(graphs, batch_size=batch_size, return_numpy=True)
-            return self.per_instance(rows, graphs), None, self.atomic_numbers(graphs)
-        result = self.predictor.predict_with_intervals(graphs, batch_size=batch_size)
+            rows, domain = self.predictor.predict_batch(
+                graphs, batch_size=batch_size, return_numpy=True, domain=True
+            )
+            return ServedPrediction(
+                self.per_instance(rows, graphs), None, self.atomic_numbers(graphs), None, domain
+            )
+        result = self.predictor.predict_with_intervals(graphs, batch_size=batch_size, domain=True)
+        domain = result["domain"]
         intervals = {
             "alpha": result["alpha"],
             "method": result["method"],
@@ -542,7 +591,14 @@ class PackagedPredictor:
         if unbounded:
             names = self.output_names
             intervals["unbounded"] = [names[i] if names else i for i in unbounded]
-        return self.per_instance(result["mean"], graphs), intervals, self.atomic_numbers(graphs)
+        _mark_outside(intervals, domain)
+        return ServedPrediction(
+            self.per_instance(result["mean"], graphs),
+            intervals,
+            self.atomic_numbers(graphs),
+            None,
+            domain,
+        )
 
     def _edge_calibrated(self) -> bool:
         """Intervals for an edge-level model: its calibration is per molecule (``edge_rows``)."""
@@ -553,15 +609,20 @@ class PackagedPredictor:
     ) -> tuple[list[Any], dict[str, Any] | None, list[list[int]], list[list[list[int]]]]:
         """An edge-level model's rows per instance, one per atom pair (``Predictor.predict_edges``:
         a bond's two directions combined), their intervals when the package is calibrated per
-        molecule, each instance's atomic numbers, and its pairs (``[i, j]``, ``i < j``).
+        molecule, each instance's atomic numbers, and its pairs (``[i, j]``, ``i < j``); the
+        domain is :meth:`predict_served`'s.
 
         Raises:
             ValueError, InputRefusedError: As :meth:`featurize`.
         """
+        served = self._predict_edges_served(instances, batch_size)
+        return served.rows, served.intervals, served.atomic_numbers, served.atom_pairs
+
+    def _predict_edges_served(self, instances: Sequence[Any], batch_size: int) -> ServedPrediction:
         graphs = self.featurize(instances)
         calibrated = self._edge_calibrated()
-        molecules = self.predictor.predict_edges(
-            graphs, batch_size=batch_size, intervals=calibrated
+        molecules, domain = self.predictor.predict_edges(
+            graphs, batch_size=batch_size, intervals=calibrated, domain=True
         )
 
         def rows_of(values: Any, bound: bool = False) -> list[Any]:
@@ -587,7 +648,8 @@ class PackagedPredictor:
             if unbounded:
                 names = self.output_names
                 intervals["unbounded"] = [names[i] if names else i for i in unbounded]
-        return rows, intervals, self.atomic_numbers(graphs), pairs
+        _mark_outside(intervals, domain)
+        return ServedPrediction(rows, intervals, self.atomic_numbers(graphs), pairs, domain)
 
 
 def _max_instances() -> int:
@@ -642,15 +704,7 @@ def create_app(package_dir: str | Path, device: torch.device | None = None) -> A
             )
         try:
             # Featurization and the forward pass are CPU-bound: run them off the event loop.
-            atom_pairs = None
-            if model.output_level == "edge":
-                rows, intervals, atomic_numbers, atom_pairs = await run_in_threadpool(
-                    model.predict_edge_response, request.instances
-                )
-            else:
-                rows, intervals, atomic_numbers = await run_in_threadpool(
-                    model.predict_response, request.instances
-                )
+            served = await run_in_threadpool(model.predict_served, request.instances)
         except InputRefusedError as exc:
             raise HTTPException(
                 status_code=422,
@@ -662,15 +716,16 @@ def create_app(package_dir: str | Path, device: torch.device | None = None) -> A
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return PredictResponse(
-            predictions=rows,
+            predictions=served.rows,
             model_name=model.manifest["model_name"],
             task_type=model.manifest["task_type"],
             output_names=model.output_names,
             output_level=model.output_level,
-            atomic_numbers=atomic_numbers,
-            atom_pairs=atom_pairs,
-            intervals=intervals,
+            atomic_numbers=served.atomic_numbers,
+            atom_pairs=served.atom_pairs,
+            intervals=served.intervals,
             classes=model.classes,
+            domain=served.domain,
         )
 
     def drift() -> dict[str, Any]:

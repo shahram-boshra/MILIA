@@ -1101,6 +1101,9 @@ class Trainer:
                         return record
                     calibration, _, _ = self._domain_pass(self.val_loader, recorder, "validation")
                     calibrate_domain(record, calibration)
+                    if not record["available"]:
+                        logger.warning(f"Applicability domain not available: {record['reason']}")
+                        return record
                     if tested:
                         self._domain_test(record, recorder)
                     else:
@@ -1182,13 +1185,18 @@ class Trainer:
     def _domain_test(self, record: dict[str, Any], recorder: Any) -> None:
         """Score the test molecules and record the errors of the in- and out-of-domain rows."""
         blocks, _, rows = self._domain_pass(self.test_loader, recorder, "test", outputs=True)
-        _, _, in_domain = score_domain(record, blocks)
-        row_in = in_domain.to(rows["molecule"].device)[rows["molecule"]]
-        record["test_in_domain"] = self._domain_subset(rows, row_in, in_domain)
-        record["test_out_of_domain"] = self._domain_subset(rows, ~row_in, ~in_domain)
+        result = score_domain(record, blocks)
+        inside, outside = result.in_domain, result.scored & ~result.in_domain
+        device = rows["molecule"].device
+        row_in = inside.to(device)[rows["molecule"]]
+        row_out = outside.to(device)[rows["molecule"]]
+        record["test_in_domain"] = self._domain_subset(rows, row_in, inside)
+        record["test_out_of_domain"] = self._domain_subset(rows, row_out, outside)
         record["test_all"] = self._domain_subset(
-            rows, torch.ones_like(row_in), torch.ones_like(in_domain)
+            rows, torch.ones_like(row_in), torch.ones_like(inside)
         )
+        # A molecule whose representation is not finite is neither in nor out of the domain
+        record["test_not_scored"] = int((~result.scored).sum())
         record["test_reason"] = None
 
     def _domain_subset(

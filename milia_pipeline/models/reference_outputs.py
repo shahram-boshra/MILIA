@@ -16,6 +16,12 @@ Version strings cannot say whether that happened, so the behaviour is checked:
   logs one warning naming them; a checkpoint written before references were recorded warns when
   its versions differ and is otherwise used as before.
 
+Format 2 (F81c) adds, for a checkpoint with an applicability domain, each example molecule's domain score
+(``domain_scores``, or ``domain_reason`` when its representation could not be taken), compared with the
+same tolerances. p-values and flags are not compared: they are step functions of the score, so a score
+within tolerance can cross a calibration score and flip a flag. A format-1 record on a checkpoint with a
+domain is checked on its outputs, with a warning that its domain scores are not verified.
+
 The comparison is on the model's own outputs (:meth:`Predictor.model_outputs`: before unscaling,
 standardized under target scaling), on CPU, with the packaging tolerance: PyTorch results are not
 bitwise identical "across PyTorch releases, individual commits, or different platforms" (PyTorch
@@ -58,7 +64,7 @@ __all__ = [
 ]
 
 REFERENCE_OUTPUTS_KEY = "reference_outputs"
-REFERENCE_OUTPUTS_FORMAT = 1
+REFERENCE_OUTPUTS_FORMAT = 2  # 2: domain_scores / domain_reason (applicability domain)
 REFERENCE_RTOL = 1e-4  # the packaging tolerance (deployment/package.py, onnx_export.py)
 REFERENCE_ATOL = 1e-5
 _KINDS = (IDENTIFIER, STRUCTURE)
@@ -146,12 +152,45 @@ def compute_reference_outputs(
         if not examples[kind] or not predictor.input_contract.accepts(kind):
             continue
         try:
-            outputs = predictor.model_outputs(_graphs(predictor, kind, examples[kind]))
+            outputs, domain = predictor.model_outputs(
+                _graphs(predictor, kind, examples[kind]), domain=True
+            )
         except Exception as exc:
             logger.error(f"No {kind} reference outputs for {path}: its examples fail: {exc}")
             continue
         record[kind] = {"inputs": examples[kind], "outputs": outputs.tolist()}
+        if predictor.scores_domain:
+            record[kind].update(_domain_reference(domain))
     return record if any(kind in record for kind in _KINDS) else None
+
+
+def _domain_reference(domain: Any) -> dict[str, Any]:
+    """``domain_scores`` when every example molecule was scored, else ``domain_reason``."""
+    if domain.available and all(score is not None for score in domain.scores or []):
+        return {"domain_scores": list(domain.scores)}
+    reasons = [reason for reason in domain.reasons or [] if reason] or [domain.reason]
+    return {"domain_reason": "; ".join(dict.fromkeys(str(r) for r in reasons))}
+
+
+def _check_domain(reference: Mapping[str, Any], domain: Any) -> None:
+    """Compare a kind's recorded domain scores with ``domain`` (same tolerances as the outputs).
+
+    Raises:
+        AssertionError: Scores differ, or a score could not be taken on either side.
+    """
+    if "domain_reason" in reference:
+        raise AssertionError(
+            f"the training run could not take the domain scores: {reference['domain_reason']}"
+        )
+    recorded = _domain_reference(domain)
+    if "domain_reason" in recorded:
+        raise AssertionError(f"domain scores cannot be taken: {recorded['domain_reason']}")
+    torch.testing.assert_close(
+        torch.tensor(recorded["domain_scores"], dtype=torch.float64),
+        torch.tensor(reference["domain_scores"], dtype=torch.float64),
+        rtol=REFERENCE_RTOL,
+        atol=REFERENCE_ATOL,
+    )
 
 
 def record_reference_outputs(checkpoint_path: str | Path, working_root_dir: str | Path) -> bool:
@@ -212,6 +251,7 @@ def check_reference_outputs(
         return
     predictor = _cpu_predictor(path, Path(working_root_dir))
     mismatches = []
+    unverified: list[str] = []
     for kind in _KINDS:
         reference = record.get(kind)
         # A kind the contract no longer accepts is refused with its own reason wherever it is
@@ -219,12 +259,25 @@ def check_reference_outputs(
         if not reference or not predictor.input_contract.accepts(kind):
             continue
         try:
-            actual = predictor.model_outputs(_graphs(predictor, kind, reference["inputs"]))
+            actual, domain = predictor.model_outputs(
+                _graphs(predictor, kind, reference["inputs"]), domain=True
+            )
             expected = torch.tensor(reference["outputs"], dtype=actual.dtype)
             torch.testing.assert_close(actual, expected, rtol=REFERENCE_RTOL, atol=REFERENCE_ATOL)
+            if "domain_scores" in reference or "domain_reason" in reference:
+                _check_domain(reference, domain)
+            elif predictor.scores_domain:
+                unverified.append(kind)
         except Exception as exc:
             first = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
             mismatches.append(f"{kind} examples ({len(reference['inputs'])}): {first}")
+    if unverified:
+        logger.warning(
+            f"{label} records reference outputs without domain scores (format "
+            f"{record.get('format')}, written before MILIA recorded them) but has an "
+            f"applicability domain: its {', '.join(unverified)} domain scores are not verified. "
+            "Retrain it to record them."
+        )
     differences = version_differences(record.get("versions"))
     recorded_milia = (record.get("versions") or {}).get("milia-py")
     if mismatches:

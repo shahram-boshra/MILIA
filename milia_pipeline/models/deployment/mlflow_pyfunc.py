@@ -25,7 +25,11 @@ instance's per-atom values (an array, in atom order) and an ``atomic_numbers`` c
 edge-level model gives each instance's per-pair values (an array, one per atom pair), an
 ``atom_pairs`` column (its pairs, ``[i, j]``, ``i < j``) and ``atomic_numbers``, as the server. A package
 with conformal calibration adds ``<output>_lower`` and ``<output>_upper``; a bound that is not
-finite (a calibration set too small for ``1 - alpha``) is null.
+finite (a calibration set too small for ``1 - alpha``) is null. A package whose applicability domain
+is available adds ``ad_score`` and ``ad_p_value`` (double) and ``in_domain`` (boolean; false: outside
+the domain, flagged), one value per instance; a request or molecule whose domain is not available
+has ``None`` in all three. The signature is fixed when the model is logged: a package without an
+available domain has no such columns, and its model card gives the reason.
 """
 
 from __future__ import annotations
@@ -43,6 +47,7 @@ from milia_pipeline.models.capabilities import output_level
 from milia_pipeline.models.input_contract import IDENTIFIER, STRUCTURE, unserved_reason
 
 __all__ = [
+    "DOMAIN_COLUMNS",
     "PACKAGE_ARTIFACT",
     "STRUCTURE_COLUMNS",
     "MiliaPackageModel",
@@ -55,6 +60,8 @@ __all__ = [
 ]
 
 PACKAGE_ARTIFACT = "package"
+# The applicability-domain columns (Predictor.save_predictions writes the same names)
+DOMAIN_COLUMNS = ("ad_score", "ad_p_value", "in_domain")
 SMILES_COLUMN = "smiles"
 ATOMIC_NUMBERS_COLUMN = "atomic_numbers"
 ATOM_PAIRS_COLUMN = "atom_pairs"
@@ -87,24 +94,26 @@ def served_kinds(manifest: dict[str, Any]) -> list[str]:
 
 def output_columns(manifest: dict[str, Any]) -> list[str]:
     """The output column names: the target names when there is one per output, unique, and not
-    an input-side or derived column name; else ``output_<i>``."""
+    an input-side, derived or applicability-domain column name; else ``output_<i>``."""
     outputs = (manifest.get("signature") or {}).get("outputs") or {}
     count = outputs.get("count")
     if not isinstance(count, int) or count < 1:
         raise DeploymentError("the package's signature records no output count")
     names = [str(name) for name in outputs.get("names") or []]
     derived = {f"{n}_{bound}" for n in names for bound in ("lower", "upper")}
-    if (
-        len(names) == count
-        and len(set(names)) == count
-        and not set(names) & ({ATOMIC_NUMBERS_COLUMN} | derived)
-    ):
+    reserved = {ATOMIC_NUMBERS_COLUMN, *DOMAIN_COLUMNS}
+    if len(names) == count and len(set(names)) == count and not set(names) & (reserved | derived):
         return names
     return [f"output_{i}" for i in range(count)]
 
 
 def _calibrated(manifest: dict[str, Any]) -> bool:
     return bool(manifest.get("calibration"))
+
+
+def _domain_available(manifest: dict[str, Any]) -> bool:
+    """The package's applicability domain is available (a format-5 manifest's summary says so)."""
+    return bool((manifest.get("applicability_domain") or {}).get("available"))
 
 
 def pyfunc_signature(manifest: dict[str, Any]) -> Any:
@@ -167,6 +176,12 @@ def pyfunc_signature(manifest: dict[str, Any]) -> Any:
         outputs.append(ColSpec(Array(Array(DataType.long)), ATOM_PAIRS_COLUMN))
     if node:
         outputs.append(ColSpec(Array(DataType.long), ATOMIC_NUMBERS_COLUMN))
+    if _domain_available(manifest):
+        outputs += [
+            ColSpec(DataType.double, DOMAIN_COLUMNS[0], required=False),
+            ColSpec(DataType.double, DOMAIN_COLUMNS[1], required=False),
+            ColSpec(DataType.boolean, DOMAIN_COLUMNS[2], required=False),
+        ]
     return ModelSignature(inputs=Schema(inputs), outputs=Schema(outputs))
 
 
@@ -277,9 +292,11 @@ def predictions_frame(
     intervals: dict[str, Any] | None,
     atomic_numbers: Sequence[Sequence[int]] | None,
     atom_pairs: Sequence[Sequence[Sequence[int]]] | None = None,
+    domain: Any = None,
 ) -> pd.DataFrame:
-    """The output frame of :class:`~.serving.PackagedPredictor.predict_response`'s results (an
-    edge-level model's: ``predict_edge_response``'s, with its ``atom_pairs``)."""
+    """The output frame of :class:`~.serving.PackagedPredictor.predict_served`'s results (an
+    edge-level model's with its ``atom_pairs``); the domain columns when the package's domain
+    is available (``domain``: the :class:`DomainResult`), ``None`` where a value is missing."""
     level = output_level(manifest.get("task_type"))
     node = level in ("node", "edge")  # per instance, an array of its atom (pair) rows
     columns: dict[str, list[Any]] = {}
@@ -292,7 +309,20 @@ def predictions_frame(
         columns[ATOM_PAIRS_COLUMN] = [[list(pair) for pair in p] for p in atom_pairs or []]
     if node:
         columns[ATOMIC_NUMBERS_COLUMN] = [list(z) for z in atomic_numbers or []]
-    return pd.DataFrame(columns)
+    frame = pd.DataFrame(columns)
+    if _domain_available(manifest):
+        values = (
+            (domain.scores, domain.p_values, domain.in_domain)
+            if domain is not None
+            else (None, None, None)
+        )
+        for name, column in zip(DOMAIN_COLUMNS, values, strict=True):
+            # an object column: None stays None (never pandas NaN), as MLflow accepts for an
+            # optional column
+            frame[name] = pd.Series(
+                list(column) if column is not None else [None] * len(frame), dtype=object
+            )
+    return frame
 
 
 def _python_model_base() -> type:
@@ -319,8 +349,12 @@ class MiliaPackageModel(_python_model_base()):  # type: ignore[misc]
             InputRefusedError: Instances the model refuses, each named with its reason.
         """
         instances = instances_from_frame(model_input)
-        if self.packaged.output_level == "edge":
-            rows, intervals, atomic_numbers, pairs = self.packaged.predict_edge_response(instances)
-            return predictions_frame(self.packaged.manifest, rows, intervals, atomic_numbers, pairs)
-        rows, intervals, atomic_numbers = self.packaged.predict_response(instances)
-        return predictions_frame(self.packaged.manifest, rows, intervals, atomic_numbers)
+        served = self.packaged.predict_served(instances)
+        return predictions_frame(
+            self.packaged.manifest,
+            served.rows,
+            served.intervals,
+            served.atomic_numbers,
+            served.atom_pairs,
+            served.domain,
+        )

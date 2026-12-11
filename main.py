@@ -3724,8 +3724,8 @@ def handle_predict_mode(
                 return 1
             if predictor.output_level == "edge":
                 # One row per atom pair per molecule, each with its interval
-                edge_rows = predictor.predict_edges(
-                    data_list, batch_size=batch_size, intervals=True
+                edge_rows, domain = predictor.predict_edges(
+                    data_list, batch_size=batch_size, intervals=True, domain=True
                 )
                 intervals = {
                     key: np.concatenate([rows[key] for rows in edge_rows])
@@ -3736,20 +3736,35 @@ def handle_predict_mode(
                 intervals["alpha"] = predictor.calibration["alpha"]
                 intervals["method"] = predictor.calibration["method"]
             else:
-                intervals = predictor.predict_with_intervals(data_list, batch_size=batch_size)
+                intervals = predictor.predict_with_intervals(
+                    data_list, batch_size=batch_size, domain=True
+                )
+                domain = intervals.pop("domain")
             predictions = intervals["mean"]
             logger.info(
                 f"Conformal intervals at {1 - intervals['alpha']:.0%} ({intervals['method']})"
             )
         elif predictor.output_level == "edge":
             # One row per atom pair per molecule (the two directions of a bond combined)
-            edge_rows = predictor.predict_edges(data_list, batch_size=batch_size)
+            edge_rows, domain = predictor.predict_edges(
+                data_list, batch_size=batch_size, domain=True
+            )
             predictions = np.concatenate([rows["values"] for rows in edge_rows])
         else:
-            predictions = predictor.predict_batch(
-                data_list, batch_size=batch_size, return_numpy=True
+            predictions, domain = predictor.predict_batch(
+                data_list, batch_size=batch_size, return_numpy=True, domain=True
             )
         logger.info(f"Predictions shape: {predictions.shape}")
+        # The applicability domain of each molecule, taken in the same forward passes
+        if domain.available:
+            flagged = len(domain.outside())
+            logger.info(
+                f"Applicability domain: {flagged} of {len(domain.in_domain or [])} molecules "
+                f"outside it (alpha {domain.alpha:g})"
+                + (f"; {domain.reason}" if domain.reason else "")
+            )
+        else:
+            logger.info(f"Applicability domain {domain.reason}")
 
         # =================================================================
         # Save predictions
@@ -3770,6 +3785,7 @@ def handle_predict_mode(
             edge_pairs=(
                 [rows["pairs"] for rows in edge_rows] if predictor.output_level == "edge" else None
             ),
+            domain=domain,
         )
 
         logger.info("=" * 60)

@@ -9,9 +9,10 @@ hyperparameters it was created with. A MILIA v2 checkpoint carries both
 A package is a directory holding:
 
 * ``model.pt``: the checkpoint reduced to what inference needs (model weights, recreation
-  metadata, data compatibility and version information), with no optimizer, scheduler or
-  training history;
-* ``deployment.json`` (format ``milia-deployment/3``): the MILIA version that wrote it, the model
+  metadata, data compatibility and version information, the conformal calibration and the
+  applicability-domain record with its reference representations), with no optimizer, scheduler
+  or training history;
+* ``deployment.json`` (format ``milia-deployment/5``): the MILIA version that wrote it, the model
   name and task type and the SHA-256 of ``model.pt``, plus
 
   - ``signature``: the inputs (the input kinds the model accepts and why others are refused,
@@ -27,6 +28,9 @@ A package is a directory holding:
     recorded), also stored in ``model.pt``;
   - ``metrics``: the checkpoint's epoch, its monitored metric, its validation metrics at that
     epoch, and its test metrics (when training tested this checkpoint);
+  - ``applicability_domain``: the domain record's summary without its tensors
+    (``post_training/applicability_domain.py``; ``null`` when the checkpoint records none); the
+    reference and statistics the scores use are in ``model.pt``, under its SHA-256;
   - ``lineage``: the source checkpoint's SHA-256, when and with which versions it was written,
     the dataset, the data split, the configuration's SHA-256 and the git commit;
 
@@ -51,8 +55,9 @@ the source data's units. Versions of one family may come from different architec
 versions of one registered model in a registry (MLflow: "A registered model has a unique name,
 contains versions, aliases, tags"); the folder records its family in ``family.json``.
 
-:func:`load_package` checks the format (``milia-deployment/1`` and ``/2`` packages still load) and
-the digest, then rebuilds the model with ``ModelLoader``. Every read uses
+:func:`load_package` checks the format (``milia-deployment/1`` to ``/4`` packages still load; they
+report the applicability domain as not recorded) and the digest, then rebuilds the model with
+``ModelLoader``. Every read uses
 ``torch.load(weights_only=True)``.
 """
 
@@ -74,6 +79,7 @@ import torch.nn as nn
 from milia_pipeline.exceptions import DeploymentError
 from milia_pipeline.models.checkpoint_io import load_checkpoint_file
 from milia_pipeline.models.input_contract import IDENTIFIER, STRUCTURE, InputContract
+from milia_pipeline.models.post_training.applicability_domain import NOT_RECORDED, domain_summary
 
 logger = logging.getLogger(__name__)
 
@@ -99,12 +105,15 @@ __all__ = [
     "verify_package",
 ]
 
-# 3: signature.inputs.kinds (the input contract); 4: structure_example (verified when recorded)
-PACKAGE_FORMAT = "milia-deployment/4"
+# 3: signature.inputs.kinds (the input contract); 4: structure_example (verified when recorded);
+# 5: applicability_domain (the record in model.pt, its summary in the manifest). An older MILIA
+# refuses a format it does not list, so it cannot serve a package while dropping its domain.
+PACKAGE_FORMAT = "milia-deployment/5"
 SUPPORTED_FORMATS = (
     "milia-deployment/1",
     "milia-deployment/2",
     "milia-deployment/3",
+    "milia-deployment/4",
     PACKAGE_FORMAT,
 )
 PACKAGE_MANIFEST = "deployment.json"
@@ -121,6 +130,7 @@ _INFERENCE_KEYS = (
     "calibration",
     "target_scaler",
     "reference_outputs",
+    "applicability_domain",
 )
 
 
@@ -213,6 +223,11 @@ def package_checkpoint(
         ),
         "metrics": _metrics(checkpoint),
         "calibration": checkpoint.get("calibration"),
+        "applicability_domain": (
+            domain_summary(checkpoint["applicability_domain"])
+            if checkpoint.get("applicability_domain")
+            else None
+        ),
         "target_scaler": checkpoint.get("target_scaler"),
         "input_reference": checkpoint.get("input_reference"),
         "lineage": {
@@ -695,6 +710,83 @@ def _calibration_lines(calibration: dict[str, Any] | None) -> list[str]:
     ]
 
 
+def _subset_line(name: str, subset: dict[str, Any] | None) -> str:
+    if not subset:
+        return f"- {name}: none"
+    errors = ""
+    if subset.get("mae"):
+        errors = "; " + ", ".join(
+            f"{label} MAE {subset['mae'][label]:.6g}, RMSE {subset['rmse'][label]:.6g}"
+            for label in subset["mae"]
+        )
+    return f"- {name}: {subset['n_molecules']} molecules ({subset['n_rows']} rows){errors}"
+
+
+def _domain_lines(summary: dict[str, Any] | None, calibration: dict[str, Any] | None) -> list[str]:
+    """The card's applicability-domain section (owner decisions C7, D-AD5, D-AD7)."""
+    where = (
+        "Each prediction reports it: the server under `domain`, `--predict` csv under "
+        "`ad_score`, `ad_p_value` and `in_domain`, json under `domain`, npy/pt in a "
+        "`<file>.domain.json` sidecar."
+    )
+    if not summary:
+        return [f"Not recorded ({NOT_RECORDED.split(': ', 1)[1]}). " + where]
+    if not summary.get("available"):
+        return [f"Not available: {summary.get('reason')}. " + where]
+    alpha = summary["alpha"]
+    conformal = (
+        f"; the prediction intervals use their own alpha {calibration['alpha']:g}"
+        if calibration
+        else ""
+    )
+    lines = [
+        f"Method `{summary['method']}`: a molecule's score is the mean Euclidean distance of its "
+        f"learned representation to its {summary['k_eff']} nearest reference molecules "
+        f"(k = {summary['k']}); its conformal p-value against the {summary['n_calibration']} "
+        f"validation molecules' scores flags it as outside the domain when p <= {alpha:g} "
+        f"(alpha {alpha:g}{conformal}). A flagged molecule is still predicted. " + where,
+        "",
+        f"- Reference: {summary['n_reference']} of {summary['n_reference_population']} training "
+        f"molecules, sampled with seed {summary.get('sampling_seed')} derived from the training "
+        f"seed {summary.get('training_seed')} ({summary.get('seed_source')}). The package holds "
+        "their standardized representations: data derived from training molecules, to be "
+        "considered before sharing a package built on proprietary data.",
+        "- Flagging: "
+        + (
+            "possible."
+            if summary.get("flaggable")
+            else f"not possible: with {summary['n_calibration']} calibration molecules no "
+            f"p-value reaches alpha {alpha:g}."
+        ),
+    ]
+    if summary.get("test_all"):
+        lines += [
+            "",
+            "Test set with these weights, by domain:",
+            "",
+            _subset_line("Inside", summary.get("test_in_domain")),
+            _subset_line("Outside", summary.get("test_out_of_domain")),
+            _subset_line("All", summary.get("test_all")),
+        ]
+    else:
+        lines.append(f"- Test set by domain: {summary.get('test_reason')}")
+    lines += [
+        "",
+        "Caveats:",
+        "",
+        "- The p-values assume new molecules exchangeable with the validation set, which also "
+        "chose the checkpoint's epoch; the guarantee is marginal over molecules, not per molecule.",
+        "- About alpha of the molecules inside the domain are flagged by design, and p-values of "
+        "one batch are dependent: a count of flags is not a decision.",
+        "- A dataset of conformers split at random has validation geometries close to training "
+        "ones: the domain then measures novelty relative to that split.",
+        "- A molecule's representation is the mean over its atoms, which does not see its size "
+        "or which elements are unseen in training.",
+        "- ONNX and `.pt2` exports of this model carry no applicability domain.",
+    ]
+    return lines
+
+
 def _drift_line(reference: dict[str, Any] | None) -> str:
     if not reference:
         return "not recorded (the server reports no drift)"
@@ -878,10 +970,14 @@ def model_card(manifest: dict[str, Any]) -> str:
         "",
         *_calibration_lines(manifest.get("calibration")),
         "",
+        "## Applicability domain",
+        "",
+        *_domain_lines(manifest.get("applicability_domain"), manifest.get("calibration")),
+        "",
         "## Limitations",
         "",
         "- Predictions are only as reliable as the molecule is similar to the training data; "
-        "this package does not assess a molecule's applicability domain.",
+        "see the applicability domain above for how each molecule is assessed.",
         "- An identifier input is a molecular graph: properties that depend on a 3D conformation "
         "are predicted from the 2D graph MILIA builds from it.",
         "",
