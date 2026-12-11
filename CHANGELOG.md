@@ -545,6 +545,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Models whose forward requires `batch` (PyG Polynormer, SGFormer) can be trained for link prediction, edge
+  regression and edge classification: the edge wrapper measured its embedding width on the single graph `milia`
+  builds a model from, without a batch vector, and the build failed. It now measures on that graph collated as
+  training collates it (`Batch.from_data_list`), so the model receives the same inputs.
 - A prediction server answering concurrent requests could mix their ensemble member outputs, giving one request's
   intervals another's member spread: every forward pass of a predictor, with the hooks that record from it, now
   runs under one lock.

@@ -646,7 +646,17 @@ class EdgeLevelModelWrapper(torch.nn.Module):
 
     def _measure_model_out_channels(self, sample_data: Data) -> int:
         """The embedding width the wrapped model outputs on ``sample_data`` (no gradients; the
-        model's training mode is restored)."""
+        model's training mode is restored).
+
+        A single graph is collated first (``Batch.from_data_list``), as the loader collates the
+        graphs the model is trained on: the model receives the same inputs (``batch``, ``ptr``,
+        ``num_graphs``), so a model whose forward requires ``batch`` (PyG Polynormer, SGFormer)
+        is measured as it trains.
+        """
+        from torch_geometric.data import Batch
+
+        if not isinstance(sample_data, Batch):
+            sample_data = Batch.from_data_list([sample_data])
         training = self.model.training
         self.model.eval()
         try:
@@ -655,7 +665,7 @@ class EdgeLevelModelWrapper(torch.nn.Module):
                     sample_data.x,
                     sample_data.edge_index,
                     getattr(sample_data, "edge_attr", None),
-                    getattr(sample_data, "batch", None),
+                    sample_data.batch,
                 )
         finally:
             self.model.train(training)
