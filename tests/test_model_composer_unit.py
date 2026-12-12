@@ -2255,6 +2255,7 @@ class TestOutputDimensionAlignment:
             def __init__(self):
                 super().__init__()
                 self.linear = nn.Linear(10, 5)
+                self.out_channels = 5
 
             def forward(self, x, edge_index=None, batch=None, **kwargs):
                 return self.linear(x)
@@ -2263,6 +2264,7 @@ class TestOutputDimensionAlignment:
             def __init__(self):
                 super().__init__()
                 self.linear = nn.Linear(10, 10)
+                self.out_channels = 10
 
             def forward(self, x, edge_index=None, batch=None, **kwargs):
                 return self.linear(x)
@@ -2284,9 +2286,8 @@ class TestOutputDimensionAlignment:
         assert output.shape[0] == num_graphs
         assert output.shape[1] == 10  # Max dimension
 
-    def test_output_projections_created_lazily(self, sample_input):
-        """Test that output projection layers are created lazily."""
-
+    @staticmethod
+    def _members():
         class Model5D(nn.Module):
             def __init__(self):
                 super().__init__()
@@ -2303,21 +2304,94 @@ class TestOutputDimensionAlignment:
             def forward(self, x, edge_index=None, batch=None, **kwargs):
                 return self.linear(x)
 
+        return [Model5D(), Model10D()]
+
+    def test_output_projections_built_at_construction(self, sample_input):
+        """The projections exist before forward, with the keys checkpoints carry."""
         ensemble = ParallelEnsemble(
-            models=[Model5D(), Model10D()],
+            models=self._members(),
+            weights=[0.5, 0.5],
+            fusion="mean",
+            task_type="graph_regression",
+            member_out_channels=[5, 10],
+        )
+
+        assert list(ensemble._output_projections) == ["proj_0_5_to_10"]
+        modules = {name for name, _ in ensemble.named_modules()}
+
+        ensemble(sample_input["x"], sample_input["edge_index"], batch=sample_input["batch"])
+
+        assert {name for name, _ in ensemble.named_modules()} == modules
+
+    def test_output_projections_trained_by_an_optimizer_built_first(self, sample_input):
+        """An optimizer built before any forward holds the projection and updates it."""
+        torch.manual_seed(0)
+        # Node-level: this module's pooling is a stub without gradients
+        ensemble = ParallelEnsemble(
+            models=self._members(),
+            weights=[0.5, 0.5],
+            fusion="mean",
+            task_type="node_regression",
+            member_out_channels=[5, 10],
+        )
+        projection = ensemble._output_projections["proj_0_5_to_10"]
+        optimizer = torch.optim.SGD(ensemble.parameters(), lr=0.1)
+        optimized = {id(p) for group in optimizer.param_groups for p in group["params"]}
+        assert {id(p) for p in projection.parameters()} <= optimized
+        before = projection.weight.detach().clone()
+
+        out = ensemble(sample_input["x"], sample_input["edge_index"], batch=sample_input["batch"])
+        out.square().mean().backward()
+        optimizer.step()
+
+        assert not torch.equal(projection.weight, before)
+
+    def test_unknown_member_widths_build_no_projection_and_forward_refuses(self, sample_input):
+        """Widths unknown at construction: forward creates no module, it refuses."""
+        ensemble = ParallelEnsemble(
+            models=self._members(),
             weights=[0.5, 0.5],
             fusion="mean",
             task_type="graph_regression",
         )
 
-        # Before forward, no projections exist
-        assert not hasattr(ensemble, "_output_projections")
+        assert len(ensemble._output_projections) == 0
+        with pytest.raises(ValueError, match="no projection was built"):
+            ensemble(sample_input["x"], sample_input["edge_index"], batch=sample_input["batch"])
 
-        # After forward, projections should be created
-        ensemble(sample_input["x"], sample_input["edge_index"], batch=sample_input["batch"])
+    def test_member_out_channels_must_match_models(self):
+        with pytest.raises(ValueError, match="member_out_channels has 1 widths for 2 models"):
+            ParallelEnsemble(
+                models=self._members(),
+                weights=[0.5, 0.5],
+                fusion="mean",
+                task_type="graph_regression",
+                member_out_channels=[5],
+            )
 
-        assert hasattr(ensemble, "_output_projections")
-        assert len(ensemble._output_projections) > 0
+    def test_old_checkpoint_with_projection_keys_loads_strict(self, sample_input):
+        """A state dict saved by the lazy ensemble (after a forward) loads strict."""
+        members = self._members()
+        # As the lazy ensemble saved it: members, weights, and the projection it had created
+        saved = {
+            f"models.{i}.{k}": v for i, m in enumerate(members) for k, v in m.state_dict().items()
+        }
+        saved["weights"] = torch.tensor([0.5, 0.5])
+        saved["_output_projections.proj_0_5_to_10.weight"] = torch.randn(10, 5)
+        saved["_output_projections.proj_0_5_to_10.bias"] = torch.randn(10)
+
+        rebuilt = ParallelEnsemble(
+            models=self._members(),
+            weights=[0.5, 0.5],
+            fusion="mean",
+            task_type="graph_regression",
+            member_out_channels=[5, 10],
+        )
+        rebuilt.load_state_dict(saved, strict=True)
+        assert torch.equal(
+            rebuilt._output_projections["proj_0_5_to_10"].weight,
+            saved["_output_projections.proj_0_5_to_10.weight"],
+        )
 
 
 # =============================================================================

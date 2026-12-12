@@ -47,8 +47,16 @@ from ..capabilities import (
     REGRESSION_TASKS,
     attach_capabilities,
     attached_capabilities,
+    call_by_name,
     get_model_capabilities,
     select_primary_output,
+)
+from ..output_width import (
+    built_out_channels,
+    measure_output_width,
+    output_width,
+    record_output_width,
+    resolve_output_width,
 )
 from ..prediction_head import (
     HEAD_KEY,
@@ -278,6 +286,7 @@ class GraphLevelModelWrapper(torch.nn.Module):
         task_type: str,
         pooling_method: str = "mean",
         out_channels: int | None = None,
+        model_out_channels: int | None = None,
     ):
         """
         Initialize wrapper.
@@ -286,10 +295,15 @@ class GraphLevelModelWrapper(torch.nn.Module):
             model: The model to wrap (e.g., GCN, GAT, GraphSAGE, SchNet)
             task_type: Task type string (e.g., 'graph_regression', 'node_classification')
             pooling_method: The graph-level readout (``readout.READOUTS``; validated)
-            out_channels: Target output channels. If provided and model's output
-                         doesn't match, an output projection layer is added.
-                         This is essential for models like SchNet that have
-                         fixed output dimensions (1) regardless of task.
+            out_channels: Target output channels. If provided and the model's output width
+                         differs, an output projection layer is built here, before any
+                         optimizer exists (SchNet and ViSNet output one value per molecule
+                         whatever the task).
+            model_out_channels: The width of the model's primary output; when ``None``, the
+                         width recorded on the model by the factory
+                         (``output_width.output_width``), else its ``out_channels``
+                         attribute. Left unknown, no projection is built and ``forward``
+                         raises on a width that differs from ``out_channels``.
         """
         super().__init__()
         self.model = model
@@ -307,10 +321,24 @@ class GraphLevelModelWrapper(torch.nn.Module):
             built is not None and not built.uses_graph_structure and not built.requires_positions
         )
 
-        # Output projection layer for models with fixed output dimensions
-        # This is dynamically created on first forward pass when we know the model's output dim
+        # Output projection for a model whose output width differs from out_channels: built now,
+        # so the optimizer (built from the parameters that exist) trains it
+        if model_out_channels is None:
+            model_out_channels = output_width(model)
+        if model_out_channels is None:
+            model_out_channels = built_out_channels(model, {})
+        self.model_out_channels = model_out_channels
         self.output_projection = None
-        self._model_out_dim = None  # Will be set on first forward
+        if (
+            out_channels is not None
+            and model_out_channels is not None
+            and model_out_channels != out_channels
+        ):
+            self.output_projection = torch.nn.Linear(model_out_channels, out_channels)
+            logger.info(
+                f"Output projection {model_out_channels} -> {out_channels} for "
+                f"{type(model).__name__}"
+            )
 
         logger.debug(
             f"GraphLevelModelWrapper initialized: task_type={task_type}, "
@@ -441,28 +469,26 @@ class GraphLevelModelWrapper(torch.nn.Module):
                 # Single graph case - pool all nodes
                 out = self._apply_global_pooling(out, batch, self.pooling_method)
 
-        # Apply output projection if out_channels is specified and doesn't match
-        # This handles models like SchNet that have fixed output dimensions (1)
+        # Apply the output projection built in __init__ (SchNet, ViSNet: one value per molecule);
+        # forward creates no module, so every parameter exists before the optimizer
         if self.out_channels is not None:
             model_out_dim = out.size(-1) if out.dim() > 1 else 1
-
-            # Create projection layer if needed (lazy initialization)
-            if model_out_dim != self.out_channels:
-                if self.output_projection is None or self._model_out_dim != model_out_dim:
-                    self._model_out_dim = model_out_dim
-                    self.output_projection = torch.nn.Linear(model_out_dim, self.out_channels).to(
-                        out.device
+            if self.output_projection is not None:
+                if model_out_dim != self.output_projection.in_features:
+                    raise ValueError(
+                        f"{type(self.model).__name__} output width {model_out_dim}, but its "
+                        f"projection was built for {self.output_projection.in_features}"
                     )
-                    logger.info(
-                        f"Created output projection: {model_out_dim} -> {self.out_channels} "
-                        f"for {type(self.model).__name__}"
-                    )
-
-                # Handle 1D output (scalar per graph)
                 if out.dim() == 1:
                     out = out.unsqueeze(-1)
-
                 out = self.output_projection(out)
+            elif model_out_dim != self.out_channels:
+                raise ValueError(
+                    f"{type(self.model).__name__} output width {model_out_dim} differs from "
+                    f"out_channels={self.out_channels} and the wrapper was built without its "
+                    "width; declare the width (OutputSpec.width) or build the model through "
+                    "the factory with sample data"
+                )
 
         return out
 
@@ -664,25 +690,16 @@ class EdgeLevelModelWrapper(torch.nn.Module):
         A single graph is collated first (``Batch.from_data_list``), as the loader collates the
         graphs the model is trained on: the model receives the same inputs (``batch``, ``ptr``,
         ``num_graphs``), so a model whose forward requires ``batch`` (PyG Polynormer, SGFormer)
-        is measured as it trains.
+        is measured as it trains. The one measuring function of MILIA
+        (``output_width.measure_output_width``), through this wrapper's ``encode``.
         """
-        from torch_geometric.data import Batch
-
-        if not isinstance(sample_data, Batch):
-            sample_data = Batch.from_data_list([sample_data])
-        training = self.model.training
-        self.model.eval()
-        try:
-            with torch.no_grad():
-                z = self.encode(
-                    sample_data.x,
-                    sample_data.edge_index,
-                    getattr(sample_data, "edge_attr", None),
-                    sample_data.batch,
-                )
-        finally:
-            self.model.train(training)
-        return int(z.size(-1))
+        return measure_output_width(
+            self.model,
+            sample_data,
+            lambda batch: self.encode(
+                batch.x, batch.edge_index, getattr(batch, "edge_attr", None), batch.batch
+            ),
+        )
 
     def _needs_mlp_decoder(self) -> bool:
         """Check if we need an MLP decoder for multi-dimensional output."""
@@ -1553,6 +1570,19 @@ class ModelFactory:
         # with edge_dim); record it for the wrapper, the ensembles and the Predictor.
         attach_capabilities(model, capabilities)
 
+        # The width of the network's primary output, resolved now (models/output_width.py:
+        # declared, else the out_channels it was built with, else measured on sample_data) and
+        # recorded on it: the wrapper's projection and an ensemble's alignment are built from it
+        # before any optimizer exists
+        width = resolve_output_width(
+            model,
+            capabilities.primary.width,
+            processed_params,
+            sample_data,
+            lambda batch: select_primary_output(model, call_by_name(model, batch)),
+        )
+        record_output_width(model, width)
+
         # Wrap model for graph-level tasks
         # PyG BasicGNN models output node-level predictions [num_nodes, out_channels]
         # Graph-level tasks need [num_graphs, out_channels] via global pooling
@@ -1610,8 +1640,20 @@ class ModelFactory:
                 else:
                     wrapper_out_channels = y.size(-1)
 
+            if wrapper_out_channels is not None and width is None:
+                raise ModelInstantiationError(
+                    f"'{name}' declares no output width (OutputSpec.width) and takes no "
+                    "out_channels, and no sample_data was given to measure it, so the projection "
+                    f"to out_channels={wrapper_out_channels} cannot be built before training; "
+                    "declare the width in its capabilities or pass sample_data",
+                    model_name=name,
+                )
             model = GraphLevelModelWrapper(
-                model, task_type, pooling_method, out_channels=wrapper_out_channels
+                model,
+                task_type,
+                pooling_method,
+                out_channels=wrapper_out_channels,
+                model_out_channels=width,
             )
             logger.info(f"Wrapped model for graph-level task: {task_type}")
 
@@ -2694,8 +2736,22 @@ class ModelFactory:
                     f"Graph-level ensemble: out_channels={wrapper_out_channels} inferred from sample_data.y"
                 )
 
+            ensemble_width = output_width(model)
+            if wrapper_out_channels is not None and ensemble_width is None:
+                raise ModelInstantiationError(
+                    "The ensemble's output width is unknown (a member declares no output width "
+                    "and takes no out_channels, and no sample_data was given to measure it), so "
+                    f"the projection to out_channels={wrapper_out_channels} cannot be built "
+                    "before training; declare the member's width in its capabilities or pass "
+                    "sample_data",
+                    model_name="ensemble",
+                )
             model = GraphLevelModelWrapper(
-                model, task_type, pooling_method, out_channels=wrapper_out_channels
+                model,
+                task_type,
+                pooling_method,
+                out_channels=wrapper_out_channels,
+                model_out_channels=ensemble_width,
             )
             logger.info(
                 f"Wrapped ensemble for graph-level task: {task_type} (out_channels={wrapper_out_channels})"

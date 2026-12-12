@@ -27,6 +27,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from milia_pipeline.exceptions import ModelError
 from milia_pipeline.models._graph_output import produces_graph_output
 from milia_pipeline.models.capabilities import attached_capabilities, select_primary_output
+from milia_pipeline.models.output_width import (
+    built_out_channels,
+    output_width,
+    record_output_width,
+)
 from milia_pipeline.models.readout import DEFAULT_READOUT, validate_readout
 
 logger = logging.getLogger(__name__)
@@ -755,6 +760,7 @@ class ParallelEnsemble(nn.Module):
         name: str = "ParallelEnsemble",
         readout: bool = True,
         pooling_method: str = DEFAULT_READOUT,
+        member_out_channels: list[int | None] | None = None,
     ):
         """
         Initialize parallel ensemble.
@@ -770,6 +776,10 @@ class ParallelEnsemble(nn.Module):
                 node, for an ensemble whose output feeds further message passing (an
                 intermediate level of a ``HierarchicalComposition``).
             pooling_method: The readout that pools node outputs per graph (``models.readout``).
+            member_out_channels: The width of each member's output; when ``None``, the width
+                the factory recorded on each member (``output_width.output_width``), else its
+                ``out_channels`` attribute. Members narrower than the widest are projected up
+                to it by layers built here, before any optimizer exists.
         """
         super().__init__()
         self.name = name
@@ -792,6 +802,33 @@ class ParallelEnsemble(nn.Module):
                 nn.Linear(len(models), len(models)),
                 nn.Softmax(dim=-1),
             )
+
+        # Output alignment of a heterogeneous ensemble (SchNet outputs 1 value, GCN
+        # hidden_channels): members narrower than the widest are projected up to it. Built now,
+        # so the optimizer (built from the parameters that exist) trains them; the keys are the
+        # ones checkpoints already carry (proj_{member}_{width}_to_{widest}).
+        if member_out_channels is None:
+            member_out_channels = [
+                output_width(member) or built_out_channels(member, {}) for member in models
+            ]
+        elif len(member_out_channels) != len(models):
+            raise ValueError(
+                f"member_out_channels has {len(member_out_channels)} widths for "
+                f"{len(models)} models"
+            )
+        self._output_projections = nn.ModuleDict()
+        widths_known = all(width is not None for width in member_out_channels)
+        widest = max(member_out_channels) if widths_known and member_out_channels else None
+        if widest is not None:
+            for i, width in enumerate(member_out_channels):
+                if width != widest:
+                    self._output_projections[f"proj_{i}_{width}_to_{widest}"] = nn.Linear(
+                        width, widest
+                    )
+                    logger.info(
+                        f"[ParallelEnsemble] Output projection for model {i}: {width} -> {widest}"
+                    )
+        record_output_width(self, widest)
 
         logger.debug(f"Initialized ParallelEnsemble: {len(models)} models, fusion={fusion}")
 
@@ -1352,43 +1389,27 @@ class ParallelEnsemble(nn.Module):
         # - GCN/GAT: Output channels can be configured via hidden_channels
         # - SchNet/DimeNet: Often hardcoded to output 1 (single property prediction)
         #
-        # We need to align output dimensions before stacking. Strategy:
-        # 1. Use the MAXIMUM output dimension as reference (preserves more info)
-        # 2. Project smaller outputs UP to match the reference dimension
-        # 3. Create projection layers dynamically (lazy initialization)
-        #
-        # DYNAMIC: Creates projections at runtime based on actual output shapes
-        # PRODUCTION-READY: Handles any combination of model output shapes
-        # FUTURE-PROOF: Works with new models without code changes
+        # We need to align output dimensions before stacking: the MAXIMUM output dimension is
+        # the reference, smaller outputs are projected UP to it by the layers built in
+        # __init__ from the members' widths. forward creates no module.
         # ================================================================
         if len(predictions) > 1:
             # Find the maximum output dimension (last dim)
             out_dims = [pred.size(-1) for pred in predictions]
             max_out_dim = max(out_dims)
 
-            # Create or reuse projection layers for dimension alignment
-            if not hasattr(self, "_output_projections"):
-                self._output_projections = nn.ModuleDict()
-
             aligned_predictions = []
             for i, pred in enumerate(predictions):
                 current_dim = pred.size(-1)
                 if current_dim != max_out_dim:
-                    # Need to project this output to match max dimension
                     proj_key = f"proj_{i}_{current_dim}_to_{max_out_dim}"
-
                     if proj_key not in self._output_projections:
-                        # Create projection layer (lazy initialization)
-                        projection = nn.Linear(current_dim, max_out_dim)
-                        # Move to same device as prediction
-                        projection = projection.to(pred.device)
-                        self._output_projections[proj_key] = projection
-                        logger.info(
-                            f"[ParallelEnsemble] Created output projection for model {i}: "
-                            f"{current_dim} -> {max_out_dim}"
+                        raise ValueError(
+                            f"[ParallelEnsemble] model {i} output width {current_dim} differs "
+                            f"from the widest ({max_out_dim}) and no projection was built for "
+                            "it; build members through the factory (which records their "
+                            "widths) or pass member_out_channels"
                         )
-
-                    # Apply projection
                     pred = self._output_projections[proj_key](pred)
                     logger.debug(
                         f"[ParallelEnsemble] Projected model {i} output: "
@@ -1523,6 +1544,11 @@ class SequentialStack(nn.Module):
         self.task_type = task_type
         self.pooling_method = validate_readout(pooling_method)
         self.models = nn.ModuleList(models)
+        # The stack outputs what its last stage outputs
+        last = models[-1] if models else None
+        record_output_width(
+            self, None if last is None else output_width(last) or built_out_channels(last, {})
+        )
 
         logger.debug(f"Initialized SequentialStack: {len(models)} models, task_type={task_type}")
 
@@ -2137,6 +2163,11 @@ class HierarchicalComposition(nn.Module):
             )
 
             self.level_ensembles.append(ensemble)
+
+        # The composition outputs what its last level outputs
+        record_output_width(
+            self, output_width(self.level_ensembles[-1]) if len(self.level_ensembles) else None
+        )
 
         logger.debug(
             f"Initialized HierarchicalComposition: {len(self.levels)} levels, fusion={fusion}"

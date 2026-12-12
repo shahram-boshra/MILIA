@@ -545,6 +545,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The projections that adapt a network's output width are trained. `GraphLevelModelWrapper` (SchNet and ViSNet
+  output one value per molecule whatever the number of targets) and `ParallelEnsemble` (members of different widths,
+  projected up to the widest) created them in their first `forward`, after the optimizer had been built from the
+  model's parameters, so they kept their random initial weights for the whole training. Both now build them at
+  construction, from the width of each network's primary output, resolved when the factory builds it
+  (`milia_pipeline.models.output_width`): the declared `OutputSpec.width` (SchNet 1, ViSNet's energy 1, DimeNet and
+  DimeNet++ `out_channels`), else the `out_channels` it was built with, else measured once on the sample graph with
+  the function the edge wrapper uses. A graph-level model whose width is none of these and that has no sample graph
+  is refused, naming the declaration to add; `check_model_capabilities` verifies that an undeclared output has the
+  `out_channels` width. `forward` creates no module. The loader no longer pre-creates the wrapper's projection from
+  the checkpoint: the rebuilt model has it, so the strict load checks every key, and checkpoints saved with the
+  previous projections (same names) load unchanged, those of heterogeneous ensembles included. A model trained
+  before this fix carries untrained projections: retrain it.
 - Link prediction trains with binary cross-entropy whatever regression loss is configured: the loss selection
   treated a task as classification only when its name contained "classification", so the shipped `loss: mse` was
   kept for link prediction (while the loss compatibility check refused it) and dot-product logits were regressed onto

@@ -45,6 +45,11 @@ Scaffold for adding your own **model** plugin, symmetric with
   regression only). The tasks the registry lists for the model follow from it when the
   manifest omits `supported_tasks`. `check_model_capabilities(MyModel, hyperparameters,
   graphs)` builds the model and checks the declaration against its real outputs.
+- A model whose output width is not its `out_channels` (one value per molecule whatever the
+  number of targets, as SchNet) declares it (`OutputSpec(..., width=1)`): the factory builds the
+  projection to the task's width before training from it. Undeclared, the width is
+  `out_channels`, else measured on the sample graph; a graph-level model with none of these is
+  refused.
 - Declare where the model's learned representation is with a `milia_representation(cls,
   hyperparameters)` classmethod returning `milia_pipeline.models.capabilities.RepresentationSpec`:
   the submodule's dotted path, whether its `"input"` or `"output"` is taken, and its level

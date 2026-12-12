@@ -2973,10 +2973,41 @@ class TestGraphLevelModelWrapperInit:
 
         assert wrapper.out_channels == 8
 
-    def test_init_output_projection_initially_none(self):
-        """Test output_projection is None after initialization."""
+    def test_init_output_projection_none_when_width_unknown(self):
+        """No width given, recorded or in out_channels: no projection is built."""
         mock_model = nn.Linear(10, 5)
         wrapper = GraphLevelModelWrapper(mock_model, task_type="graph_regression", out_channels=8)
+
+        assert wrapper.output_projection is None
+
+    def test_init_builds_output_projection_from_model_width(self):
+        """The projection exists after __init__, before any forward or optimizer."""
+        wrapper = GraphLevelModelWrapper(
+            nn.Linear(10, 1), task_type="graph_regression", out_channels=8, model_out_channels=1
+        )
+
+        assert isinstance(wrapper.output_projection, nn.Linear)
+        assert (wrapper.output_projection.in_features, wrapper.output_projection.out_features) == (
+            1,
+            8,
+        )
+
+    def test_init_reads_recorded_width_then_out_channels_attribute(self):
+        from milia_pipeline.models.output_width import record_output_width
+
+        recorded = nn.Linear(10, 3)
+        record_output_width(recorded, 3)
+        attribute = nn.Linear(10, 4)
+        attribute.out_channels = 4
+
+        for model, width in ((recorded, 3), (attribute, 4)):
+            wrapper = GraphLevelModelWrapper(model, task_type="graph_regression", out_channels=8)
+            assert wrapper.output_projection.in_features == width
+
+    def test_no_projection_when_widths_match(self):
+        wrapper = GraphLevelModelWrapper(
+            nn.Linear(10, 8), task_type="graph_regression", out_channels=8, model_out_channels=8
+        )
 
         assert wrapper.output_projection is None
 

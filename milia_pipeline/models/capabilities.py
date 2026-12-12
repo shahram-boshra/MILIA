@@ -39,6 +39,8 @@ from typing import Any, Literal
 
 import torch
 
+from .output_width import built_out_channels
+
 __all__ = [
     "GRAPH_TASKS",
     "NODE_TASKS",
@@ -59,6 +61,7 @@ __all__ = [
     "default_capabilities",
     "requires_positions",
     "select_primary_output",
+    "call_by_name",
     "attach_capabilities",
     "attached_capabilities",
     "output_level",
@@ -471,7 +474,7 @@ def select_primary_output(model: torch.nn.Module, result: Any) -> Any:
 _INPUT_NAMES = ("x", "z", "pos", "edge_index", "edge_attr", "batch")
 
 
-def _call_by_name(model: torch.nn.Module, batch: Any) -> Any:
+def call_by_name(model: torch.nn.Module, batch: Any) -> Any:
     """Call ``model`` with the batch attributes its forward names (bound by parameter name)."""
     params = inspect.signature(model.forward).parameters
     kwargs = {}
@@ -509,7 +512,7 @@ def check_model_capabilities(
     batch = Batch.from_data_list(list(graphs))
     model = model_class(**hyperparameters).eval()
     # Gradients stay enabled: a model may differentiate its output (ViSNet forces = -dE/dpos).
-    result = _call_by_name(model, batch)
+    result = call_by_name(model, batch)
     results = result if isinstance(result, tuple) else (result,)
 
     problems = []
@@ -531,6 +534,20 @@ def check_model_capabilities(
             )
         if spec.width is not None and value.size(-1) != spec.width:
             problems.append(f"output {spec.name!r} width {value.size(-1)}, declared {spec.width}")
+    # Undeclared, the primary output's width is the out_channels the network was built with:
+    # the factory builds the wrapper's and the ensembles' projections from it before training
+    primary = results[0] if results else None
+    built = built_out_channels(model, hyperparameters)
+    if (
+        capabilities.primary.width is None
+        and built is not None
+        and torch.is_tensor(primary)
+        and (primary.size(-1) if primary.dim() > 1 else 1) != built
+    ):
+        problems.append(
+            f"output {capabilities.primary.name!r} width {primary.size(-1)} differs from the "
+            f"out_channels it was built with ({built}); declare its width (OutputSpec.width)"
+        )
     if capabilities.representation is not None:
         attach_capabilities(model, capabilities)
         problems.extend(_representation_problems(model, capabilities.representation, graphs))
@@ -546,7 +563,7 @@ def check_model_capabilities(
 
 
 def _primary(model: torch.nn.Module, batch: Any) -> torch.Tensor:
-    result = _call_by_name(model, batch)
+    result = call_by_name(model, batch)
     return result[0] if isinstance(result, tuple) else result
 
 
@@ -666,7 +683,7 @@ def _representation_problems(
         batch = Batch.from_data_list(graph_list)
         try:
             with recording_representation(model) as recorder:
-                _call_by_name(recorder.model, batch)
+                call_by_name(recorder.model, batch)
                 (block,) = recorder.take()
         except RepresentationUnavailableError as error:
             return [f"representation: {error.reason}"]

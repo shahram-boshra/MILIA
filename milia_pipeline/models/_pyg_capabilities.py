@@ -84,12 +84,31 @@ def _neural_fingerprint(hyperparameters: Mapping[str, Any]) -> ModelCapabilities
     return ModelCapabilities(outputs=(_GRAPH_PROPERTY,), head=HEAD_SOFTMAX_READOUT)
 
 
-@register_capabilities(f"{_PYG}.schnet.SchNet", f"{_PYG}.dimenet.DimeNet")
-def _energy_model(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
-    # forward(z, pos, batch): interaction graph built internally (radius graph), atomwise outputs
-    # summed per molecule -> [num_graphs, out]; DimeNetPlusPlus subclasses DimeNet.
+@register_capabilities(f"{_PYG}.schnet.SchNet")
+def _schnet(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
+    # forward(z, pos, batch): interaction graph built internally (radius graph); `lin2` maps each
+    # atom to one value (schnet.py:148) and the readout sums them -> [num_graphs, 1]
     return ModelCapabilities(
-        outputs=(_GRAPH_PROPERTY,), requires_positions=True, uses_graph_structure=False
+        outputs=(OutputSpec("property", "graph", "property", width=1),),
+        requires_positions=True,
+        uses_graph_structure=False,
+    )
+
+
+@register_capabilities(f"{_PYG}.dimenet.DimeNet")
+def _dimenet(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
+    # forward(z, pos, batch): each output block's `lin` maps to out_channels (dimenet.py:358, 406)
+    # and the blocks are summed per molecule -> [num_graphs, out_channels]; DimeNetPlusPlus
+    # subclasses DimeNet.
+    width = hyperparameters.get("out_channels")
+    return ModelCapabilities(
+        outputs=(
+            OutputSpec(
+                "property", "graph", "property", width=width if isinstance(width, int) else None
+            ),
+        ),
+        requires_positions=True,
+        uses_graph_structure=False,
     )
 
 
@@ -97,9 +116,10 @@ def _energy_model(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
 def _visnet(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
     # forward(z, pos, batch) -> (y, -dy) with derivative=True, else (y, None): "y: The energies or
     # properties for each molecule", "dy: The negative derivative of energies" (per atom, 3D).
-    # derivative=True: forces = -dE/dpos via torch.autograd.grad inside forward.
+    # derivative=True: forces = -dE/dpos via torch.autograd.grad inside forward. The last
+    # equivariant block emits one scalar per atom (visnet.py:964-968), summed per molecule.
     return ModelCapabilities(
-        outputs=(OutputSpec("energy", "graph", "property"), _FORCES),
+        outputs=(OutputSpec("energy", "graph", "property", width=1), _FORCES),
         requires_positions=True,
         uses_graph_structure=False,
         differentiates_inputs=bool(hyperparameters.get("derivative", False)),

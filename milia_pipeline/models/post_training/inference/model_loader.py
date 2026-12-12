@@ -394,65 +394,9 @@ class ModelLoader:
                 for k, v in saved_state_dict.items()
             }
 
-        # ═══════════════════════════════════════════════════════════════
-        # FIX 22: PRE-INITIALIZE OUTPUT PROJECTION FOR GraphLevelModelWrapper
-        # ═══════════════════════════════════════════════════════════════
-        # PROBLEM: GraphLevelModelWrapper creates output_projection LAZILY
-        #          during forward() when model output dim != out_channels.
-        #          When loading checkpoint, output_projection is None but
-        #          checkpoint contains output_projection.weight/.bias keys,
-        #          causing "Unexpected key(s)" error in load_state_dict().
-        #
-        # SOLUTION: Detect output_projection keys in checkpoint and pre-
-        #           initialize the layer before loading state_dict.
-        #
-        # DYNAMIC: Detects presence from checkpoint keys, not hard-coded
-        # PRODUCTION-READY: Extracts dimensions from saved weight tensor
-        # FUTURE-PROOF: Works for any wrapper with output_projection pattern
-        # ═══════════════════════════════════════════════════════════════
-
-        # Check if checkpoint has output_projection keys
-        has_output_projection = any("output_projection" in k for k in aligned_state_dict)
-
-        if has_output_projection:
-            # Find the weight tensor to extract dimensions
-            weight_key = None
-            for k in aligned_state_dict:
-                if "output_projection.weight" in k:
-                    weight_key = k
-                    break
-
-            if weight_key is not None:
-                # Extract dimensions from saved weight: [out_features, in_features]
-                weight_tensor = aligned_state_dict[weight_key]
-                out_features, in_features = weight_tensor.shape
-
-                logger.info(
-                    f"Pre-initializing output_projection: {in_features} -> {out_features} "
-                    f"(from checkpoint)"
-                )
-
-                # Pre-initialize output_projection in the wrapper
-                # Handle both direct wrapper and nested wrapper cases
-                wrapper = None
-                if hasattr(model, "output_projection"):
-                    wrapper = model
-                elif hasattr(model, "model") and hasattr(model.model, "output_projection"):
-                    wrapper = model.model
-
-                if wrapper is not None:
-                    # Create the Linear layer with correct dimensions
-                    wrapper.output_projection = torch.nn.Linear(in_features, out_features).to(
-                        device
-                    )
-                    wrapper._model_out_dim = in_features
-                    logger.debug(f"Initialized output_projection on {type(wrapper).__name__}")
-                else:
-                    logger.warning(
-                        f"Checkpoint contains output_projection but model "
-                        f"({type(model).__name__}) has no output_projection attribute. "
-                        f"State dict loading may fail."
-                    )
+        # The rebuilt model already has every projection its checkpoint was trained with (the
+        # wrapper and ensembles build them at construction, from the networks' output widths),
+        # so a strict load proves every key, the projections' included.
 
         # Load the aligned state dict
         try:
