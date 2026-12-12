@@ -1570,17 +1570,25 @@ class ModelFactory:
         # with edge_dim); record it for the wrapper, the ensembles and the Predictor.
         attach_capabilities(model, capabilities)
 
-        # The width of the network's primary output, resolved now (models/output_width.py:
-        # declared, else the out_channels it was built with, else measured on sample_data) and
+        # The width of the network's primary output, resolved now (models/output_width.py) and
         # recorded on it: the wrapper's projection and an ensemble's alignment are built from it
-        # before any optimizer exists
+        # before any optimizer exists. Declared, else the out_channels it was built with; measured
+        # on sample_data only where a projection may need it (the graph-level wrapper, a member
+        # of a composition): node, edge and embedding tasks never call the model here (an
+        # autoencoder's forward, for one, cannot be called on a bare graph)
         width = resolve_output_width(
-            model,
-            capabilities.primary.width,
-            processed_params,
-            sample_data,
-            lambda batch: select_primary_output(model, call_by_name(model, batch)),
+            model, capabilities.primary.width, processed_params, None, None
         )
+        if (
+            width is None
+            and sample_data is not None
+            and (_skip_wrapper or self._is_graph_level_task(task_type))
+        ):
+            width = measure_output_width(
+                model,
+                sample_data,
+                lambda batch: select_primary_output(model, call_by_name(model, batch)),
+            )
         record_output_width(model, width)
 
         # Wrap model for graph-level tasks

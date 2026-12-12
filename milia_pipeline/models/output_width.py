@@ -11,7 +11,9 @@ this order:
 2. the ``out_channels`` the network was built with (the hyperparameter, else the attribute PyG
    sets; the PyG convention, verified for every registry class by ``check_model_capabilities``);
 3. measured once on a sample graph (``measure_output_width``, the one function the edge wrapper
-   uses as well), for a network that declares neither;
+   uses as well), for a network that declares neither, and only where a projection may need the
+   width: the graph-level wrapper, a member of a composition (node, edge and embedding tasks never
+   call the model to measure it);
 4. otherwise unknown: the factory refuses a build that needs it, naming the declaration to add.
 
 The resolved width is recorded on the built network (``record_output_width``) so the wrapper

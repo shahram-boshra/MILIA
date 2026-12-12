@@ -319,3 +319,80 @@ def test_schnet_projection_exists_before_training():
 
     assert out.shape == (len(graphs), TARGETS)
     assert not torch.equal(projection.weight, before)
+
+
+# --- the model is called to measure it only where a projection may need its width -----------------
+class CountingNet(UndeclaredScalarNet):
+    """Undeclared width, no ``out_channels``: counts the calls made to it."""
+
+    calls = 0
+
+    def forward(self, x, edge_index, batch=None):
+        type(self).calls += 1
+        return super().forward(x, edge_index, batch)
+
+
+@pytest.fixture
+def counting():
+    name = f"CountingNet{uuid.uuid4().hex[:8]}"
+    tasks = ["node_regression", "graph_regression", "link_prediction"]
+    metadata = build_metadata_for_class(name, CountingNet, f"{__name__}:CountingNet")
+    assert model_registry.registry.register_model(
+        name, CountingNet, metadata.model_copy(update={"supported_tasks": tasks})
+    )
+    CountingNet.calls = 0
+    yield name
+    model_registry.registry.unregister_model(name)
+
+
+@pytest.mark.parametrize("task", ["node_regression", "link_prediction"])
+def test_node_and_edge_tasks_never_call_the_model_to_measure_it(counting, task):
+    graph = _graphs(1)[0]
+    model = ModelFactory().create_model(
+        name=counting,
+        hyperparameters={"in_channels": IN_CHANNELS},
+        task_type=task,
+        sample_data=graph,
+    )
+    calls = CountingNet.calls - (1 if task == "link_prediction" else 0)  # the edge wrapper's own
+
+    assert calls == 0
+    assert output_width(getattr(model, "model", model)) is None
+
+
+def test_the_graph_level_wrapper_measures_once(counting):
+    model = _create(counting, sample_data=_graphs(1)[0])
+    assert CountingNet.calls == 1
+    assert model.output_projection.in_features == 1
+
+
+def test_a_composition_member_is_measured(counting):
+    model = _ensemble(
+        [
+            {"name": counting, "hyperparameters": {"in_channels": IN_CHANNELS}},
+            {
+                "name": "GCN",
+                "hyperparameters": {
+                    "in_channels": IN_CHANNELS,
+                    "hidden_channels": 8,
+                    "num_layers": 2,
+                },
+            },
+        ],
+        _graphs(1)[0],
+    )
+    assert CountingNet.calls == 1
+    assert list(model.model._output_projections) == [f"proj_0_1_to_{TARGETS}"]
+
+
+@pytest.mark.parametrize("name", ["GAE", "VGAE", "ARGA", "ARGVA"])
+@pytest.mark.parametrize("task", ["link_prediction", "node_embedding"])
+def test_graph_autoencoders_build_with_a_sample_graph(name, task):
+    """main and HPO pass a sample graph: an autoencoder's forward cannot be called on it."""
+    model = ModelFactory().create_model(
+        name=name,
+        hyperparameters={"in_channels": IN_CHANNELS, "hidden_channels": 16, "out_channels": 8},
+        task_type=task,
+        sample_data=_graphs(1)[0],
+    )
+    assert isinstance(model, nn.Module)

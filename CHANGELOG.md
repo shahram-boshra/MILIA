@@ -545,6 +545,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Graph autoencoders (GAE, VGAE, ARGA, ARGVA) build again for link prediction and node embedding when the factory is
+  given a sample graph, as training and hyperparameter search give it. Since the output projections are built at
+  construction, the factory measured the output width of every network that declares none on that graph, even
+  where no projection uses it; an autoencoder's `forward` delegates to its encoder and cannot be called on a bare
+  graph, so the build failed (`forward() missing 2 required positional arguments`), as did `MetaLayer` for node and
+  link tasks. The width is now measured only where a projection may need it, for the graph-level wrapper and for a
+  member of a composition; node, edge and embedding tasks never call the model to measure it.
 - An ensemble or composition with a 3D member (SchNet, DimeNet, ViSNet, GNNFF) predicts as it trains. `Predictor`
   read the signature of the ensemble's own `forward(x, edge_index, ..., **kwargs)` and passed `pos` but never `z`, so
   the 3D member refused every prediction (`--predict`, serving, MLflow, packages, reference outputs, the
