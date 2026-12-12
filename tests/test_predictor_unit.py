@@ -34,7 +34,6 @@ sys.path.insert(0, str(project_root))
 
 import contextlib
 import json
-import logging
 import shutil
 import tempfile
 from unittest.mock import MagicMock, patch
@@ -718,10 +717,10 @@ class TestPredictorForward:
         assert "batch" in call_kwargs
         assert torch.is_tensor(call_kwargs["batch"])
 
-    def test_forward_passes_pos_when_present(
+    def test_forward_does_not_pass_pos_to_a_model_without_positions(
         self, mock_model, pyg_data_with_pos, cpu_device, working_root_dir
     ):
-        """Test _forward passes pos when present in data."""
+        """``pos`` travels only with ``z``, for a model that requires positions (as in training)."""
         mock_model.return_value = torch.tensor([[0.5]])
         predictor = Predictor(
             model=mock_model, working_root_dir=working_root_dir, device=cpu_device
@@ -731,13 +730,12 @@ class TestPredictorForward:
         predictor._forward(data)
 
         call_args, call_kwargs = mock_model.call_args
-        assert "pos" in call_kwargs
-        assert torch.is_tensor(call_kwargs["pos"])
+        assert "pos" not in call_kwargs
 
     def test_forward_passes_all_optional_attrs(
         self, mock_model, pyg_data_with_all_attrs, cpu_device, working_root_dir
     ):
-        """Test _forward passes all optional attributes when present."""
+        """Test _forward passes the optional attributes the model takes (``pos`` only with ``z``)."""
         mock_model.return_value = torch.tensor([[0.5]])
         predictor = Predictor(
             model=mock_model, working_root_dir=working_root_dir, device=cpu_device
@@ -748,7 +746,7 @@ class TestPredictorForward:
 
         call_args, call_kwargs = mock_model.call_args
         assert "edge_attr" in call_kwargs
-        assert "pos" in call_kwargs
+        assert "pos" not in call_kwargs
 
     def test_forward_does_not_pass_none_edge_attr(self, mock_model, cpu_device, working_root_dir):
         """Test _forward does not pass edge_attr if it's None."""
@@ -2098,14 +2096,8 @@ class TestForward3DMolecularModel:
 
         assert torch.equal(call_tracker["batch"], batch_tensor)
 
-    def test_forward_3d_model_raises_on_missing_z(self, cpu_device, working_root_dir, caplog):
-        """Test _forward triggers fallback with warning when z is missing for 3D model.
-
-        Evidence from predictor.py: The ValueError raised for missing z (line 314-317)
-        is caught by the except (ValueError, TypeError) fallback block (line 392),
-        which logs a warning and attempts fallback logic. The fallback may succeed
-        silently depending on what data attributes are available.
-        """
+    def test_forward_3d_model_raises_on_missing_z(self, cpu_device, working_root_dir):
+        """Data without ``z`` for a 3D model is refused before the call, naming ``z``."""
 
         class Mock3DModel(nn.Module):
             def __init__(self):
@@ -2118,28 +2110,13 @@ class TestForward3DMolecularModel:
         model = Mock3DModel()
         predictor = Predictor(model=model, working_root_dir=working_root_dir, device=cpu_device)
 
-        # Data WITHOUT z — the internal ValueError is caught by _forward's
-        # fallback block which logs the warning about the missing z
         data = Data(pos=torch.randn(4, 3)).to(cpu_device)
 
-        with caplog.at_level(logging.WARNING):
+        with pytest.raises(ValueError, match="the data has no 'z'"):
             predictor._forward(data)
 
-        # The fallback warning must contain the original missing-z error message
-        assert any(
-            "3D molecular model requires 'z'" in record.message
-            or "Signature introspection failed" in record.message
-            for record in caplog.records
-        )
-
-    def test_forward_3d_model_raises_on_missing_pos(self, cpu_device, working_root_dir, caplog):
-        """Test _forward triggers fallback with warning when pos is missing for 3D model.
-
-        Evidence from predictor.py: The ValueError raised for missing pos (line 318-322)
-        is caught by the except (ValueError, TypeError) fallback block (line 392),
-        which logs a warning and attempts fallback logic. The fallback may succeed
-        silently depending on what data attributes are available.
-        """
+    def test_forward_3d_model_raises_on_missing_pos(self, cpu_device, working_root_dir):
+        """Data without ``pos`` for a 3D model is refused before the call, naming ``pos``."""
 
         class Mock3DModel(nn.Module):
             def __init__(self):
@@ -2152,19 +2129,10 @@ class TestForward3DMolecularModel:
         model = Mock3DModel()
         predictor = Predictor(model=model, working_root_dir=working_root_dir, device=cpu_device)
 
-        # Data WITHOUT pos — the internal ValueError is caught by _forward's
-        # fallback block which logs the warning about the missing pos
         data = Data(z=torch.tensor([6, 8])).to(cpu_device)
 
-        with caplog.at_level(logging.WARNING):
+        with pytest.raises(ValueError, match="the data has no 'pos'"):
             predictor._forward(data)
-
-        # The fallback warning must contain the original missing-pos error message
-        assert any(
-            "3D molecular model requires 'pos'" in record.message
-            or "Signature introspection failed" in record.message
-            for record in caplog.records
-        )
 
     def test_forward_3d_model_with_edge_index_param(self, cpu_device, working_root_dir):
         """Test _forward passes edge_index to 3D model if model accepts it."""
@@ -2246,7 +2214,8 @@ class TestForwardEdgeWeightAndVarKeyword:
         assert isinstance(result, torch.Tensor)
 
     def test_forward_with_var_keyword_model(self, cpu_device, working_root_dir):
-        """Test _forward passes all candidate kwargs to model accepting **kwargs."""
+        """Test _forward passes all candidate kwargs to model accepting **kwargs (``pos`` only with
+        ``z``, for a model that requires positions)."""
         received_kwargs = {}
 
         class KwargsModel(nn.Module):
@@ -2271,7 +2240,7 @@ class TestForwardEdgeWeightAndVarKeyword:
         predictor._forward(data)
 
         assert "edge_attr" in received_kwargs
-        assert "pos" in received_kwargs
+        assert "pos" not in received_kwargs
 
     def test_forward_filters_kwargs_for_fixed_signature(self, cpu_device, working_root_dir):
         """Test _forward filters kwargs for model with fixed signature."""

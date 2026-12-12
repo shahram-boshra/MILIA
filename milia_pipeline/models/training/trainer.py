@@ -39,7 +39,7 @@ from torch.utils.data import DataLoader, Subset
 from torch_geometric.data import Batch, Data
 
 from milia_pipeline.exceptions import CheckpointError, TrainingError
-from milia_pipeline.models._batch_input import consumes_batch
+from milia_pipeline.models._batch_input import consumes_batch, position_kwargs, position_routing
 from milia_pipeline.models.capabilities import (
     CLASSIFICATION_TASKS,
     LABEL_TASKS,
@@ -398,6 +398,8 @@ class Trainer:
         # Move model to device
         self.model = self.model.to(self.device)
         logger.info(f"Model moved to device: {self.device}")
+        # Atomic numbers and positions: the declared rule the Predictor applies too, resolved once
+        self._position_routing = position_routing(self.model)
 
         # NEW: Move metrics to device
         for name, metric in self.metrics.items():
@@ -1401,79 +1403,6 @@ class Trainer:
             self._forward_params = None
             return []
 
-    def _model_accepts_3d_params(self) -> bool:
-        """
-        Check if the model can accept 3D molecular parameters (z, pos).
-
-        Only certain models can handle z (atomic numbers) and pos (positions):
-        - ParallelEnsemble: Has signature-aware forwarding to inner models
-        - 3D models (SchNet, DimeNet): Have z and pos as explicit parameters
-
-        Standard GNN models (GCN, GAT, GraphSAGE) wrapped in GraphLevelModelWrapper
-        do NOT accept z/pos and will raise TypeError if passed.
-
-        CRITICAL: GraphLevelModelWrapper has **kwargs but just passes them to
-        the inner model. If the inner model doesn't accept z/pos, the call fails.
-
-        DYNAMIC: Checks model signature and type at runtime
-        PRODUCTION-READY: Caches result for performance
-        FUTURE-PROOF: Works with any model that has z/pos in signature
-
-        Returns:
-            True if model can accept z and pos parameters
-        """
-        # Return cached result if available
-        if hasattr(self, "_accepts_3d_params"):
-            return self._accepts_3d_params
-
-        try:
-            forward_params = self._get_forward_signature_params()
-
-            # Check if inner model explicitly has z and pos parameters
-            # This is the ONLY reliable check - if the innermost model has z/pos,
-            # then we can pass them. Otherwise, we cannot.
-            has_explicit_3d = "z" in forward_params and "pos" in forward_params
-
-            # Check if model is an ensemble (ParallelEnsemble, StackingEnsemble, etc.)
-            # or composition (HierarchicalComposition, SequentialStack)
-            # These have special handling in their forward() to dispatch z/pos
-            # to inner models that need them via signature-aware calling
-            is_ensemble_or_composition = False
-            model = self.model
-            model_class_name = type(model).__name__
-
-            # Check for ensemble/composition patterns in class name
-            # Covers: ParallelEnsemble, StackingEnsemble, HierarchicalComposition, SequentialStack
-            ensemble_patterns = ("Ensemble", "Composition", "Stack")
-
-            # Check outer model first
-            if any(pattern in model_class_name for pattern in ensemble_patterns):
-                is_ensemble_or_composition = True
-            # Check inner model if wrapper
-            elif hasattr(model, "model"):
-                inner_model = model.model
-                inner_class_name = type(inner_model).__name__
-                if any(pattern in inner_class_name for pattern in ensemble_patterns):
-                    is_ensemble_or_composition = True
-
-            # Model accepts 3D params if:
-            # 1. Inner model explicitly has z and pos in signature (SchNet, DimeNet), OR
-            # 2. Model is an ensemble/composition (has signature-aware dispatching)
-            self._accepts_3d_params = has_explicit_3d or is_ensemble_or_composition
-
-            logger.debug(
-                f"Model 3D param check: explicit_3d={has_explicit_3d}, "
-                f"is_ensemble_or_composition={is_ensemble_or_composition}, result={self._accepts_3d_params}"
-            )
-
-            return self._accepts_3d_params
-
-        except Exception as e:
-            logger.debug(f"Could not check 3D param acceptance: {e}")
-            # Default to False (safer - don't pass unknown params)
-            self._accepts_3d_params = False
-            return False
-
     def _num_graphs_kwargs(self, batch: Data | Batch) -> dict[str, int]:
         """``{"num_graphs": n}`` for MILIA models that declare ``accepts_num_graphs`` (PA-1d).
 
@@ -1579,8 +1508,6 @@ class Trainer:
         # Map common parameter name variations
         # Key: forward param name -> Value: list of batch attribute names to try
         param_mappings = {
-            "z": ["z", "atomic_numbers"],
-            "pos": ["pos", "positions", "coords"],
             "batch": ["batch"],
             "x": ["x", "node_features"],
             "edge_index": ["edge_index"],
@@ -1599,6 +1526,9 @@ class Trainer:
             # Skip edge_attr if model doesn't use edge features
             if skip_edge_attr and param in ("edge_attr", "edge_weight"):
                 continue
+            # Atomic numbers and positions follow the declared rule below, never the signature
+            if param in ("z", "pos"):
+                continue
 
             # Check if parameter has known mappings
             if param in param_mappings:
@@ -1615,19 +1545,10 @@ class Trainer:
                     if value is not None:
                         kwargs[param] = value
 
-        # CRITICAL: Only pass z and pos if the model can actually accept them.
-        # This enables heterogeneous ensembles where the outer model (ParallelEnsemble)
-        # has signature (x, edge_index, ...) but inner models (SchNet) need (z, pos, batch).
-        # Standard GNN models (GCN, GAT, GraphSAGE) do NOT accept z/pos and will error.
-        #
-        # FIX 20: Use _model_accepts_3d_params() to check before adding z/pos
-        # BEFORE: Unconditionally added z/pos, causing errors for non-3D models
-        # AFTER: Only add z/pos if model is ensemble OR has z/pos in signature
-        if self._model_accepts_3d_params():
-            if "z" not in kwargs and hasattr(batch, "z") and batch.z is not None:
-                kwargs["z"] = batch.z
-            if "pos" not in kwargs and hasattr(batch, "pos") and batch.pos is not None:
-                kwargs["pos"] = batch.pos
+        # Atomic numbers and positions: the declared rule shared with the Predictor
+        # (`_batch_input.position_kwargs`): passed when a network inside requires them (an
+        # ensemble with a 3D member included), refused before the call when the data lacks them
+        kwargs.update(position_kwargs(self._position_routing, batch))
 
         # Verify we have all required parameters
         try:
@@ -1860,17 +1781,8 @@ class Trainer:
         if has_edge_label_index:
             extra_kwargs["edge_label_index"] = batch.edge_label_index
 
-        # 3D model support for heterogeneous ensembles
-        # Only pass z and pos to models that can accept them:
-        # - ParallelEnsemble (has **kwargs in forward signature)
-        # - 3D models like SchNet (have z and pos in forward signature)
-        # Standard GNN models (GCN, GAT, etc.) do NOT accept z/pos and will error
-        model_accepts_3d_params = self._model_accepts_3d_params()
-        if model_accepts_3d_params:
-            if hasattr(batch, "z") and batch.z is not None:
-                extra_kwargs["z"] = batch.z
-            if hasattr(batch, "pos") and batch.pos is not None:
-                extra_kwargs["pos"] = batch.pos
+        # Atomic numbers and positions: the declared rule shared with the Predictor
+        extra_kwargs.update(position_kwargs(self._position_routing, batch))
 
         # Calling conventions in preference order; the runner falls back only on a signature
         # mismatch (TypeError) and surfaces any other error unmasked (PA-5 / F44).
@@ -1942,17 +1854,8 @@ class Trainer:
         if has_edge_label_index:
             extra_kwargs["edge_label_index"] = batch.edge_label_index
 
-        # 3D model support for heterogeneous ensembles
-        # Only pass z and pos to models that can accept them:
-        # - ParallelEnsemble (has **kwargs in forward signature)
-        # - 3D models like SchNet (have z and pos in forward signature)
-        # Standard GNN models (GCN, GAT, etc.) do NOT accept z/pos and will error
-        model_accepts_3d_params = self._model_accepts_3d_params()
-        if model_accepts_3d_params:
-            if hasattr(batch, "z") and batch.z is not None:
-                extra_kwargs["z"] = batch.z
-            if hasattr(batch, "pos") and batch.pos is not None:
-                extra_kwargs["pos"] = batch.pos
+        # Atomic numbers and positions: the declared rule shared with the Predictor
+        extra_kwargs.update(position_kwargs(self._position_routing, batch))
 
         # Calling conventions in preference order; the runner falls back only on a signature
         # mismatch (TypeError) and surfaces any other error unmasked (PA-5 / F44).

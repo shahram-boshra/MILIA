@@ -19,7 +19,7 @@ from torch_geometric.data import Batch, Data
 from torch_geometric.nn import global_mean_pool
 from torch_geometric.nn.models import PMLP
 
-from milia_pipeline.models._batch_input import consumes_batch, forward_accepts
+from milia_pipeline.models._batch_input import consumes_batch, forward_accepts, position_routing
 from milia_pipeline.models.factory.model_factory import GraphLevelModelWrapper
 from milia_pipeline.models.post_training.inference.predictor import Predictor
 from milia_pipeline.models.training.trainer import Trainer
@@ -140,6 +140,7 @@ def test_trainer_dynamic_forward_passes_batch_to_the_wrapper():
     trainer.model = GraphLevelModelWrapper(inner, "graph_regression")
     trainer._forward_params = None
     trainer._uses_edge_features = None
+    trainer._position_routing = position_routing(trainer.model)
     out = trainer._forward_with_dynamic_signature(b)
     assert out.shape == (N_GRAPHS, 2)
     assert torch.allclose(out, global_mean_pool(inner.lin(b.x), b.batch))

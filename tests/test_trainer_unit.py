@@ -4349,29 +4349,28 @@ class TestDynamicForwardSignature:
 
 
 class TestModel3DParams:
-    """Test 3D model parameter (z, pos) acceptance detection."""
+    """Atomic numbers and positions are routed by declaration (``_batch_input.position_routing``)."""
 
-    def test_model_accepts_3d_params_true(self, mock_train_loader, mock_optimizer):
-        """Test _model_accepts_3d_params returns True for 3D models."""
-
+    def test_3d_model_requires_positions_and_is_called_directly(
+        self, mock_train_loader, mock_optimizer
+    ):
         class Model3D(nn.Module):
             def forward(self, z, pos, batch=None):
                 return z
 
-        model = Model3D()
-        trainer = Trainer(model=model, train_loader=mock_train_loader, optimizer=mock_optimizer)
-        assert trainer._model_accepts_3d_params() is True
+        trainer = Trainer(model=Model3D(), train_loader=mock_train_loader, optimizer=mock_optimizer)
+        assert trainer._position_routing.required is True
+        assert trainer._position_routing.direct is True
 
-    def test_model_accepts_3d_params_false(self, mock_train_loader, mock_optimizer):
-        """Test _model_accepts_3d_params returns False for standard GNNs."""
-
+    def test_standard_gnn_gets_no_positions(self, mock_train_loader, mock_optimizer):
         class StandardGNN(nn.Module):
             def forward(self, x, edge_index, batch=None):
                 return x
 
-        model = StandardGNN()
-        trainer = Trainer(model=model, train_loader=mock_train_loader, optimizer=mock_optimizer)
-        assert trainer._model_accepts_3d_params() is False
+        trainer = Trainer(
+            model=StandardGNN(), train_loader=mock_train_loader, optimizer=mock_optimizer
+        )
+        assert trainer._position_routing.required is False
 
 
 # =============================================================================
@@ -5292,73 +5291,53 @@ class TestDynamicForwardSignatureAdvanced:
 
 
 class TestEnsembleAndComposition3DDetection:
-    """Test _model_accepts_3d_params for ensemble/composition models."""
+    """A composition gets ``z``/``pos`` when a member declares positions, whatever its class name."""
 
-    def test_model_accepts_3d_params_ensemble_outer(self, mock_train_loader, mock_optimizer):
-        """Test 3D param detection for ensemble class name pattern (outer)."""
+    @staticmethod
+    def _composition(name, member):
+        def forward(self, x, edge_index, **kwargs):
+            return x
 
-        class ParallelEnsemble(nn.Module):
-            def forward(self, x, edge_index, **kwargs):
-                return x
+        composition = type(name, (nn.Module,), {"forward": forward})()
+        composition.member = member
+        return composition
 
-        model = ParallelEnsemble()
+    class _Model3D(nn.Module):
+        def forward(self, z, pos, batch=None):
+            return z
+
+    class _GNN(nn.Module):
+        def forward(self, x, edge_index, batch=None):
+            return x
+
+    @pytest.mark.parametrize(
+        "name", ["ParallelEnsemble", "HierarchicalComposition", "SequentialStack", "MyBlend"]
+    )
+    def test_member_declaring_positions_routes_them(self, name, mock_train_loader, mock_optimizer):
+        model = self._composition(name, self._Model3D())
         trainer = Trainer(model=model, train_loader=mock_train_loader, optimizer=mock_optimizer)
-        assert trainer._model_accepts_3d_params() is True
+        assert trainer._position_routing.required is True
+        assert trainer._position_routing.direct is False
 
-    def test_model_accepts_3d_params_ensemble_inner(self, mock_train_loader, mock_optimizer):
-        """Test 3D param detection for ensemble inside wrapper."""
+    @pytest.mark.parametrize("name", ["ParallelEnsemble", "SequentialStack"])
+    def test_class_name_alone_routes_nothing(self, name, mock_train_loader, mock_optimizer):
+        model = self._composition(name, self._GNN())
+        trainer = Trainer(model=model, train_loader=mock_train_loader, optimizer=mock_optimizer)
+        assert trainer._position_routing.required is False
 
-        class StackingEnsemble(nn.Module):
-            def forward(self, x, edge_index, **kwargs):
-                return x
-
+    def test_ensemble_inside_a_wrapper(self, mock_train_loader, mock_optimizer):
         class WrapperModel(nn.Module):
-            def __init__(self):
+            def __init__(self, inner):
                 super().__init__()
-                self.model = StackingEnsemble()
+                self.model = inner
 
             def forward(self, *args, **kwargs):
                 return self.model(*args, **kwargs)
 
-        model = WrapperModel()
+        model = WrapperModel(self._composition("StackingEnsemble", self._Model3D()))
         trainer = Trainer(model=model, train_loader=mock_train_loader, optimizer=mock_optimizer)
-        assert trainer._model_accepts_3d_params() is True
-
-    def test_model_accepts_3d_params_composition(self, mock_train_loader, mock_optimizer):
-        """Test 3D param detection for composition class name pattern."""
-
-        class HierarchicalComposition(nn.Module):
-            def forward(self, x, edge_index, **kwargs):
-                return x
-
-        model = HierarchicalComposition()
-        trainer = Trainer(model=model, train_loader=mock_train_loader, optimizer=mock_optimizer)
-        assert trainer._model_accepts_3d_params() is True
-
-    def test_model_accepts_3d_params_stack(self, mock_train_loader, mock_optimizer):
-        """Test 3D param detection for Stack class name pattern."""
-
-        class SequentialStack(nn.Module):
-            def forward(self, x, edge_index, **kwargs):
-                return x
-
-        model = SequentialStack()
-        trainer = Trainer(model=model, train_loader=mock_train_loader, optimizer=mock_optimizer)
-        assert trainer._model_accepts_3d_params() is True
-
-    def test_model_accepts_3d_params_caching(self, mock_train_loader, mock_optimizer):
-        """Test that 3D param detection result is cached."""
-
-        class StandardGNN(nn.Module):
-            def forward(self, x, edge_index, batch=None):
-                return x
-
-        model = StandardGNN()
-        trainer = Trainer(model=model, train_loader=mock_train_loader, optimizer=mock_optimizer)
-        result1 = trainer._model_accepts_3d_params()
-        result2 = trainer._model_accepts_3d_params()
-        assert result1 == result2
-        assert result1 is False
+        assert trainer._position_routing.required is True
+        assert trainer._position_routing.direct is False
 
 
 # =============================================================================

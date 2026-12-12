@@ -545,6 +545,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An ensemble or composition with a 3D member (SchNet, DimeNet, ViSNet, GNNFF) predicts as it trains. `Predictor`
+  read the signature of the ensemble's own `forward(x, edge_index, ..., **kwargs)` and passed `pos` but never `z`, so
+  the 3D member refused every prediction (`--predict`, serving, MLflow, packages, reference outputs, the
+  applicability domain at inference), and a catch-all fallback retried without `z` or `pos`, replacing the model's
+  own error with a second one. The Trainer decided by class names ("Ensemble", "Composition", "Stack"). Both now
+  call one function, `_batch_input.position_routing` (resolved once per model) and `position_kwargs` (per batch): a
+  model gets `z` and `pos` when a network inside it declares `requires_positions`, whatever its class is called; a
+  3D model itself is called by keyword; `pos` travels only with `z`; data without either is refused before the call,
+  naming it, in training as at serving (the Trainer skipped them without a message). The Predictor calls the model
+  once and lets its errors propagate; only reading the forward signature may fall back.
 - The projections that adapt a network's output width are trained. `GraphLevelModelWrapper` (SchNet and ViSNet
   output one value per molecule whatever the number of targets) and `ParallelEnsemble` (members of different widths,
   projected up to the widest) created them in their first `forward`, after the optimizer had been built from the

@@ -308,10 +308,9 @@ def test_the_result_rejects_an_unknown_field():
         DomainResult(available=False, reason="x", extra_field=1)
 
 
-# --- the calling convention that fails after the site ran ---------------------------------------
+# --- a model error after the representation site ran --------------------------------------------
 class _Picky(nn.Module):
-    """Runs its representation site, then refuses the keyword convention with ``TypeError``; the
-    fallback convention (without ``batch_size``) fits."""
+    """Runs its representation site, then refuses the call with ``TypeError``."""
 
     def __init__(self):
         super().__init__()
@@ -325,7 +324,8 @@ class _Picky(nn.Module):
         return self.head(global_mean_pool(hidden, batch))
 
 
-def test_a_convention_that_fails_after_the_site_ran_leaves_nothing_behind(tmp_path):
+def test_an_error_after_the_site_ran_propagates_after_one_call(tmp_path):
+    """The Predictor calls the model once: its error surfaces, no second convention is tried."""
     model = _Picky().eval()
     attach_capabilities(
         model,
@@ -336,9 +336,8 @@ def test_a_convention_that_fails_after_the_site_ran_leaves_nothing_behind(tmp_pa
     )
     batch = Batch.from_data_list(_graphs(4, 5))
     predictor = _predictor(tmp_path, model, "graph_regression", None)
-    run = predictor._run(batch, representation=True)
-    assert run.unavailable is None and run.output.shape == (4, 2)
-    assert len(run.blocks) == 1 and run.blocks[0].shape == (4, 4)
+    with pytest.raises(TypeError, match="unexpected batch_size"):
+        predictor._run(batch, representation=True)
 
 
 # --- concurrency ---------------------------------------------------------------------------------

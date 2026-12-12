@@ -28,7 +28,12 @@ import torch.nn as nn
 from torch_geometric.data import Batch, Data
 from torch_geometric.loader import DataLoader
 
-from milia_pipeline.models._batch_input import consumes_batch
+from milia_pipeline.models._batch_input import (
+    consumes_batch,
+    innermost_network,
+    position_kwargs,
+    position_routing,
+)
 from milia_pipeline.models.capabilities import attached_capabilities, output_level
 from milia_pipeline.models.edge_rows import (
     molecule_pair_rows,
@@ -217,6 +222,8 @@ class Predictor:
         served from threads (``serving.py``) never see each other's hooks or member outputs.
         """
         self.model = model
+        # Atomic numbers and positions: the declared rule the Trainer applies too, resolved once
+        self._position_routing = position_routing(model)
         self.applicability_domain = applicability_domain
         self._capture_lock = threading.Lock()
         self.output_names = list(output_names) if output_names else None
@@ -592,46 +599,21 @@ class Predictor:
         before_call: Callable[[], None] | None = None,
     ) -> torch.Tensor:
         """
-        Forward pass handling PyG-specific attributes.
+        Forward pass handling PyG-specific attributes: one call of the model.
 
         ``model`` (default :attr:`model`) is the module called and introspected: the
         representation recorder's eager module when the representation is taken. ``before_call``
-        runs before each call of the model, the fallback convention's included, so a convention
-        that fails with ``TypeError`` after a hooked site ran leaves nothing recorded (the
-        recorder's ``reset``; as ``Trainer._forward_pass``).
+        runs just before the call (the recorder's ``reset``; as ``Trainer._forward_pass``).
 
-        =======================================================================
-        FIX 23: DYNAMIC FORWARD SIGNATURE INTROSPECTION
-        FIX 25: 3D MOLECULAR MODEL SUPPORT (SchNet, DimeNet, PaiNN, etc.)
-        =======================================================================
-        DYNAMIC: Uses Python's inspect module to introspect the model's forward
-                 signature at runtime, detecting whether the model is a standard
-                 GNN (x, edge_index, ...) or a 3D molecular model (z, pos, batch).
-        PRODUCTION-READY: Handles all PyG model types including:
-                          - Standard GNNs: GCN, GAT, GraphSAGE, GIN, etc.
-                          - 3D Molecular Models: SchNet, DimeNet, PaiNN, EGNN, etc.
-                          - Custom models and wrappers
-        FUTURE-PROOF: Works with any model by introspecting its actual forward
-                      signature, including future PyG models with new parameters.
-        =======================================================================
-
-        3D Molecular Models Detection:
-        - These models use forward(z, pos, batch) instead of forward(x, edge_index, ...)
-        - z: Atomic numbers tensor [num_atoms]
-        - pos: 3D atomic positions tensor [num_atoms, 3]
-        - batch: Batch assignment tensor [num_atoms]
-        - Examples: SchNet, DimeNet, DimeNetPlusPlus, PaiNN, EGNN, ViSNet, etc.
-
-        Evidence from PyG documentation:
-        https://pytorch-geometric.readthedocs.io/en/latest/generated/torch_geometric.nn.models.SchNet.html
-        - forward(z: Tensor, pos: Tensor, batch: Optional[Tensor] = None) → Tensor
-        =======================================================================
+        Atomic numbers ``z`` and positions ``pos`` follow the rule the Trainer applies
+        (``_batch_input.position_kwargs``, resolved once in :meth:`__init__`): a model gets them
+        when a network inside it declares ``requires_positions`` (a 3D model such as SchNet, or
+        an ensemble or composition with a 3D member), and data without them is refused before
+        the call. A 3D model itself (``forward(z, pos, batch)``) is called by keyword. Any
+        error raised by the model propagates unchanged (PA-5 / F44).
         """
         import inspect
 
-        # =================================================================
-        # Get the actual model (unwrap if wrapped by GraphLevelModelWrapper)
-        # =================================================================
         target = self.model if model is None else model
 
         def call(*args: Any, **kwargs: Any) -> torch.Tensor:
@@ -639,180 +621,90 @@ class Predictor:
                 before_call()
             return target(*args, **kwargs)
 
-        actual_model = target
-        while hasattr(actual_model, "model") and actual_model.model is not actual_model:
-            actual_model = actual_model.model
+        actual_model = innermost_network(target)
+        positions = position_kwargs(self._position_routing, data)
 
-        # =================================================================
-        # Introspect model's forward signature to detect model type
-        # =================================================================
+        # The signature of the network inside MILIA's wrappers decides which data attributes it
+        # takes; only reading it may fail, never the call
         try:
-            sig = inspect.signature(actual_model.forward)
-            params = list(sig.parameters.keys())
-            valid_params = set(params)
-
-            # =============================================================
-            # FIX 25: DETECT 3D MOLECULAR MODELS
-            # =============================================================
-            # 3D molecular models have 'z' and 'pos' as their first parameters
-            # instead of 'x' and 'edge_index'. We detect this by checking if:
-            # 1. 'z' is in the first 2 parameters (atomic numbers)
-            # 2. 'pos' is in the first 3 parameters (3D positions)
-            # This is more robust than name-based detection (SchNet, DimeNet, etc.)
-            # =============================================================
-            # F73: the called model pools by graph (declares `consumes_batch`), so it gets `batch`
-            # even when the model it wraps (whose signature is read here) takes none.
-            batch_consumed = consumes_batch(unwrap_compiled(target))
-
-            first_params = params[:3] if len(params) >= 3 else params
-            is_3d_molecular_model = "z" in first_params and "pos" in first_params
-
-            if is_3d_molecular_model:
-                # ---------------------------------------------------------
-                # 3D MOLECULAR MODEL FORWARD PATH
-                # ---------------------------------------------------------
-                # These models expect: forward(z, pos, batch=batch)
-                # - z: Atomic numbers from data.z
-                # - pos: 3D coordinates from data.pos
-                # - batch: Batch assignment from data.batch
-                # ---------------------------------------------------------
-
-                # Validate required data attributes
-                if not hasattr(data, "z") or data.z is None:
-                    raise ValueError(
-                        "3D molecular model requires 'z' (atomic numbers) in data. "
-                        "Ensure your input format provides atomic numbers (e.g., XYZ file)."
-                    )
-                if not hasattr(data, "pos") or data.pos is None:
-                    raise ValueError(
-                        "3D molecular model requires 'pos' (3D coordinates) in data. "
-                        "Ensure your input format provides 3D positions (e.g., XYZ file)."
-                    )
-
-                z = data.z
-                pos = data.pos
-                batch = getattr(data, "batch", None)
-
-                # Build kwargs for any additional parameters the model accepts
-                kwargs_3d = {}
-                if batch is not None and ("batch" in valid_params or batch_consumed):
-                    kwargs_3d["batch"] = batch
-
-                # Some 3D models may accept additional parameters
-                if (
-                    "edge_index" in valid_params
-                    and hasattr(data, "edge_index")
-                    and data.edge_index is not None
-                ):
-                    kwargs_3d["edge_index"] = data.edge_index
-
-                logger.debug(
-                    f"3D molecular model detected. Calling forward(z, pos, ...) "
-                    f"with z.shape={list(z.shape)}, pos.shape={list(pos.shape)}"
-                )
-
-                return call(z, pos, **kwargs_3d)
-
-            # =============================================================
-            # STANDARD GNN FORWARD PATH
-            # =============================================================
-            # These models expect: forward(x, edge_index, ...)
-            # =============================================================
-
-            # Required arguments for standard GNNs
-            x = data.x
-            edge_index = data.edge_index
-
-            # Build candidate kwargs from data attributes
-            candidate_kwargs = {}
-
-            if hasattr(data, "edge_attr") and data.edge_attr is not None:
-                candidate_kwargs["edge_attr"] = data.edge_attr
-
-            if hasattr(data, "edge_weight") and data.edge_weight is not None:
-                candidate_kwargs["edge_weight"] = data.edge_weight
-
-            if hasattr(data, "batch") and data.batch is not None:
-                candidate_kwargs["batch"] = data.batch
-
-            if hasattr(data, "pos") and data.pos is not None:
-                candidate_kwargs["pos"] = data.pos
-
-            if hasattr(data, "batch_size") and data.batch_size is not None:
-                candidate_kwargs["batch_size"] = data.batch_size
-
-            # The atom pairs an edge-level model scores, when the data names them (as training
-            # passes them); without them it scores the graph's edges
-            if getattr(data, "edge_label_index", None) is not None:
-                candidate_kwargs["edge_label_index"] = data.edge_label_index
-
-            # Check if forward accepts **kwargs (VAR_KEYWORD)
-            accepts_var_keyword = any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            parameters = inspect.signature(actual_model.forward).parameters
+        except (TypeError, ValueError) as error:
+            logger.warning(
+                f"Could not read the forward signature of {type(actual_model).__name__} "
+                f"({error}); passing node features and edges only"
             )
+            parameters = {}
+        valid_params = set(parameters)
+        accepts_var_keyword = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()
+        )
+        # F73: the called model pools by graph (declares `consumes_batch`), so it gets `batch`
+        # even when the model it wraps (whose signature is read here) takes none.
+        batch_consumed = consumes_batch(unwrap_compiled(target))
+        batch = getattr(data, "batch", None)
 
-            # Filter candidate kwargs to only those accepted by the model
-            if accepts_var_keyword:
-                # Model accepts **kwargs, pass all candidates
-                kwargs = candidate_kwargs
-            else:
-                # Model has fixed signature, filter to valid params only
-                kwargs = {k: v for k, v in candidate_kwargs.items() if k in valid_params}
-                if batch_consumed and "batch" in candidate_kwargs:
-                    kwargs["batch"] = candidate_kwargs["batch"]
+        if self._position_routing.direct:
+            # A 3D model (SchNet, ViSNet, DimeNet): forward(z, pos, batch), by keyword
+            kwargs_3d = dict(positions)
+            if batch is not None and ("batch" in valid_params or batch_consumed):
+                kwargs_3d["batch"] = batch
+            if "edge_index" in valid_params and getattr(data, "edge_index", None) is not None:
+                kwargs_3d["edge_index"] = data.edge_index
+            return call(**kwargs_3d)
 
-            # The pairs to score are the edge decoder's argument (EdgeLevelModelWrapper), which
-            # wraps the model whose signature is read above
-            if "edge_label_index" in candidate_kwargs and "edge_label_index" in (
-                inspect.signature(target.forward).parameters
-            ):
-                kwargs["edge_label_index"] = candidate_kwargs["edge_label_index"]
+        # Node features and edges: forward(x, edge_index, ...)
+        x = data.x
+        edge_index = data.edge_index
 
-            # A model built without edge features (PNA/GAT without edge_dim) must not get them,
-            # whatever its forward signature accepts.
-            built = attached_capabilities(actual_model)
-            if built is not None and not built.accepts_edge_attr:
-                kwargs.pop("edge_attr", None)
+        candidate_kwargs = {}
+        if getattr(data, "edge_attr", None) is not None:
+            candidate_kwargs["edge_attr"] = data.edge_attr
+        if getattr(data, "edge_weight", None) is not None:
+            candidate_kwargs["edge_weight"] = data.edge_weight
+        if batch is not None:
+            candidate_kwargs["batch"] = batch
+        if getattr(data, "batch_size", None) is not None:
+            candidate_kwargs["batch_size"] = data.batch_size
+        # The atom pairs an edge-level model scores, when the data names them (as training
+        # passes them); without them it scores the graph's edges
+        if getattr(data, "edge_label_index", None) is not None:
+            candidate_kwargs["edge_label_index"] = data.edge_label_index
 
-            # Called directly, a model that does not read the edges (PyG MLP) gets x only;
-            # through the graph-level wrapper, the wrapper drops edge_index itself.
-            if (
-                actual_model is target
-                and built is not None
-                and not built.uses_graph_structure
-                and not built.requires_positions
-            ):
-                return call(x, **kwargs)
+        if accepts_var_keyword:
+            kwargs = candidate_kwargs
+        else:
+            kwargs = {k: v for k, v in candidate_kwargs.items() if k in valid_params}
+            if batch_consumed and "batch" in candidate_kwargs:
+                kwargs["batch"] = candidate_kwargs["batch"]
 
-            # Call model with filtered kwargs
-            return call(x, edge_index, **kwargs)
+        # The pairs to score are the edge decoder's argument (EdgeLevelModelWrapper), which
+        # wraps the model whose signature is read above
+        if "edge_label_index" in candidate_kwargs and "edge_label_index" in (
+            inspect.signature(target.forward).parameters
+        ):
+            kwargs["edge_label_index"] = candidate_kwargs["edge_label_index"]
 
-        except (ValueError, TypeError) as e:
-            # Fallback: If signature introspection fails, try both approaches
-            logger.warning(f"Signature introspection failed: {e}. Using fallback logic.")
+        # A model built without edge features (PNA/GAT without edge_dim) must not get them,
+        # whatever its forward signature accepts.
+        built = attached_capabilities(actual_model)
+        if built is not None and not built.accepts_edge_attr:
+            kwargs.pop("edge_attr", None)
 
-            # Try 3D model approach first if data has z and pos but no x
-            if (
-                hasattr(data, "z")
-                and data.z is not None
-                and hasattr(data, "pos")
-                and data.pos is not None
-            ) and (not hasattr(data, "x") or data.x is None):
-                z = data.z
-                pos = data.pos
-                batch = getattr(data, "batch", None)
-                kwargs_3d = {"batch": batch} if batch is not None else {}
-                return call(z, pos, **kwargs_3d)
+        # An ensemble or composition with a 3D member: z and pos for that member (the called
+        # module accepts them, checked when the routing was resolved)
+        kwargs.update(positions)
 
-            # Fallback to standard GNN approach
-            x = data.x
-            edge_index = data.edge_index
-            kwargs = {}
-            if hasattr(data, "edge_attr") and data.edge_attr is not None:
-                kwargs["edge_attr"] = data.edge_attr
-            if hasattr(data, "batch") and data.batch is not None:
-                kwargs["batch"] = data.batch
-            return call(x, edge_index, **kwargs)
+        # Called directly, a model that does not read the edges (PyG MLP) gets x only;
+        # through the graph-level wrapper, the wrapper drops edge_index itself.
+        if (
+            actual_model is target
+            and built is not None
+            and not built.uses_graph_structure
+            and not built.requires_positions
+        ):
+            return call(x, **kwargs)
+
+        return call(x, edge_index, **kwargs)
 
     def _postprocess(self, output: torch.Tensor, data: Data | Batch) -> torch.Tensor:
         """Post-process output based on task type."""

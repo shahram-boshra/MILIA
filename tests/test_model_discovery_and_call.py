@@ -15,6 +15,7 @@ import torch_geometric.nn.models as pyg_models
 from torch_geometric.data import Batch
 from torch_geometric.nn import global_mean_pool
 
+from milia_pipeline.models._batch_input import position_routing
 from milia_pipeline.models.capabilities import attached_capabilities, default_capabilities
 from milia_pipeline.models.factory.model_factory import ModelFactory
 from milia_pipeline.models.post_training import convert_to_pyg
@@ -111,6 +112,7 @@ def test_mlp_trainer_forward(batch):
     trainer.model = model
     trainer._forward_params = None
     trainer._uses_edge_features = None
+    trainer._position_routing = position_routing(model)
     with torch.no_grad():
         out = trainer._forward_with_dynamic_signature(batch)
     assert out.shape == (batch.num_graphs, 2)
