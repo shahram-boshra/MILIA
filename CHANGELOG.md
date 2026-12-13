@@ -545,6 +545,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A model is offered only the tasks it can serve. Layers, decoders, label-propagation and embedding models in PyG's
+  registry (InnerProductDecoder, LabelPropagation, CorrectAndSmooth, MaskLabel, SignedGCN, LPFormer, GPSE,
+  GPSENodeEncoder, DeepGCNLayer, JumpingKnowledge, HeteroJumpingKnowledge, GroupAddRev, MetaLayer, LINKX, LightGCN,
+  Node2Vec, MetaPath2Vec, RENet, TGNMemory, DeepGraphInfomax) were offered every task of their kind and failed after
+  the dataset was processed, or trained to meaningless outputs; ARLinkPredictor was offered node and graph tasks.
+  `ModelCapabilities.refusals` maps a task type (or `"*"`, every task) to the documented reason; an unknown task type
+  or an empty reason is refused when declared. Refused tasks leave `supported_tasks`, `list_available_models(task)`
+  and the hyperparameter search's candidates, and `ModelFactory.task_refusal` names the reason, which `create_model`
+  raises (`cannot serve task '<task>': <reason>`). `milia` refuses a declared task (`--task-type`,
+  `models.selection.task_type`, or the hyperparameter search's) right after the configuration is validated, before
+  any dataset is processed, and `--validate-config` and `--dry-run` report it; an inferred task is refused once
+  inferred, before any model is built. An ensemble with a refused member is refused, naming the member and its
+  reason. A plugin whose manifest lists a task its model refuses is refused when it loads; the plugin template
+  documents `refusals`.
 - Graph autoencoders (GAE, VGAE, ARGA, ARGVA) build again for link prediction and node embedding when the factory is
   given a sample graph, as training and hyperparameter search give it. Since the output projections are built at
   construction, the factory measured the output width of every network that declares none on that graph, even

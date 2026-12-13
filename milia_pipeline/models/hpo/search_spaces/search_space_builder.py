@@ -933,14 +933,15 @@ class SearchSpaceBuilder:
         return total
 
     @classmethod
-    def list_available_models(cls) -> list[str]:
+    def list_available_models(cls, task_type: str | None = None) -> list[str]:
         """
         List all models with search space support.
 
         Returns every model the model registry knows: discovered PyG models in
         discovery order, then plugin models and models added with
         ``register_model``. Falls back to the legacy list if the registry is
-        unavailable.
+        unavailable. With ``task_type``, only the models that can serve it (the
+        registry's per-task list: refused tasks are not offered).
 
         Returns:
             List of model names (dynamically discovered or legacy fallback)
@@ -952,7 +953,11 @@ class SearchSpaceBuilder:
         # Every model the registry knows, whatever its origin
         if _REGISTRY_AVAILABLE and ModelRegistry is not None:
             try:
-                models = ModelRegistry.get_instance().list_discovered_model_names()
+                registry = ModelRegistry.get_instance()
+                models = registry.list_discovered_model_names()
+                if task_type is not None:
+                    serving = set(registry.list_available_models(task_type=task_type))
+                    models = [name for name in models if name in serving]
                 logger.debug(f"Model registry: {len(models)} models available")
                 return models
             except Exception as e:

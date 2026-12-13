@@ -41,7 +41,15 @@ def _task(metadata) -> str:
     return "graph_regression" if "graph_regression" in tasks else tasks[0]
 
 
-@pytest.mark.parametrize("name", sorted(FACTORY.registry.list_available_models()))
+@pytest.mark.parametrize(
+    "name",
+    # A model refused for every task (ModelCapabilities.refusals) is never built
+    [
+        name
+        for name in sorted(FACTORY.registry.list_available_models())
+        if FACTORY.registry.get_metadata(name).supported_tasks
+    ],
+)
 def test_no_registered_model_reports_a_key_it_forwards(name):
     metadata = FACTORY.registry.get_metadata(name)
     params = FACTORY._process_hyperparameters(

@@ -45,6 +45,12 @@ Scaffold for adding your own **model** plugin, symmetric with
   regression only). The tasks the registry lists for the model follow from it when the
   manifest omits `supported_tasks`. `check_model_capabilities(MyModel, hyperparameters,
   graphs)` builds the model and checks the declaration against its real outputs.
+- A model that cannot serve some tasks its output would allow declares them with a reason
+  (`ModelCapabilities(..., refusals={"graph_regression": "why"})`, or `{"*": "why"}` for every
+  task): the registry no longer offers them and the factory refuses them naming the reason,
+  before any data is processed when the task is configured. The tasks offered are the
+  manifest's `supported_tasks` when given, else those inferred from the output, minus the
+  refusals; a manifest that lists a task the class refuses is refused when the plugin loads.
 - A model whose output width is not its `out_channels` (one value per molecule whatever the
   number of targets, as SchNet) declares it (`OutputSpec(..., width=1)`): the factory builds the
   projection to the task's width before training from it. Undeclared, the width is

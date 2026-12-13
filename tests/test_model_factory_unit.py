@@ -702,7 +702,7 @@ class TestModelFactoryCreateModel:
                 hyperparameters={"in_channels": 16, "hidden_channels": 64, "out_channels": 1},
                 task_type="unsupported_task",
             )
-        assert "does not support task" in str(exc_info.value).lower()
+        assert "cannot serve task 'unsupported_task': it serves" in str(exc_info.value)
 
     @patch("milia_pipeline.models.factory.model_factory.ModelRegistry")
     def test_successful_model_creation(

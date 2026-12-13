@@ -3873,6 +3873,11 @@ def _run_standard_training(
                 )
         else:
             task_type = inferred_task_type
+            # An inferred task the selected model cannot serve: refused before any model is built
+            reason = _task_refusal(args, models_config, task_type)
+            if reason is not None:
+                logger.error(reason)
+                return 1
 
         from milia_pipeline.models.capabilities import output_level
 
@@ -5477,6 +5482,9 @@ def main():
 
         # models.evaluation.applicability_domain: refused before any dataset is processed
         applicability_domain = _validated_applicability_domain(cli_manager.config, logger)
+        # A declared task the selected model cannot serve: refused before any dataset is processed
+        if any(getattr(args, flag, False) for flag in ("train", "evaluate_only", "dry_run")):
+            _validated_declared_task(cli_manager.config, args, logger)
 
         # Handle handler testing mode
         if args.test_handlers_only:
@@ -5968,6 +5976,60 @@ def _validated_applicability_domain(
         sys.exit(1)
 
 
+def _task_refusal(
+    args: argparse.Namespace, models_config: dict[str, Any], task_type: str
+) -> str | None:
+    """Why this run's model (or an ensemble member) cannot serve ``task_type``, or ``None``.
+
+    The factory's check (``ModelFactory.task_refusal``: a refusal declared in the model's
+    capabilities, named with its reason), applied to the model the run selects, so a declared
+    task is refused before any dataset is processed and an inferred one before any model is built.
+    """
+    import copy
+
+    from milia_pipeline.models.factory.model_factory import ModelFactory
+
+    selection = models_config.get("selection", {})
+    mode = getattr(args, "mode", None) or selection.get("mode", "single")
+    if mode == "custom":
+        return None
+    if mode == "ensemble":
+        name = "ensemble"
+        hyperparameters = {"ensemble_config": _ensemble_config(args, copy.deepcopy(models_config))}
+    else:
+        name = getattr(args, "model_name", None) or selection.get("model_name", "GCN")
+        hyperparameters = {}
+    reason = ModelFactory().task_refusal(name, task_type, hyperparameters)
+    return None if reason is None else f"model '{name}' cannot serve task '{task_type}': {reason}"
+
+
+def _validated_declared_task(
+    config: dict[str, Any], args: argparse.Namespace, logger: logging.Logger
+) -> None:
+    """Refuse, before any dataset is processed, a declared task the selected model cannot serve.
+
+    The task is declared by ``--task-type`` or ``models.selection.task_type`` (with HPO enabled,
+    ``graph_regression`` when neither is set, as the HPO configuration resolves it); an inferred
+    task is checked in training once it is inferred. Exits 1 with the reason.
+    """
+    models_config = (config or {}).get("models", {})
+    selection = models_config.get("selection", {})
+    task_type = getattr(args, "task_type", None) or selection.get("task_type")
+    if task_type is None and models_config.get("hpo", {}).get("enabled", False):
+        task_type = "graph_regression"
+    if task_type is None:
+        return
+    from milia_pipeline.exceptions import ModelNotFoundError
+
+    try:
+        reason = _task_refusal(args, models_config, task_type)
+    except ModelNotFoundError as exc:
+        reason = str(exc)
+    if reason is not None:
+        logger.error(f"Configuration validation failed: {reason}")
+        sys.exit(1)
+
+
 def handle_config_validation(
     logger: logging.Logger, args: argparse.Namespace, cli_manager: CLIManager
 ) -> None:
@@ -5976,6 +6038,7 @@ def handle_config_validation(
         config = cli_manager.load_and_merge_config(args)
         cli_manager.validate_configuration(args)
         _validated_applicability_domain(config, logger)
+        _validated_declared_task(config, args, logger)
 
         logger.info("=" * 60)
         logger.info("CONFIGURATION VALIDATION SUCCESSFUL")

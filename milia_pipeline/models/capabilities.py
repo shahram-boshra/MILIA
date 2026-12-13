@@ -35,6 +35,7 @@ import copy
 import inspect
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from types import MappingProxyType
 from typing import Any, Literal
 
 import torch
@@ -57,6 +58,9 @@ __all__ = [
     "register_representation",
     "get_model_capabilities",
     "supported_tasks",
+    "refusal_reason",
+    "TASK_TYPES",
+    "EVERY_TASK",
     "check_model_capabilities",
     "default_capabilities",
     "requires_positions",
@@ -85,6 +89,10 @@ BINARY_TASKS = ("link_prediction",)
 # Tasks whose loss compares outputs with class labels (cross-entropy, binary cross-entropy), not
 # values: what a loss, a metric or an averaged output is checked against
 LABEL_TASKS = (*CLASSIFICATION_TASKS, *BINARY_TASKS)
+# Every task type a capability declaration can name (``ModelCapabilities.refusals``)
+TASK_TYPES = (*NODE_TASKS, *GRAPH_TASKS, *EDGE_TASKS, "node_embedding")
+# A refusal under this key covers every task type
+EVERY_TASK = "*"
 
 # (level, kind) of the primary output -> the tasks it can serve.
 # - node features: a representation per node; MILIA heads turn it into node predictions, pool it
@@ -190,6 +198,10 @@ class ModelCapabilities:
             ``None``: the model has no applicability domain.
         head: Why the model's own last layer cannot be trained on as the task's output (one of
             ``HEAD_REASONS``), so the factory adds a prediction head; ``None`` when it can.
+        refusals: The task types the model cannot serve, each with the reason (``EVERY_TASK``
+            for all of them): a decoder, a layer, a transductive or temporal model, one that needs
+            inputs molecular data does not carry. Refused tasks are removed from the tasks the
+            primary output can serve (``supported_tasks``), and the factory names the reason.
             The representation of a model built with its head follows a fixed precedence
             (``prediction_head.with_head_representation``): the declared ``representation``;
             failing that, the head's input at the primary output's level; otherwise none.
@@ -202,6 +214,7 @@ class ModelCapabilities:
     differentiates_inputs: bool = False
     representation: RepresentationSpec | None = None
     head: str | None = None
+    refusals: Mapping[str, str] = field(default_factory=dict, hash=False)
     _tasks: tuple[str, ...] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -226,7 +239,21 @@ class ModelCapabilities:
                 f"Primary output {primary.name!r} is a {primary.level} {primary.kind}; "
                 f"supported primary outputs: {allowed}"
             )
-        object.__setattr__(self, "_tasks", _TASKS[key])
+        unknown = sorted(set(self.refusals) - {*TASK_TYPES, EVERY_TASK})
+        if unknown:
+            raise ModelCapabilityError(
+                f"ModelCapabilities.refusals names unknown task types {unknown}; known: "
+                f"{', '.join((*TASK_TYPES, EVERY_TASK))}"
+            )
+        empty = sorted(task for task, reason in self.refusals.items() if not str(reason).strip())
+        if empty:
+            raise ModelCapabilityError(f"ModelCapabilities.refusals needs a reason for {empty}")
+        object.__setattr__(self, "refusals", MappingProxyType(dict(self.refusals)))
+        object.__setattr__(
+            self,
+            "_tasks",
+            tuple(task for task in _TASKS[key] if refusal_reason(self, task) is None),
+        )
 
     @property
     def primary(self) -> OutputSpec:
@@ -254,8 +281,14 @@ def output_level(task_type: str | None) -> Literal["graph", "node", "edge"] | No
 
 
 def supported_tasks(capabilities: ModelCapabilities) -> tuple[str, ...]:
-    """The MILIA task types a model with these capabilities can serve."""
+    """The MILIA task types a model with these capabilities can serve (refusals removed)."""
     return capabilities._tasks
+
+
+def refusal_reason(capabilities: ModelCapabilities, task_type: str) -> str | None:
+    """Why a model with these capabilities cannot serve ``task_type``, or ``None`` if not refused."""
+    reason = capabilities.refusals.get(task_type)
+    return reason if reason is not None else capabilities.refusals.get(EVERY_TASK)
 
 
 _PROVIDERS: dict[str, CapabilityProvider] = {}

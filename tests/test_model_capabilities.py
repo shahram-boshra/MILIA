@@ -252,7 +252,10 @@ def test_registry_tasks_come_from_capabilities(name, tasks):
 def test_factory_rejects_a_task_the_model_cannot_serve(molecules):
     from milia_pipeline.models.factory.model_factory import ModelFactory, ModelValidationError
 
-    with pytest.raises(ModelValidationError, match="does not support task 'node_classification'"):
+    with pytest.raises(
+        ModelValidationError,
+        match="cannot serve task 'node_classification': it serves graph_classification, graph_",
+    ):
         ModelFactory().create_model(
             name="AttentiveFP",
             hyperparameters={"num_layers": 2, "num_timesteps": 2, "edge_dim": EDGE_DIM, **H},

@@ -16,7 +16,7 @@ import contextlib
 import functools
 import inspect
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
 
@@ -49,6 +49,7 @@ from ..capabilities import (
     attached_capabilities,
     call_by_name,
     get_model_capabilities,
+    refusal_reason,
     select_primary_output,
 )
 from ..output_width import (
@@ -1337,6 +1338,57 @@ class ModelFactory:
         ensure_model_plugins_discovered()
         logger.debug("ModelFactory initialized")
 
+    def task_refusal(
+        self,
+        name: str,
+        task_type: str,
+        hyperparameters: Mapping[str, Any] | None = None,
+    ) -> str | None:
+        """Why the model ``name`` cannot serve ``task_type``, or ``None`` when it can.
+
+        The one check of the configuration validation, the factory, and the HPO candidates: a
+        refusal declared in the model's capabilities (``ModelCapabilities.refusals``, resolved with
+        ``hyperparameters``) with its reason, else a task outside the tasks its registry entry
+        serves (its declared output's tasks, or a plugin manifest's). An ensemble is refused by
+        its first refused member, named; a custom model is not checked here.
+
+        Raises:
+            ModelNotFoundError: ``name`` (or an ensemble member) is not registered.
+        """
+        hyperparameters = dict(hyperparameters or {})
+        if name.lower() == "custom":
+            return None
+        if name.lower() == "ensemble":
+            config = hyperparameters.get("ensemble_config") or {}
+            for member in config.get("models") or ():
+                member_name = member.get("name") if isinstance(member, Mapping) else member
+                if not isinstance(member_name, str):
+                    continue
+                member_hyperparameters = (
+                    member.get("hyperparameters") or {} if isinstance(member, Mapping) else {}
+                )
+                reason = self.task_refusal(member_name, task_type, member_hyperparameters)
+                if reason is not None:
+                    return f"ensemble member '{member_name}' cannot serve it: {reason}"
+            return None
+        if not self.registry.has_model(name):
+            raise ModelNotFoundError(
+                f"Model '{name}' not found in registry",
+                model_name=name,
+                available_models=self.registry.list_available_models()[:10],
+            )
+        model_class = self.registry.get_model(name)
+        if model_class is not None:
+            declared = refusal_reason(
+                get_model_capabilities(model_class, hyperparameters), task_type
+            )
+            if declared is not None:
+                return declared
+        served = list(self.registry.get_metadata(name).supported_tasks)
+        if task_type not in served:
+            return f"it serves {', '.join(served) if served else 'no task'}"
+        return None
+
     def create_model(
         self,
         name: str,
@@ -1432,6 +1484,14 @@ class ModelFactory:
             #                          wrapper decoder outputs num_classes)
             num_classes_override = _class_count(hyperparameters, task_type)
 
+            # A refused member refuses the ensemble, named, before any member is built
+            reason = self.task_refusal(name, task_type, hyperparameters)
+            if reason is not None:
+                raise ModelValidationError(
+                    f"Model 'ensemble' cannot serve task '{task_type}': {reason}",
+                    model_name="ensemble",
+                )
+
             return self._create_ensemble_model(
                 hyperparameters,
                 task_type,
@@ -1464,11 +1524,12 @@ class ModelFactory:
         if metadata is None:
             raise ModelInstantiationError(f"No metadata found for model '{name}'", model_name=name)
 
-        # Validate task compatibility
-        if task_type not in metadata.supported_tasks:
+        # Validate task compatibility: a declared refusal, or a task the model's output cannot serve,
+        # named with its reason before anything is built
+        reason = self.task_refusal(name, task_type, hyperparameters)
+        if reason is not None:
             raise ModelValidationError(
-                f"Model '{name}' does not support task '{task_type}'. "
-                f"Supported tasks: {metadata.supported_tasks}",
+                f"Model '{name}' cannot serve task '{task_type}': {reason}",
                 model_name=name,
             )
 

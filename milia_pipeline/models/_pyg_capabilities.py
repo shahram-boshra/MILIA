@@ -28,9 +28,12 @@ from collections.abc import Mapping
 from typing import Any
 
 from milia_pipeline.models.capabilities import (
+    EVERY_TASK,
+    GRAPH_TASKS,
     HEAD_LOG_PROBABILITIES,
     HEAD_NARROW_LAST_LAYER,
     HEAD_SOFTMAX_READOUT,
+    NODE_TASKS,
     ModelCapabilities,
     OutputSpec,
     RepresentationSpec,
@@ -134,13 +137,134 @@ def _gnnff(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
     )
 
 
-@register_capabilities(
-    f"{_PYG}.autoencoder.GAE", f"{_PYG}.node2vec.Node2Vec", f"{_PYG}.metapath2vec.MetaPath2Vec"
-)
+@register_capabilities(f"{_PYG}.autoencoder.GAE")
 def _embedding_model(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
-    # Graph autoencoders (GAE, VGAE, ARGA, ARGVA subclass GAE) and random-walk embeddings learn one
-    # embedding per node for link prediction; they are not property predictors.
+    # Graph autoencoders (GAE, VGAE, ARGA, ARGVA subclass GAE) learn one embedding per node for
+    # link prediction; they are not property predictors.
     return ModelCapabilities(outputs=(_NODE_EMBEDDING,))
+
+
+# --- refusals: classes that cannot serve a task MILIA offers (PyG 2.8.1 docs and source) ---------
+# Each reason is the class's own documented role; the registry no longer offers the refused tasks
+# and the factory names the reason (ModelCapabilities.refusals).
+def _refused(reason: str, outputs: tuple[OutputSpec, ...] = (_NODE_FEATURES,)) -> ModelCapabilities:
+    return ModelCapabilities(outputs=outputs, refusals={EVERY_TASK: reason})
+
+
+_REFUSALS: dict[str, str] = {
+    # forward(z, edge_index, sigmoid=True): "decodes the latent variables z into edge
+    # probabilities for the given node-pairs edge_index"; no learnable parameters
+    f"{_PYG}.autoencoder.InnerProductDecoder": (
+        "a decoder of an encoder's latent space into edge probabilities (forward(z, "
+        "edge_index)), not a model of node features; it has no learnable parameters"
+    ),
+    # forward(y, edge_index, mask) / forward(y_soft, y_true, mask, edge_index): post-processing
+    f"{_PYG}.label_prop.LabelPropagation": (
+        "label propagation: it spreads the training labels (y, mask) over one graph and has no "
+        "learnable parameters"
+    ),
+    f"{_PYG}.correct_and_smooth.CorrectAndSmooth": (
+        "a post-processing of a base predictor's soft predictions (y_soft) with the training "
+        "labels and mask (y_true, mask); it has no learnable parameters"
+    ),
+    # forward(x, y, mask)
+    f"{_PYG}.mask_label.MaskLabel": (
+        "a label-embedding layer of a transductive model: its forward needs the labels and a "
+        "mask (forward(x, y, mask))"
+    ),
+    # forward(x, pos_edge_index, neg_edge_index)
+    f"{_PYG}.signed_gcn.SignedGCN": (
+        "a model of signed graphs: its forward needs positive and negative edges "
+        "(pos_edge_index, neg_edge_index), which molecular data does not carry"
+    ),
+    # forward(batch, x, edge_index, ppr_matrix)
+    f"{_PYG}.lpformer.LPFormer": (
+        "its forward needs a personalised PageRank matrix (ppr_matrix), which the data does not "
+        "carry"
+    ),
+    # GPSE.from_pretrained(...); encodings precomputed (precompute_GPSE) or added by AddGPSE
+    f"{_PYG}.gpse.GPSE": (
+        "a pretrained positional and structural encoder (GPSE.from_pretrained), applied to a "
+        "dataset as a transform (AddGPSE), not trained as a predictor"
+    ),
+    f"{_PYG}.gpse.GPSENodeEncoder": (
+        "an encoder of GPSE encodings precomputed on the data (pestat_GPSE), a component of a "
+        "model, not a predictor"
+    ),
+    # Layers and blocks that compose a model
+    f"{_PYG}.deepgcn.DeepGCNLayer": (
+        "a layer (skip connections around a given conv) that composes a model, not a model"
+    ),
+    f"{_PYG}.jumping_knowledge.JumpingKnowledge": (
+        "a layer aggregation module: its forward takes the list of layer-wise representations "
+        "(xs) of another model"
+    ),
+    f"{_PYG}.jumping_knowledge.HeteroJumpingKnowledge": (
+        "a layer aggregation module of heterogeneous models: its forward takes the per-type "
+        "layer-wise representations of another model"
+    ),
+    f"{_PYG}.rev_gnn.GroupAddRev": (
+        "a reversible block around a given conv module that composes a model, not a model"
+    ),
+    f"{_PYG}.meta.MetaLayer": (
+        "a meta layer that composes a graph network from user edge, node and global models and "
+        "returns the updated graph (x, edge_attr, u), not a prediction"
+    ),
+    # Transductive: built for the nodes of one graph
+    f"{_PYG}.linkx.LINKX": (
+        "transductive: built for the nodes of one graph (num_nodes), not for many molecules"
+    ),
+    f"{_PYG}.lightgcn.LightGCN": (
+        "transductive: one embedding per node of one graph (num_nodes), not for many molecules"
+    ),
+    f"{_PYG}.node2vec.Node2Vec": (
+        "transductive: random-walk embeddings of the nodes of the one graph it is built with "
+        "(edge_index)"
+    ),
+    f"{_PYG}.metapath2vec.MetaPath2Vec": (
+        "transductive: metapath embeddings of the nodes of the one heterogeneous graph it is "
+        "built with (edge_index_dict)"
+    ),
+    # Temporal
+    f"{_PYG}.re_net.RENet": (
+        "a temporal knowledge-graph model (num_nodes, num_rels, seq_len) that returns "
+        "log-probabilities of entities, not molecular predictions"
+    ),
+    f"{_PYG}.tgn.TGNMemory": (
+        "the memory module of a temporal graph network (num_nodes, message and aggregator "
+        "modules), not a predictor"
+    ),
+    # Self-supervised wrapper
+    f"{_PYG}.deep_graph_infomax.DeepGraphInfomax": (
+        "a self-supervised training wrapper around a given encoder (encoder, summary and "
+        "corruption modules), not a predictor"
+    ),
+}
+
+
+def _refusal_provider(reason: str):
+    def provider(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
+        return _refused(reason)
+
+    return provider
+
+
+for _target, _reason in _REFUSALS.items():
+    register_capabilities(_target)(_refusal_provider(_reason))
+
+
+@register_capabilities(f"{_PYG}.attract_repel.ARLinkPredictor")
+def _attract_repel(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
+    # forward(x, edge_index) returns one sigmoid score per edge; `encode` gives the node
+    # embeddings the edge wrapper decodes, so link and edge tasks are served
+    reason = (
+        "a link scorer: its forward returns one score per edge, not one row per atom or "
+        "molecule; it serves link and edge tasks through its encode"
+    )
+    return ModelCapabilities(
+        outputs=(_NODE_FEATURES,),
+        refusals={task: reason for task in (*NODE_TASKS, *GRAPH_TASKS)},
+    )
 
 
 # --- representations (input of the prediction head; PyG 2.8.1 source) ---------------------------

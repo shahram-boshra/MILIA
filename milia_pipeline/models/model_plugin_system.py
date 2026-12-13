@@ -304,6 +304,24 @@ def _plugin_model_metadata(
         "supports_heterogeneous": declaration.supports_heterogeneous,
     }
     if declaration.supported_tasks:
+        # One rule with the class's declaration: the manifest's tasks replace the inferred ones,
+        # and a task the class refuses (ModelCapabilities.refusals) is refused at load, naming both
+        from milia_pipeline.models.capabilities import get_model_capabilities, refusal_reason
+
+        capabilities = get_model_capabilities(model_class, {})
+        contradicted = {
+            task: reason
+            for task in declaration.supported_tasks
+            if (reason := refusal_reason(capabilities, task)) is not None
+        }
+        if contradicted:
+            listed = "; ".join(f"'{task}': {reason}" for task, reason in contradicted.items())
+            raise PluginModelError(
+                f"Model '{declaration.name}': the manifest's supported_tasks list tasks its "
+                f"capabilities refuse ({listed})",
+                plugin_name=declaration.plugin_name,
+                model_name=declaration.name,
+            )
         overrides["supported_tasks"] = declaration.supported_tasks
     if declaration.description:
         overrides["description"] = declaration.description

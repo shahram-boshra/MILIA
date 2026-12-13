@@ -63,10 +63,7 @@ def _build(name: str, task: str, sample) -> torch.nn.Module:
 
 @pytest.mark.parametrize(("name", "task"), _CASES)
 def test_a_single_graph_measures_the_width_training_gives(name, task, molecules):
-    try:
-        collated = _build(name, task, Batch.from_data_list(molecules[:1]))
-    except Exception as error:  # not servable for edge tasks from a training batch either
-        pytest.skip(f"{name} cannot be built for {task} from a Batch: {type(error).__name__}")
+    collated = _build(name, task, Batch.from_data_list(molecules[:1]))
     model = _build(name, task, molecules[0])  # main.py's sample: one training graph
 
     assert model.embedding_channels == collated.embedding_channels
@@ -75,3 +72,14 @@ def test_a_single_graph_measures_the_width_training_gives(name, task, molecules)
     with torch.no_grad():
         z = model.encode(batch.x, batch.edge_index, None, batch.batch)
     assert model.embedding_channels == z.size(-1)
+
+
+@pytest.mark.parametrize("name", ["GPSE", "LPFormer"])
+@pytest.mark.parametrize("task", _EDGE_TASKS)
+def test_models_that_cannot_be_built_from_a_batch_are_refused_with_their_reason(name, task):
+    """Formerly skipped here: they are not offered for edge tasks, and asking names the reason."""
+    from milia_pipeline.exceptions import ModelValidationError
+
+    assert task not in _FACTORY.registry.get_metadata(name).supported_tasks
+    with pytest.raises(ModelValidationError, match=f"'{name}' cannot serve task '{task}': "):
+        _FACTORY.create_model(name, {"hidden_channels": 16}, task)
