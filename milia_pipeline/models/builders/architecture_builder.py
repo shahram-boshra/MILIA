@@ -712,6 +712,13 @@ class CustomArchitecture(nn.Module):
     This is the actual nn.Module that gets created by ArchitectureBuilder.build().
     Handles both class-based and functional (wrapped) layers seamlessly.
     Automatically handles dimension mismatches in residual connections via projection layers.
+
+    Edge features: each convolution decides, as built, whether it reads ``edge_attr``: from its
+    class's declared capabilities for the parameters it was built with (PyG's convolutions,
+    ``models/_pyg_capabilities.py``: ``GATConv`` only with ``edge_dim``, ``NNConv`` always, ...),
+    else from its layer registration (``LayerMetadata.requires_edge_attr``). The architecture's
+    attached capabilities accept edge features when one of its convolutions reads them, so its
+    call plan passes them; only those convolutions get them.
     """
 
     def __init__(
@@ -739,6 +746,7 @@ class CustomArchitecture(nn.Module):
         # module holds no reference to the process-wide layer registry (whose lock cannot be
         # copied), so a built architecture stays deep-copyable.
         self._build_layers(registry)
+        self._attach_edge_feature_capabilities()
 
         # Projection layers will be created dynamically on first forward pass
         # This is truly dynamic - no assumptions about channels
@@ -781,6 +789,41 @@ class CustomArchitecture(nn.Module):
 
             self.layers_list.append(layer)
             logger.debug(f"Built layer {layer_config.type} at position {layer_config.position}")
+
+    def _attach_edge_feature_capabilities(self) -> None:
+        """Decide, per convolution, whether it reads edge features; attach the architecture's.
+
+        A convolution (a layer called with ``edge_index``) reads them when its class declares so
+        for the parameters it was built with (``capabilities.declared_capabilities``), else when
+        its registration says it requires them. Functional layers get every argument and decide
+        themselves.
+        """
+        from dataclasses import replace
+
+        from milia_pipeline.models.capabilities import (
+            attach_capabilities,
+            declared_capabilities,
+            default_capabilities,
+        )
+
+        flags = []
+        for layer, config, metadata in zip(
+            self.layers_list, self.layer_configs, self.layer_metadata, strict=True
+        ):
+            functional = metadata.is_functional or isinstance(layer, FunctionalLayerWrapper)
+            if functional or not metadata.requires_edge_index:
+                flags.append(False)
+                continue
+            declared = declared_capabilities(type(layer), dict(config.params))
+            flags.append(
+                declared.accepts_edge_attr
+                if declared is not None
+                else metadata.requires_edge_attr is True
+            )
+        self.edge_feature_layers = tuple(flags)
+        attach_capabilities(
+            self, replace(default_capabilities(type(self)), accepts_edge_attr=any(flags))
+        )
 
     def _create_projection_if_needed(
         self, rc_idx: int, start_shape: torch.Size, end_shape: torch.Size, device: torch.device
@@ -873,8 +916,10 @@ class CustomArchitecture(nn.Module):
                 elif metadata.requires_edge_index:
                     if edge_index is None:
                         raise ValueError(f"{config.type} requires edge_index but none provided")
-                    if metadata.requires_edge_attr and edge_attr is not None:
-                        current = layer(current, edge_index, edge_attr)
+                    # Edge features reach the convolutions that read them, when the call plan
+                    # passes them (it does not for a checkpoint trained without them)
+                    if self.edge_feature_layers[i] and edge_attr is not None:
+                        current = layer(current, edge_index, edge_attr=edge_attr)
                     else:
                         current = layer(current, edge_index)
                 # Handle layers that need batch but not edge_index (rare case)

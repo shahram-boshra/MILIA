@@ -36,21 +36,18 @@ from milia_pipeline.exceptions import (
     ModelError as ModelError,
 )
 
-from .._batch_input import forward_accepts
 from .._deprecations import (
     BUILDER_TYPE_DEPRECATION,
     CUSTOM_ARCHITECTURE_DEPRECATION,
     warn_deprecated,
 )
 from .._graph_output import produces_graph_output
+from ..call_plan import CallPlan, attach_call_plan, call_plan, combined_inputs
 from ..capabilities import (
     REGRESSION_TASKS,
     attach_capabilities,
-    attached_capabilities,
-    call_by_name,
     get_model_capabilities,
     refusal_reason,
-    select_primary_output,
 )
 from ..output_width import (
     built_out_channels,
@@ -274,13 +271,6 @@ class GraphLevelModelWrapper(torch.nn.Module):
         >>> out = wrapped(z=z, pos=pos, batch=batch)  # [num_graphs, 8]
     """
 
-    # PA-1d: forward accepts `num_graphs=`; it is consumed here and forwarded only to an inner
-    # model that also declares `accepts_num_graphs` (never to a plain PyG model).
-    accepts_num_graphs = True
-    # F73: forward accepts `batch=` whatever the wrapped model accepts; it is consumed here (graph
-    # pooling) and forwarded only to a wrapped model whose forward accepts it (see _batch_input).
-    consumes_batch = True
-
     def __init__(
         self,
         model: torch.nn.Module,
@@ -311,16 +301,8 @@ class GraphLevelModelWrapper(torch.nn.Module):
         self.task_type = task_type
         self.pooling_method = validate_readout(pooling_method)
         self.out_channels = out_channels
-        self._forwards_batch = forward_accepts(model, "batch")
-        # A model built without edge features (PNA/GAT without edge_dim) must not receive them;
-        # models without attached capabilities (not built by the factory) keep receiving them.
-        built = attached_capabilities(model)
-        self._drops_edge_attr = built is not None and not built.accepts_edge_attr
-        # A model that does not read the graph's edges (PyG MLP: forward(x, batch=None, ...)) must
-        # not receive edge_index, which would land in its next positional parameter (batch).
-        self._drops_edge_index = (
-            built is not None and not built.uses_graph_structure and not built.requires_positions
-        )
+        # The inputs the wrapped network takes, resolved once from its declarations
+        self.resolve_call_plans()
 
         # Output projection for a model whose output width differs from out_channels: built now,
         # so the optimizer (built from the parameters that exist) trains it
@@ -344,6 +326,18 @@ class GraphLevelModelWrapper(torch.nn.Module):
         logger.debug(
             f"GraphLevelModelWrapper initialized: task_type={task_type}, "
             f"pooling_method={pooling_method}, out_channels={out_channels}"
+        )
+
+    def resolve_call_plans(self) -> None:
+        """Resolve the wrapped network's call plan (at construction; again by
+        ``call_plan.refresh_call_plans`` when its capabilities change)."""
+        self.inner_plan = call_plan(self.model)
+
+    def milia_call_plan(self) -> CallPlan:
+        """The wrapped network's inputs, plus ``batch`` and ``num_graphs``, which pool per graph."""
+        return CallPlan(
+            combined_inputs(self.inner_plan.inputs, ("batch", "num_graphs")),
+            network=type(self).__name__,
         )
 
     @property
@@ -388,56 +382,46 @@ class GraphLevelModelWrapper(torch.nn.Module):
         """
         return global_pool(x, batch, pooling_method, size=size)
 
-    def forward(self, *args, **kwargs) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor | None = None,
+        edge_index: torch.Tensor | None = None,
+        edge_attr: torch.Tensor | None = None,
+        batch: torch.Tensor | None = None,
+        *,
+        z: torch.Tensor | None = None,
+        pos: torch.Tensor | None = None,
+        num_graphs: int | None = None,
+        edge_label_index: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         """
-        Forward pass with automatic global pooling for graph-level tasks.
+        The wrapped network's output, pooled per graph for a graph-level task and projected to
+        ``out_channels`` when its width differs.
 
-        Supports multiple calling conventions:
-        - forward(x, edge_index, batch=batch)
-        - forward(x, edge_index, edge_attr, batch=batch)
-        - forward(z, pos, batch=batch) for 3D models like SchNet
-        - forward(data) where data is a PyG Data/Batch object
+        The wrapped network gets the inputs its call plan names (``inner_plan``), by keyword;
+        ``batch`` and ``num_graphs`` are consumed here to pool (``num_graphs``, a collated
+        batch's Python int, spares PyG a device-to-host sync).
 
         Returns:
             Model output, with global pooling applied for graph-level tasks,
             and output projection applied if out_channels doesn't match model output
         """
-        # PA-1d (F19): graph count, consumed here — from the caller (Trainer) or a collated Batch's
-        # `num_graphs` (a Python int). Forwarded only to an inner model that declares
-        # `accepts_num_graphs` (e.g. a MILIA ensemble), never to a plain PyG model.
-        num_graphs = kwargs.pop("num_graphs", None)
-
-        # F73: `batch` is consumed here; the wrapped model receives it only if it accepts it.
-        batch = kwargs.pop("batch", None)
-
-        # Check if first argument is a Data object (it carries its own batch to the wrapped model)
-        from_data = len(args) > 0 and hasattr(args[0], "batch")
-        if from_data:
-            batch = args[0].batch
-            if num_graphs is None:
-                num_graphs = getattr(args[0], "num_graphs", None)
-        if not isinstance(num_graphs, int):
+        inputs = {
+            "x": x,
+            "z": z,
+            "pos": pos,
+            "edge_index": edge_index,
+            "edge_attr": edge_attr,
+            "batch": batch,
+            "num_graphs": num_graphs,
+            "edge_label_index": edge_label_index,
+        }
+        if not isinstance(num_graphs, int) or isinstance(num_graphs, bool):
             num_graphs = None  # only a real count is trusted (e.g. not a mock attribute)
 
-        inner_kwargs = kwargs
-        if self._drops_edge_index and not from_data:
-            if len(args) >= 2:
-                args = (args[0], *args[2:])
-            inner_kwargs = {k: v for k, v in inner_kwargs.items() if k != "edge_index"}
-        if self._drops_edge_attr and "edge_attr" in inner_kwargs:
-            inner_kwargs = {k: v for k, v in inner_kwargs.items() if k != "edge_attr"}
-        if batch is not None and self._forwards_batch and not from_data:
-            inner_kwargs = {**inner_kwargs, "batch": batch}
-        if (
-            num_graphs is not None
-            and getattr(type(self.model), "accepts_num_graphs", False) is True
-        ):
-            inner_kwargs = {**inner_kwargs, "num_graphs": num_graphs}
-
-        # Forward through wrapped model
-        # A model may return several outputs (PyG ViSNet: energy, forces); its capability tags say
-        # which one MILIA trains on, and an undeclared tuple raises naming the model.
-        out = select_primary_output(self.model, self.model(*args, **inner_kwargs))
+        # A network may return several outputs (PyG ViSNet: energy, forces); its plan names the
+        # one MILIA trains on, and an undeclared tuple raises naming the network.
+        out = self.inner_plan.call(self.model, inputs)
 
         # Apply global pooling for graph-level tasks
         if self._is_graph_level_task():
@@ -639,6 +623,9 @@ class EdgeLevelModelWrapper(torch.nn.Module):
         self.task_type = task_type
         self.decoder_method = decoder_method
         self.edge_out_channels = edge_out_channels
+        # The inputs and entry point (forward or encode) of the network's node embeddings,
+        # resolved once from its declarations
+        self.resolve_call_plans()
 
         # The width of the node embeddings the decoder reads: recorded, else measured, else the
         # model's declared width (never guessed: an MLP decoder of another width fails)
@@ -664,6 +651,20 @@ class EdgeLevelModelWrapper(torch.nn.Module):
             f"EdgeLevelModelWrapper initialized: task_type={task_type}, "
             f"decoder_method={decoder_method}, edge_out_channels={edge_out_channels}, "
             f"model_out_channels={self._model_out_channels}"
+        )
+
+    def resolve_call_plans(self) -> None:
+        """Resolve the wrapped network's call plan (at construction; again by
+        ``call_plan.refresh_call_plans`` when its capabilities change)."""
+        self.inner_plan = call_plan(self.model)
+
+    def milia_call_plan(self) -> CallPlan:
+        """The wrapped network's inputs, plus the pairs the decoder scores: ``edge_label_index``,
+        else the graph's own edges (``edge_index``), which a network that does not read the
+        edges (PyG ``MLP``) does not take itself."""
+        return CallPlan(
+            combined_inputs(self.inner_plan.inputs, ("edge_index", "edge_label_index")),
+            network=type(self).__name__,
         )
 
     @property
@@ -695,11 +696,7 @@ class EdgeLevelModelWrapper(torch.nn.Module):
         (``output_width.measure_output_width``), through this wrapper's ``encode``.
         """
         return measure_output_width(
-            self.model,
-            sample_data,
-            lambda batch: self.encode(
-                batch.x, batch.edge_index, getattr(batch, "edge_attr", None), batch.batch
-            ),
+            self.model, sample_data, lambda batch: self.inner_plan.call(self.model, batch)
         )
 
     def _needs_mlp_decoder(self) -> bool:
@@ -792,138 +789,72 @@ class EdgeLevelModelWrapper(torch.nn.Module):
         self,
         x: torch.Tensor | None = None,
         edge_index: torch.Tensor | None = None,
-        edge_label_index: torch.Tensor | None = None,
         edge_attr: torch.Tensor | None = None,
         batch: torch.Tensor | None = None,
-        **kwargs,
+        *,
+        z: torch.Tensor | None = None,
+        pos: torch.Tensor | None = None,
+        num_graphs: int | None = None,
+        edge_label_index: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """
-        Forward pass with edge decoding for edge-level tasks.
-
-        Supports multiple calling conventions:
-        - forward(x, edge_index, batch=batch)
-        - forward(x, edge_index, edge_attr=edge_attr, batch=batch)
-        - forward(data) where data is a PyG Data/Batch object
-
-        For edge-level tasks:
-        1. Encode: Get node embeddings from wrapped model
-        2. Decode: Compute edge scores from node pairs
+        Edge scores decoded from the wrapped network's node embeddings.
 
         Args:
             x: Node features [num_nodes, in_channels]
             edge_index: Graph structure [2, num_edges] (used for message passing)
-            edge_label_index: Edge pairs to predict [2, num_edge_pairs] (for link prediction)
-                             If None, uses edge_index
-            edge_attr: Edge attributes (optional, passed to model if supported)
-            batch: Batch assignment [num_nodes] (optional)
-            **kwargs: Additional arguments passed to model
+            edge_attr: Edge features, passed to a network that takes them (its call plan)
+            batch: Batch assignment [num_nodes]
+            z: Atomic numbers, for a network that requires positions
+            pos: Atomic positions, for a network that requires positions
+            num_graphs: Number of graphs in the batch, for a composition that pools
+            edge_label_index: Edge pairs to predict [2, num_edge_pairs] (for link prediction);
+                if None, the graph's own edges (edge_index)
 
         Returns:
             For edge-level tasks: Edge scores [num_edges] or [num_edge_pairs]
-            For other tasks: Model output unchanged
+            For other tasks: the node embeddings
         """
-        # Handle case where first arg is a Data/Batch object
-        # This happens when trainer calls model(batch)
-        if x is not None and hasattr(x, "x") and hasattr(x, "edge_index"):
-            # x is actually a Data/Batch object
-            data = x
-            x = data.x
-            edge_index = data.edge_index
-            edge_attr = getattr(data, "edge_attr", None)
-            batch = getattr(data, "batch", None)
-            edge_label_index = getattr(data, "edge_label_index", None)
-
-        # Validate required inputs
-        if x is None or edge_index is None:
-            raise ValueError(
-                "EdgeLevelModelWrapper.forward() requires x and edge_index. "
-                "Pass either (x, edge_index, ...) or a PyG Data/Batch object."
-            )
-
-        # Encode: node embeddings from the wrapped model (encode() for autoencoders)
-        z = self.encode(x, edge_index, edge_attr, batch, **kwargs)
-
-        # For edge-level tasks, decode node embeddings to edge scores
-        if self._is_edge_level_task():
-            # Use edge_label_index if provided (for link prediction)
-            # Otherwise use edge_index (for edge regression on existing edges)
-            target_edges = edge_label_index if edge_label_index is not None else edge_index
-            logger.debug(
-                f"EdgeLevelModelWrapper: task_type={self.task_type}, "
-                f"_is_edge_level_task=True, z.shape={list(z.shape)}, "
-                f"target_edges.shape={list(target_edges.shape)}, decoder={self.decoder_method}"
-            )
-            decoded = self._decode_edges(z, target_edges)
-            logger.debug(f"EdgeLevelModelWrapper: decoded.shape={list(decoded.shape)}")
-            return decoded
-
-        # Non-edge tasks: pass through unchanged
-        logger.debug(
-            f"EdgeLevelModelWrapper: task_type={self.task_type}, _is_edge_level_task=False, returning z unchanged"
+        embeddings = self.encode(
+            x, edge_index, edge_attr, batch, z=z, pos=pos, num_graphs=num_graphs
         )
-        return z
+        if not self._is_edge_level_task():
+            return embeddings
+        # The pairs to score: edge_label_index for link prediction, else the graph's own edges
+        target_edges = edge_label_index if edge_label_index is not None else edge_index
+        return self._decode_edges(embeddings, target_edges)
 
     def encode(
         self,
-        x: torch.Tensor,
-        edge_index: torch.Tensor,
+        x: torch.Tensor | None = None,
+        edge_index: torch.Tensor | None = None,
         edge_attr: torch.Tensor | None = None,
         batch: torch.Tensor | None = None,
-        **kwargs,
+        *,
+        z: torch.Tensor | None = None,
+        pos: torch.Tensor | None = None,
+        num_graphs: int | None = None,
     ) -> torch.Tensor:
         """
-        Encode nodes to embeddings (without decoding).
+        The node embeddings of the wrapped network, without decoding.
 
-        Useful when you need node embeddings separately.
-
-        For autoencoder models (GAE/VGAE), this calls model.encode() to ensure
-        proper reparameterization for variational models.
-
-        Args:
-            x: Node features
-            edge_index: Graph structure
-            edge_attr: Edge attributes (optional)
-            batch: Batch assignment (optional)
+        The network is called through its call plan (``inner_plan``): the inputs it takes, by
+        keyword, through its entry point (``encode`` for PyG graph autoencoders, which samples a
+        variational model's embeddings).
 
         Returns:
             Node embeddings [num_nodes, embedding_dim]
         """
-        # Use encode() method if available (for autoencoder models)
-        use_encode_method = hasattr(self.model, "encode") and callable(self.model.encode)
-
-        try:
-            if use_encode_method:
-                if edge_attr is not None and batch is not None:
-                    z = self.model.encode(x, edge_index, edge_attr, batch=batch, **kwargs)
-                elif batch is not None:
-                    z = self.model.encode(x, edge_index, batch=batch, **kwargs)
-                elif edge_attr is not None:
-                    z = self.model.encode(x, edge_index, edge_attr, **kwargs)
-                else:
-                    z = self.model.encode(x, edge_index, **kwargs)
-            else:
-                if edge_attr is not None and batch is not None:
-                    z = self.model(x, edge_index, edge_attr, batch=batch, **kwargs)
-                elif batch is not None:
-                    z = self.model(x, edge_index, batch=batch, **kwargs)
-                elif edge_attr is not None:
-                    z = self.model(x, edge_index, edge_attr, **kwargs)
-                else:
-                    z = self.model(x, edge_index, **kwargs)
-        except TypeError:
-            try:
-                if use_encode_method:
-                    z = self.model.encode(x, edge_index)
-                else:
-                    z = self.model(x, edge_index)
-            except TypeError:
-                z = self.model.encode(x) if use_encode_method else self.model(x)
-
-        # Handle tuple output from variational encoders
-        if isinstance(z, tuple):
-            z = z[0]
-
-        return z
+        inputs = {
+            "x": x,
+            "z": z,
+            "pos": pos,
+            "edge_index": edge_index,
+            "edge_attr": edge_attr,
+            "batch": batch,
+            "num_graphs": num_graphs,
+        }
+        return self.inner_plan.call(self.model, inputs)
 
     def decode(self, z: torch.Tensor, edge_index: torch.Tensor) -> torch.Tensor:
         """
@@ -965,6 +896,13 @@ class EdgeLevelModelWrapper(torch.nn.Module):
             ) from None
 
 
+def _planned(model: torch.nn.Module) -> torch.nn.Module:
+    """``model`` with its call plan resolved and attached (``models/call_plan.py``): every caller
+    (the ``Trainer``, the ``Predictor``, export) reads this plan, and checkpoints record it."""
+    attach_call_plan(model, call_plan(model))
+    return model
+
+
 EDGE_HEAD_KEYS = ("edge_out_channels", "embedding_channels", "decoder_method")
 """The edge decoder's settings ``hyperparameters_values`` records, so a rebuild without a sample
 graph builds the decoder it trained."""
@@ -975,7 +913,6 @@ def _edge_level_wrapper(
     task_type: str,
     hyperparameters: dict[str, Any],
     sample_data: Data | None,
-    uses_edge_features: bool,
 ) -> EdgeLevelModelWrapper:
     """The edge decoder over ``model``'s node embeddings, for a single model and an ensemble.
 
@@ -985,7 +922,7 @@ def _edge_level_wrapper(
     - decoder: ``decoder_method`` if set, else an MLP over the Hadamard product of the two
       embeddings for edge regression and classification, a dot product for link prediction;
     - input width: ``embedding_channels`` recorded, else measured on ``sample_data`` with the
-      inputs the ``Trainer`` passes (``edge_attr`` only to a model that uses edge features).
+      inputs its call plan names, as the ``Trainer`` passes them.
 
     Raises:
         DataCompatibilityError: an edge regression without edge targets, or an edge
@@ -1011,17 +948,13 @@ def _edge_level_wrapper(
     decoder_method = hyperparameters.get("decoder_method") or (
         "dot_product" if edge_out_channels is None else "hadamard_mlp"
     )
-    measured_on = sample_data
-    if sample_data is not None and not uses_edge_features:
-        measured_on = sample_data.clone()
-        measured_on.edge_attr = None  # PyG removes the attribute
     wrapper = EdgeLevelModelWrapper(
         model,
         task_type,
         decoder_method,
         edge_out_channels,
         model_out_channels=hyperparameters.get("embedding_channels"),
-        sample_data=measured_on,
+        sample_data=sample_data,
     )
     logger.info(
         f"Edge decoder for {task_type}: {decoder_method}, "
@@ -1461,7 +1394,9 @@ class ModelFactory:
                     model_name="custom",
                 )
 
-            return self._create_custom_model(hyperparameters, task_type, sample_data, device)
+            return _planned(
+                self._create_custom_model(hyperparameters, task_type, sample_data, device)
+            )
 
         # =====================================================================
         # PHASE 7: HANDLE ENSEMBLE MODELS
@@ -1492,12 +1427,14 @@ class ModelFactory:
                     model_name="ensemble",
                 )
 
-            return self._create_ensemble_model(
-                hyperparameters,
-                task_type,
-                sample_data,
-                device,
-                num_classes_override=num_classes_override,
+            return _planned(
+                self._create_ensemble_model(
+                    hyperparameters,
+                    task_type,
+                    sample_data,
+                    device,
+                    num_classes_override=num_classes_override,
+                )
             )
 
         # =====================================================================
@@ -1648,7 +1585,7 @@ class ModelFactory:
             width = measure_output_width(
                 model,
                 sample_data,
-                lambda batch: select_primary_output(model, call_by_name(model, batch)),
+                lambda batch: call_plan(model).call(model, batch),
             )
         record_output_width(model, width)
 
@@ -1738,7 +1675,6 @@ class ModelFactory:
                 task_type,
                 settings,
                 sample_data,
-                self._uses_edge_features(name, settings)[0],
             )
             logger.info(f"Wrapped model for edge-level task: {task_type}")
 
@@ -1757,7 +1693,8 @@ class ModelFactory:
             f"Model created successfully: {name} ({param_count:,} parameters) in {elapsed:.2f}s"
         )
 
-        return model
+        # A member of a composition is called through the composition's plan for it
+        return model if _skip_wrapper else _planned(model)
 
     def create_model_with_info(
         self,
@@ -1777,12 +1714,9 @@ class ModelFactory:
 
         The returned model_info includes:
         - requires_edge_features: From metadata - model REQUIRES edge features
-        - uses_edge_features: Computed - model is CONFIGURED to use edge features
-          (True if requires_edge_features=True OR any edge dimension parameter is set)
-
-        Edge dimension parameters are detected dynamically from the hyperparameter
-        schema by looking for integer parameters with 'edge' and dimension-related
-        keywords (dim, channels, features) in their names.
+        - call_plan: How the built model is called (``models/call_plan.py``): the data inputs it
+          takes, its entry point and output, resolved from its declarations
+        - uses_edge_features: Whether its call plan passes edge features (``edge_attr``)
 
         Args:
             name: Model name (e.g., "GCN", "GAT")
@@ -1799,8 +1733,8 @@ class ModelFactory:
         Returns:
             Tuple of (model, model_info) where model_info contains:
             - requires_edge_features: Whether model requires edge features (from metadata)
-            - uses_edge_features: Whether model is configured to use edge features
-            - detected_edge_params: List of detected edge dimension parameters
+            - call_plan: The model's call plan record
+            - uses_edge_features: Whether the call plan passes edge features
             - supported_tasks: List of supported task types
             - Other metadata fields
 
@@ -1949,24 +1883,11 @@ class ModelFactory:
                 "hyperparameters": {},
             }
 
-        # Whether the model uses edge features (the Trainer passes edge_attr only then)
-        uses_edge_features, detected_edge_params = self._uses_edge_features(
-            name, hyperparameters, model_info
-        )
-        requires_edge_features = model_info.get("requires_edge_features", False)
-        model_info["uses_edge_features"] = uses_edge_features
-        model_info["detected_edge_params"] = detected_edge_params
-
-        if model_info["uses_edge_features"]:
-            configured_params = [
-                f"{p}={hyperparameters.get(p)}"
-                for p in detected_edge_params
-                if hyperparameters.get(p) is not None
-            ]
-            logger.debug(
-                f"Model '{name}' configured to use edge features "
-                f"(requires={requires_edge_features}, configured=[{', '.join(configured_params)}])"
-            )
+        # How the model is called (models/call_plan.py), recorded in its checkpoints; whether it
+        # takes edge features is read from it (checkpoint data_info, package signature)
+        plan = call_plan(model)
+        model_info["call_plan"] = plan.to_record()
+        model_info["uses_edge_features"] = plan.takes("edge_attr")
 
         # Add task_type to model_info for Trainer to use
         # This enables intelligent target selection (batch.y vs edge_label vs edge_value)
@@ -2282,74 +2203,6 @@ class ModelFactory:
             return validate_readout(value)
         except ValueError as exc:
             raise ModelValidationError(str(exc), model_name=name) from exc
-
-    def _uses_edge_features(
-        self,
-        name: str,
-        hyperparameters: dict[str, Any],
-        model_info: dict[str, Any] | None = None,
-    ) -> tuple[bool, list[str]]:
-        """Whether a model uses edge features, and its edge-dimension parameters.
-
-        It does when it requires them, or when one of its edge-dimension parameters (detected
-        from its schema) is set. The ``Trainer`` passes ``edge_attr`` to such a model only.
-        """
-        info = model_info if model_info is not None else (self.get_model_info(name) or {})
-        detected = self._detect_edge_feature_params(info.get("hyperparameters", {}))
-        configured = any(hyperparameters.get(param) is not None for param in detected)
-        return bool(info.get("requires_edge_features", False)) or configured, detected
-
-    @staticmethod
-    def _detect_edge_feature_params(hyperparameter_schema: dict[str, Any]) -> list[str]:
-        """
-        Dynamically detect edge feature dimension parameters from schema.
-
-        Scans the hyperparameter schema to find parameters that control edge
-        feature dimensions. This is done by pattern matching on parameter names
-        rather than hardcoding specific names, making it future-proof for new models.
-
-        Detection criteria:
-        - Parameter name contains 'edge' AND contains dimension keywords
-          (dim, channels, features, size)
-        - Parameter type is 'integer' (dimension parameters are integers)
-
-        Args:
-            hyperparameter_schema: Model's hyperparameter schema from metadata
-
-        Returns:
-            List of parameter names that control edge feature dimensions
-
-        Examples:
-            Detected parameters include:
-            - edge_dim (GATConv, TransformerConv)
-            - in_edge_channels (GeneralConv)
-            - edge_feature_dim (future models)
-            - num_edge_features (future models)
-        """
-        edge_dim_params = []
-
-        # Keywords that indicate dimension/size parameters
-        dimension_keywords = ("dim", "channels", "features", "size")
-
-        for param_name, param_spec in hyperparameter_schema.items():
-            param_lower = param_name.lower()
-
-            # Must contain 'edge' to be edge-related
-            if "edge" not in param_lower:
-                continue
-
-            # Must contain a dimension-related keyword
-            has_dimension_keyword = any(kw in param_lower for kw in dimension_keywords)
-            if not has_dimension_keyword:
-                continue
-
-            # Must be integer type (dimensions are integers)
-            if param_spec.get("type") != "integer":
-                continue
-
-            edge_dim_params.append(param_name)
-
-        return edge_dim_params
 
     # =========================================================================
     # PHASE 7: CUSTOM ARCHITECTURE CREATION
@@ -2849,7 +2702,6 @@ class ModelFactory:
                 task_type,
                 {**hyperparameters, "num_classes": num_classes_override},
                 sample_data,
-                self._uses_edge_features("ensemble", hyperparameters)[0],
             )
             logger.info(f"Wrapped ensemble for edge-level task: {task_type}")
 
@@ -2964,126 +2816,6 @@ class ModelFactory:
                 f"Passing {len(conv_kwargs_passed)} conv kwarg(s) through **kwargs for "
                 f"'{metadata.name}': {conv_kwargs_passed}"
             )
-
-        # =====================================================================
-        # EDGE_ATTR COMPATIBILITY CHECK FOR add_self_loops
-        # =====================================================================
-        # PyG BasicGNN models have a class attribute `supports_edge_attr` that
-        # indicates whether the model can handle multi-dimensional edge features.
-        #
-        # When add_self_loops=True is set on a model that does NOT support
-        # edge_attr (like GCN), and the data contains multi-dimensional edge_attr,
-        # the internal add_self_loops() function will crash with:
-        # "Tensors must have same number of dimensions: got 1 and 2"
-        #
-        # This happens because:
-        # - GCN uses edge_weight (1D tensor) internally, not edge_attr (2D)
-        # - add_self_loops() tries to concatenate self-loop weights with edge_attr
-        # - 1D and 2D tensors cannot be concatenated
-        #
-        # Evidence from PyG source (basic_gnn.py):
-        #     class GCN(BasicGNN):
-        #         supports_edge_attr: Final[bool] = False
-        #     class GAT(BasicGNN):
-        #         supports_edge_attr: Final[bool] = True
-        #
-        # CRITICAL: We ONLY modify add_self_loops if it was explicitly set to True
-        # in the config. We do NOT inject add_self_loops=False for models that
-        # don't have it in config because:
-        # 1. Some conv layers (like SAGEConv) don't accept add_self_loops at all
-        # 2. Injecting an unsupported parameter causes instantiation failure
-        # 3. Models without add_self_loops in config rely on runtime edge_attr
-        #    filtering in model_composer.py (which sets edge_attr=None for
-        #    models with supports_edge_attr=False)
-        #
-        # DYNAMIC: Uses model's actual supports_edge_attr attribute at runtime
-        # PRODUCTION-READY: Only modifies explicitly configured parameters
-        # FUTURE-PROOF: Works with any PyG model that follows this convention
-        # =====================================================================
-        if filtered_params.get("add_self_loops") is True and sample_data is not None:
-            # Check if data has multi-dimensional edge_attr
-            has_multidim_edge_attr = (
-                hasattr(sample_data, "edge_attr")
-                and sample_data.edge_attr is not None
-                and sample_data.edge_attr.dim() >= 2
-                and sample_data.edge_attr.size(-1) > 1
-            )
-
-            if has_multidim_edge_attr:
-                # Get model class to check supports_edge_attr
-                model_class = self.registry.get_model(metadata.name)
-
-                if model_class is not None:
-                    # Check class attribute (PyG BasicGNN convention)
-                    # Also check instance attribute for custom models
-                    supports_edge_attr = getattr(model_class, "supports_edge_attr", None)
-
-                    # Get edge_attr dimension for potential edge_dim inference
-                    edge_attr_dim = sample_data.edge_attr.size(-1)
-
-                    # =============================================================
-                    # CASE 1: Model does NOT support edge_attr (GCN, GIN)
-                    # =============================================================
-                    # These models use edge_weight (1D) internally, not edge_attr (2D).
-                    # When add_self_loops=True is explicitly configured, the internal
-                    # add_self_loops() function crashes trying to concatenate
-                    # 1D self-loop weights with 2D edge_attr.
-                    #
-                    # Action: Set add_self_loops=False to prevent crash
-                    # Note: This only applies when add_self_loops=True is in config
-                    # =============================================================
-                    if supports_edge_attr is False:
-                        filtered_params["add_self_loops"] = False
-                        logger.warning(
-                            f"Auto-disabled 'add_self_loops' for model '{metadata.name}': "
-                            f"Model has supports_edge_attr=False but data contains "
-                            f"multi-dimensional edge_attr (shape={list(sample_data.edge_attr.shape)}). "
-                            f"This prevents the 'Tensors must have same number of dimensions' error."
-                        )
-                        # Update conv_kwargs_passed if it was recorded there
-                        if "add_self_loops" in conv_kwargs_passed:
-                            conv_kwargs_passed["add_self_loops"] = False
-
-                    # =============================================================
-                    # CASE 2: Model DOES support edge_attr (GAT, GATv2, PNA, etc.)
-                    #         BUT edge_dim is NOT configured
-                    # =============================================================
-                    # These models CAN handle edge_attr, but when add_self_loops=True,
-                    # they need to know the edge feature dimensionality (edge_dim) to
-                    # properly create self-loop edge features using fill_value.
-                    #
-                    # From PyG GATConv docs:
-                    #   edge_dim (int, optional): Edge feature dimensionality
-                    #       (in case there are any). (default: None)
-                    #   fill_value: The way to generate edge features of self-loops
-                    #       (in case edge_dim != None)
-                    #
-                    # If edge_dim is None (default) and edge_attr is passed, the
-                    # add_self_loops() utility crashes with dimension mismatch error.
-                    #
-                    # Note: Since outer condition requires add_self_loops=True explicitly,
-                    # we only reach here when add_self_loops was explicitly configured.
-                    #
-                    # Action: Disable add_self_loops (safer than auto-setting edge_dim
-                    #         which could have unintended effects on model architecture)
-                    # =============================================================
-                    elif supports_edge_attr is True:
-                        # Check if edge_dim is configured in filtered_params
-                        edge_dim_configured = filtered_params.get("edge_dim") is not None
-
-                        if not edge_dim_configured:
-                            filtered_params["add_self_loops"] = False
-                            logger.warning(
-                                f"Auto-disabled 'add_self_loops' for model '{metadata.name}': "
-                                f"Model has supports_edge_attr=True but 'edge_dim' is not configured. "
-                                f"Data contains multi-dimensional edge_attr (shape={list(sample_data.edge_attr.shape)}). "
-                                f"When using edge_attr with add_self_loops=True, edge_dim must be set "
-                                f"to specify how to generate self-loop edge features. "
-                                f"To enable add_self_loops, set edge_dim={edge_attr_dim} in model hyperparameters."
-                            )
-                            # Update conv_kwargs_passed if it was recorded there
-                            if "add_self_loops" in conv_kwargs_passed:
-                                conv_kwargs_passed["add_self_loops"] = False
 
         processed = filtered_params
 

@@ -39,6 +39,7 @@ import torch
 import torch.nn as nn
 
 # Import the module under test
+from milia_pipeline.models.call_plan import CallPlan, attach_call_plan
 from milia_pipeline.models.post_training.inference.model_loader import (
     ModelLoader,
     load_model,
@@ -1608,15 +1609,18 @@ class TestEdgeCases:
 
         mock_model = MagicMock(spec=nn.Module)
         mock_model.eval.return_value = mock_model
+        plan = CallPlan(("x", "edge_index", "edge_attr", "batch"))
+        attach_call_plan(mock_model, plan)
 
-        recreated_info = {"uses_edge_features": True}
+        recreated_info = {"uses_edge_features": True, "call_plan": plan.to_record()}
         mock_factory = MagicMock()
         mock_factory.create_model_with_info.return_value = (mock_model, recreated_info)
         mock_get_factory.return_value = mock_factory
 
         model, model_info = ModelLoader.load_from_checkpoint("test.pt", working_root_dir=tmp_path)
 
-        # Should use recreated info when saved is missing
+        # Without a saved record, the rebuilt model's plan applies
+        assert model_info["call_plan"] == plan.to_record()
         assert model_info["uses_edge_features"] is True
 
     @patch("milia_pipeline.models.post_training.inference.model_loader.CheckpointManager")

@@ -19,7 +19,6 @@ from pydantic import ValidationError
 from torch import nn
 from torch_geometric.data import Batch, Data
 from torch_geometric.loader import DataLoader
-from torch_geometric.nn import global_mean_pool
 
 from milia_pipeline.exceptions import DeploymentError
 from milia_pipeline.models.capabilities import (
@@ -310,22 +309,22 @@ def test_the_result_rejects_an_unknown_field():
 
 # --- a model error after the representation site ran --------------------------------------------
 class _Picky(nn.Module):
-    """Runs its representation site, then refuses the call with ``TypeError``."""
+    """Runs its representation site, then raises."""
 
     def __init__(self):
         super().__init__()
         self.inner = nn.Linear(9, 4)
         self.head = nn.Linear(4, 2)
+        self.calls = 0
 
-    def forward(self, x, edge_index, batch=None, **kwargs):
-        hidden = self.inner(x)
-        if "batch_size" in kwargs:
-            raise TypeError("unexpected batch_size")
-        return self.head(global_mean_pool(hidden, batch))
+    def forward(self, x, edge_index, batch=None):
+        self.calls += 1
+        self.inner(x)
+        raise RuntimeError("failed after its representation")
 
 
 def test_an_error_after_the_site_ran_propagates_after_one_call(tmp_path):
-    """The Predictor calls the model once: its error surfaces, no second convention is tried."""
+    """The Predictor calls the model once, as its plan says: its error surfaces unchanged."""
     model = _Picky().eval()
     attach_capabilities(
         model,
@@ -336,8 +335,9 @@ def test_an_error_after_the_site_ran_propagates_after_one_call(tmp_path):
     )
     batch = Batch.from_data_list(_graphs(4, 5))
     predictor = _predictor(tmp_path, model, "graph_regression", None)
-    with pytest.raises(TypeError, match="unexpected batch_size"):
+    with pytest.raises(RuntimeError, match="failed after its representation"):
         predictor._run(batch, representation=True)
+    assert model.calls == 1
 
 
 # --- concurrency ---------------------------------------------------------------------------------

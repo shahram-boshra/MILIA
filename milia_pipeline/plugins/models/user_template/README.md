@@ -38,6 +38,17 @@ Scaffold for adding your own **model** plugin, symmetric with
 - `forward(x, edge_index, batch=None)` (`edge_attr` may follow `edge_index`), or
   `forward(z, pos, batch=None)` for 3D models, returning one row per node
   (`[num_nodes, out_channels]`). For graph-level tasks the factory pools the rows per graph.
+- MILIA calls every model by keyword, once, with the inputs of its call plan
+  (`milia_pipeline.models.call_plan`), resolved when the model is built: `z` and `pos` for a
+  model whose capabilities declare `requires_positions`, else `x`, `edge_index` when it reads
+  the edges (`uses_graph_structure`), `edge_attr` when it takes edge features as built
+  (`accepts_edge_attr`; undeclared, read from the forward: a `supports_edge_attr` class
+  attribute, else an `edge_attr` parameter), and `batch` when the forward names it. Data
+  without an input the plan names is refused before the call. A model that composes others
+  declares its own plan with a `milia_call_plan(self)` method returning a `CallPlan`; a model
+  whose primary output comes from another method (as PyG's autoencoders' `encode`) registers
+  an `EntryPoint` (`call_plan.register_entry_point`). The plan is recorded in checkpoints and
+  must match the rebuilt model's when one is loaded.
 - A model that returns something else declares it with a `milia_capabilities(cls,
   hyperparameters)` classmethod returning `milia_pipeline.models.capabilities.ModelCapabilities`:
   for example one row per graph (`OutputSpec("property", "graph", "property")`, graph tasks

@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 import torch
 from torch import nn
-from torch_geometric.data import Batch, Data
+from torch_geometric.data import Data
 from torch_geometric.loader import DataLoader
 from torch_geometric.nn import global_mean_pool
 
@@ -41,7 +41,6 @@ from milia_pipeline.models.post_training.applicability_domain import (
     unavailable_record,
 )
 from milia_pipeline.models.representation import (
-    RepresentationUnavailableError,
     recording_representation,
 )
 from milia_pipeline.models.training.callbacks import ModelCheckpoint
@@ -503,29 +502,21 @@ def test_without_a_run_record_the_seed_is_the_default(tmp_path):
     assert record["sampling_seed"] == derive_sampling_seed(0)
 
 
-# --- forward conventions -----------------------------------------------------------------------------
-class _Variadic(nn.Module):
-    """A wrapper whose signature cannot be introspected: the positional convention runs the
-    representation site and then raises ``TypeError``; the batch-object one fits."""
+# --- one call per forward pass ------------------------------------------------------------------
+class _Pooled(nn.Module):
+    """A graph model whose representation site is its node layer."""
 
     def __init__(self):
         super().__init__()
         self.inner = nn.Linear(9, 4)
         self.head = nn.Linear(4, 2)
 
-    def forward(self, *args, **kwargs):
-        if not args:
-            raise TypeError("missing the input")
-        data = args[0]
-        x = data.x if isinstance(data, Batch | Data) else data
-        hidden = self.inner(x)
-        if not isinstance(data, Batch | Data):
-            raise TypeError("takes the batch object")
-        return self.head(global_mean_pool(hidden, data.batch))
+    def forward(self, x, edge_index, batch=None):
+        return self.head(global_mean_pool(self.inner(x), batch))
 
 
-def _variadic():
-    model = _Variadic()
+def test_the_representation_is_taken_from_the_one_planned_call(tmp_path):
+    model = _Pooled()
     attach_capabilities(
         model,
         ModelCapabilities(
@@ -533,20 +524,16 @@ def _variadic():
             representation=RepresentationSpec("inner", "output", "node"),
         ),
     )
-    return model.eval()
-
-
-def test_a_convention_that_fails_after_the_site_ran_does_not_count(tmp_path):
-    model = _variadic()
+    model.eval()
     trainer = _trainer(tmp_path, model)
     batch = next(iter(DataLoader(_graphs(4, 5), batch_size=4)))
+    resets = []
     with recording_representation(model) as recorder, torch.no_grad():
-        trainer._forward_pass(batch, model=recorder.model, before_call=recorder.reset)
+        trainer._forward_pass(
+            batch, model=recorder.model, before_call=lambda: (resets.append(1), recorder.reset())
+        )
         (block,) = recorder.take()
-        assert block.values.shape == (batch.num_nodes, 4)
-        trainer._forward_pass(batch, model=recorder.model)  # without the reset
-        with pytest.raises(RepresentationUnavailableError, match="ran 2 times"):
-            recorder.take()
+        assert block.values.shape == (batch.num_nodes, 4) and resets == [1]
 
 
 def test_a_failing_forward_in_the_domain_pass_is_a_training_error(tmp_path):

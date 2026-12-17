@@ -13,6 +13,7 @@ import pytest
 import torch
 from torch.export import Dim
 from torch_geometric.data import Batch, Data
+from torch_geometric.nn.models import GCN
 
 from milia_pipeline.models._graph_output import produces_graph_output
 from milia_pipeline.models.factory.model_factory import GraphLevelModelWrapper, ModelFactory
@@ -58,7 +59,7 @@ def _ensemble(strategy: str = "parallel", task_type: str = "graph_regression"):
 
 class TestDeclarations:
     def test_wrapper_declares_graph_output_for_graph_tasks_only(self):
-        inner = torch.nn.Linear(8, 2)
+        inner = GCN(8, 16, num_layers=2, out_channels=2)
         assert GraphLevelModelWrapper(inner, task_type="graph_regression").produces_graph_output
         assert not GraphLevelModelWrapper(inner, task_type="node_regression").produces_graph_output
 

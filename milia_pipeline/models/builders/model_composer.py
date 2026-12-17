@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 # Import exceptions
 from milia_pipeline.exceptions import ModelError
 from milia_pipeline.models._graph_output import produces_graph_output
-from milia_pipeline.models.capabilities import attached_capabilities, select_primary_output
+from milia_pipeline.models.call_plan import CallPlan, call_plan, combined_inputs
 from milia_pipeline.models.output_width import (
     built_out_channels,
     output_width,
@@ -748,9 +748,6 @@ class ParallelEnsemble(nn.Module):
         Input → [Model1, Model2, ..., ModelN] → Fusion → Output
     """
 
-    # PA-1d: forward accepts `num_graphs=` (consumed here, never passed to members).
-    accepts_num_graphs = True
-
     def __init__(
         self,
         models: list[nn.Module],
@@ -790,6 +787,8 @@ class ParallelEnsemble(nn.Module):
 
         # Store models as ModuleList for proper parameter registration
         self.models = nn.ModuleList(models)
+        # How each member is called, resolved once from its declarations
+        self.resolve_call_plans()
 
         # Store weights as buffer (not trainable by default)
         self.register_buffer("weights", torch.tensor(weights, dtype=torch.float32))
@@ -897,369 +896,29 @@ class ParallelEnsemble(nn.Module):
         """
         return _global_pool(x, batch, pooling_method, size)
 
-    def _get_innermost_model(self, model: nn.Module) -> nn.Module:
-        """
-        Recursively unwrap model wrappers to find the innermost PyG model.
+    def resolve_call_plans(self) -> None:
+        """Resolve each member's call plan (at construction; again by
+        ``call_plan.refresh_call_plans`` when a member's capabilities change)."""
+        self.member_plans = tuple(call_plan(member) for member in self.models)
 
-        DYNAMIC: Handles arbitrary nesting of wrappers
-        PRODUCTION-READY: Prevents infinite loops with max depth
-        FUTURE-PROOF: Works with any wrapper pattern using 'model' attribute
-
-        Args:
-            model: The model to unwrap (may be wrapped multiple times)
-
-        Returns:
-            The innermost model (actual PyG model like GCN, GAT, etc.)
-        """
-        current = model
-        max_depth = 10  # Prevent infinite loops
-        depth = 0
-
-        while depth < max_depth:
-            if hasattr(current, "model") and current.model is not current:
-                current = current.model
-                depth += 1
-            else:
-                break
-
-        return current
-
-    def _model_supports_edge_attr(self, model: nn.Module) -> bool:
-        """
-        Check if a model supports multi-dimensional edge attributes (edge_attr).
-
-        PyG BasicGNN models (GCN, GAT, GraphSAGE, GIN, etc.) have class-level
-        attributes `supports_edge_attr` and `supports_edge_weight` that indicate
-        their edge feature capabilities:
-
-        - GCN: supports_edge_attr=False, supports_edge_weight=True (1D only)
-        - GAT: supports_edge_attr=True, supports_edge_weight=False (multi-dim OK)
-        - GraphSAGE: supports_edge_attr=False, supports_edge_weight=False
-        - GIN: supports_edge_attr=False, supports_edge_weight=False
-        - PNA: supports_edge_attr=True, supports_edge_weight=False
-
-        DYNAMIC: Checks actual class attribute from PyG model at runtime
-        PRODUCTION-READY: Recursively unwraps wrappers to find actual PyG model
-        FUTURE-PROOF: Works with any PyG model following the BasicGNN convention
-
-        Evidence from PyG source (basic_gnn.py):
-            class GCN(BasicGNN):
-                supports_edge_attr: Final[bool] = False
-            class GAT(BasicGNN):
-                supports_edge_attr: Final[bool] = True
-
-        Args:
-            model: The model to check (may be wrapped)
-
-        Returns:
-            True if model supports multi-dimensional edge_attr, False if not,
-            True as default if attribute not found (safer to try than fail)
-        """
-        # Recursively unwrap to find the actual PyG model
-        inner_model = self._get_innermost_model(model)
-
-        # How the member was built decides (PNA/GAT use edge_attr only with edge_dim); the
-        # class attribute below says only what the class can do.
-        built = attached_capabilities(inner_model)
-        if built is not None:
-            return built.accepts_edge_attr
-
-        # Check class attribute (PyG BasicGNN convention)
-        # Also check instance attribute for custom models
-        supports = getattr(inner_model, "supports_edge_attr", None)
-
-        # Also check the class itself (not just instance)
-        if supports is None:
-            supports = getattr(type(inner_model), "supports_edge_attr", None)
-
-        if supports is not None:
-            return bool(supports)
-
-        # If attribute not found, be conservative:
-        # - If model name suggests it doesn't support edge_attr, return False
-        # - Otherwise return True (safer to try)
-        model_name = type(inner_model).__name__.upper()
-
-        # Models known to NOT support multi-dimensional edge_attr
-        # (they use edge_weight which is 1D, causing dimension mismatch with 2D edge_attr)
-        non_edge_attr_models = {"GCN", "GRAPHSAGE", "SAGE", "GIN"}
-
-        if model_name in non_edge_attr_models:
-            logger.debug(
-                f"Model {type(inner_model).__name__} lacks supports_edge_attr attribute, "
-                f"but is known to not support multi-dimensional edge_attr"
-            )
-            return False
-
-        # Default to True for unknown models (let them handle it)
-        return True
-
-    def _call_model_with_signature(
-        self,
-        model: nn.Module,
-        x: torch.Tensor,
-        edge_index: torch.Tensor | None,
-        edge_attr: torch.Tensor | None,
-        batch: torch.Tensor | None,
-        edge_label_index: torch.Tensor | None,
-        **kwargs,
-    ) -> torch.Tensor:
-        """
-        Call a model with appropriate arguments based on its forward signature.
-
-        This method enables heterogeneous ensembles containing both standard GNN
-        models (GCN, GAT, GraphSAGE) and 3D equivariant models (SchNet, DimeNet).
-
-        DYNAMIC: Introspects model.forward() signature at runtime
-        PRODUCTION-READY: Handles wrapper models (GraphLevelModelWrapper)
-        FUTURE-PROOF: Works with any model forward signature
-
-        Args:
-            model: The model to call
-            x: Node features [num_nodes, in_channels]
-            edge_index: Edge indices [2, num_edges]
-            edge_attr: Edge attributes [num_edges, edge_dim] (optional)
-            batch: Batch assignment [num_nodes] (optional)
-            edge_label_index: Edge pairs for link prediction (optional)
-            **kwargs: Additional arguments (may contain z, pos for 3D models)
-
-        Returns:
-            Model output tensor
-
-        Supports:
-            - Standard GNN: forward(x, edge_index, batch)
-            - Edge feature GNN: forward(x, edge_index, edge_attr, batch)
-            - 3D models: forward(z, pos, batch)
-            - Wrapped models: Unwraps to check inner model signature
-        """
-        import inspect
-
-        # Get the actual model (unwrap wrapper if needed) for signature introspection
-        inner_model = self._get_innermost_model(model)
-
-        # Log entry with edge_attr status (DEBUG level for production)
-        logger.debug(
-            f"[DIAGNOSTIC] _call_model_with_signature: model={type(inner_model).__name__}, "
-            f"edge_attr={'None' if edge_attr is None else f'shape={list(edge_attr.shape)}'}"
+    def milia_call_plan(self) -> CallPlan:
+        """Every member's inputs, plus ``batch`` and ``num_graphs``, which pool per graph."""
+        return CallPlan(
+            combined_inputs(*(plan.inputs for plan in self.member_plans), ("batch", "num_graphs")),
+            network=type(self).__name__,
         )
 
-        # ================================================================
-        # EDGE FEATURE COMPATIBILITY CHECK
-        # ================================================================
-        # PyG BasicGNN models have class attributes indicating edge support:
-        # - supports_edge_weight (bool): 1D scalar edge weights
-        # - supports_edge_attr (bool): Multi-dimensional edge features
-        #
-        # GCN: supports_edge_weight=True, supports_edge_attr=False
-        # GAT: supports_edge_weight=False, supports_edge_attr=True
-        # GraphSAGE: supports_edge_weight=False, supports_edge_attr=False
-        #
-        # Passing edge_attr to models that don't support it causes:
-        # "Tensors must have same number of dimensions: got 1 and 2"
-        # when add_self_loops tries to concatenate incompatible tensors.
-        #
-        # DYNAMIC: Checks model's actual supports_edge_attr attribute recursively
-        # PRODUCTION-READY: Prevents runtime dimension mismatch errors
-        # FUTURE-PROOF: Works with any PyG model following this convention
-        # ================================================================
-
-        # Check if edge_attr is multi-dimensional (2D tensor with features)
-        edge_attr_is_multidim = (
-            edge_attr is not None and edge_attr.dim() >= 2 and edge_attr.size(-1) > 1
-        )
-
-        # Check model compatibility with multi-dimensional edge_attr
-        if edge_attr_is_multidim:
-            model_supports = self._model_supports_edge_attr(model)
-            if not model_supports:
-                logger.info(
-                    f"Model {type(inner_model).__name__} does not support multi-dimensional "
-                    f"edge_attr (shape={list(edge_attr.shape)}). Skipping edge_attr to avoid "
-                    f"dimension mismatch error in add_self_loops."
-                )
-                edge_attr = None  # Clear edge_attr for this model
-
-        # Get forward signature parameters
-        try:
-            sig = inspect.signature(inner_model.forward)
-            param_names = [name for name in sig.parameters if name != "self"]
-        except Exception:
-            param_names = []
-
-        # Check if this is a 3D model (uses z, pos instead of x, edge_index)
-        is_3d_model = "z" in param_names and "pos" in param_names
-
-        if is_3d_model:
-            # 3D model signature: forward(z, pos, batch)
-            z = kwargs.get("z")
-            pos = kwargs.get("pos")
-
-            if z is None or pos is None:
-                raise ValueError(
-                    f"3D model {type(inner_model).__name__} requires 'z' and 'pos' "
-                    f"in kwargs, but got z={z is not None}, pos={pos is not None}. "
-                    f"Ensure batch data contains atomic numbers (z) and positions (pos)."
-                )
-
-            # Call with 3D signature
-            # A model may return several outputs (ViSNet: energy, forces); keep the declared primary
-            return select_primary_output(inner_model, model(z=z, pos=pos, batch=batch))
-
-        # ================================================================
-        # STANDARD GNN SIGNATURE - TRY MULTIPLE STRATEGIES
-        # ================================================================
-        # Try strategies in order, catching both TypeError (signature mismatch)
-        # and RuntimeError (dimension mismatch from add_self_loops).
-        # On RuntimeError with edge_attr, retry without edge_attr.
-        # ================================================================
-
-        # Strategy 1: Full signature with edge_label_index (edge-level tasks)
-        if edge_label_index is not None:
-            try:
-                if edge_attr is not None and batch is not None:
-                    result = model(
-                        x,
-                        edge_index,
-                        edge_attr=edge_attr,
-                        batch=batch,
-                        edge_label_index=edge_label_index,
-                    )
-                elif batch is not None:
-                    result = model(x, edge_index, batch=batch, edge_label_index=edge_label_index)
-                else:
-                    result = model(x, edge_index, edge_label_index=edge_label_index)
-                # Tuple output: the declared primary output (capabilities); undeclared tuples raise
-                if isinstance(result, tuple):
-                    result = select_primary_output(inner_model, result)
-                return result
-            except TypeError:
-                pass  # Fall through to next strategy
-            except RuntimeError as e:
-                # Handle dimension mismatch from add_self_loops
-                if "same number of dimensions" in str(e) and edge_attr is not None:
-                    logger.warning(
-                        f"RuntimeError with edge_attr (likely add_self_loops dimension mismatch): {e}. "
-                        f"Retrying without edge_attr."
-                    )
-                    edge_attr = None  # Clear edge_attr and retry
-                else:
-                    raise  # Re-raise other RuntimeErrors
-
-        # =================================================================
-        # FIX 30: AUTOENCODER ENCODE() METHOD SUPPORT
-        # =================================================================
-        # GAE/VGAE models have an encode() method that should be used instead
-        # of direct forward() calls. The reason:
-        # - GAE.forward() returns self.encoder(*args) directly
-        # - VGAE.forward() also returns self.encoder(*args) directly (tuple!)
-        # - VGAE.encode() performs reparameterization and returns a tensor
-        #
-        # For ensembles containing autoencoder models, we need to call
-        # encode() to get proper tensor outputs instead of tuples.
-        #
-        # DYNAMIC: Uses hasattr() to detect encode() at runtime
-        # PRODUCTION-READY: Works with GAE (tensor) and VGAE (tuple)
-        # FUTURE-PROOF: Works with any autoencoder following PyG pattern
-        # =================================================================
-        use_encode_method = hasattr(model, "encode") and callable(model.encode)
-
-        # Strategy 2: Standard signature with optional edge_attr
-        # CRITICAL: PyG BasicGNN.forward() signature is:
-        #   forward(x, edge_index, edge_weight=None, edge_attr=None, batch=None, ...)
-        # We MUST use keyword arguments for edge_attr and batch to avoid
-        # positional argument mismatch (edge_attr going to edge_weight position)
-        try:
-            # Log which Strategy 2 variant is used (DEBUG level for production)
-            if edge_attr is not None and batch is not None:
-                logger.debug(
-                    "[DIAGNOSTIC] Strategy 2a: model(x, edge_index, edge_attr=edge_attr, batch=batch)"
-                )
-                if use_encode_method:
-                    result = model.encode(x, edge_index, edge_attr=edge_attr, batch=batch)
-                else:
-                    result = model(x, edge_index, edge_attr=edge_attr, batch=batch)
-            elif batch is not None:
-                logger.debug("[DIAGNOSTIC] Strategy 2b: model(x, edge_index, batch=batch)")
-                if use_encode_method:
-                    result = model.encode(x, edge_index, batch=batch)
-                else:
-                    result = model(x, edge_index, batch=batch)
-            elif edge_attr is not None:
-                logger.debug("[DIAGNOSTIC] Strategy 2c: model(x, edge_index, edge_attr=edge_attr)")
-                if use_encode_method:
-                    result = model.encode(x, edge_index, edge_attr=edge_attr)
-                else:
-                    result = model(x, edge_index, edge_attr=edge_attr)
-            else:
-                logger.debug("[DIAGNOSTIC] Strategy 2d: model(x, edge_index)")
-                result = model.encode(x, edge_index) if use_encode_method else model(x, edge_index)
-            # Tuple output: the declared primary output (capabilities); undeclared tuples raise
-            if isinstance(result, tuple):
-                logger.debug(
-                    "[DIAGNOSTIC] Strategy 2: Got tuple output, selecting the declared primary output"
-                )
-                result = select_primary_output(inner_model, result)
-            return result
-        except TypeError as te:
-            logger.debug(f"[DIAGNOSTIC] Strategy 2 TypeError: {te}")
-            pass  # Fall through to next strategy
-        except RuntimeError as e:
-            # Log RuntimeError details (DEBUG for traceback, WARNING for recovery message)
-            import traceback
-
-            logger.debug(f"[DIAGNOSTIC] Strategy 2 RuntimeError: {e}")
-            logger.debug(f"[DIAGNOSTIC] edge_attr is None: {edge_attr is None}")
-            logger.debug(f"[DIAGNOSTIC] Full traceback:\n{traceback.format_exc()}")
-            # Handle dimension mismatch from add_self_loops
-            if "same number of dimensions" in str(e) and edge_attr is not None:
-                logger.warning(
-                    f"RuntimeError with edge_attr (likely add_self_loops dimension mismatch): {e}. "
-                    f"Retrying without edge_attr."
-                )
-                edge_attr = None  # Clear edge_attr and retry without it
-            else:
-                raise  # Re-raise other RuntimeErrors
-
-        # Strategy 3: Simple signature without edge_attr
-        try:
-            if batch is not None:
-                if use_encode_method:
-                    result = model.encode(x, edge_index, batch=batch)
-                else:
-                    result = model(x, edge_index, batch=batch)
-            else:
-                result = model.encode(x, edge_index) if use_encode_method else model(x, edge_index)
-            # Tuple output: the declared primary output (capabilities); undeclared tuples raise
-            if isinstance(result, tuple):
-                result = select_primary_output(inner_model, result)
-            return result
-        except TypeError:
-            pass  # Fall through to final fallback
-
-        # Strategy 4: Minimal signature
-        try:
-            result = model.encode(x, edge_index) if use_encode_method else model(x, edge_index)
-            # Tuple output: the declared primary output (capabilities); undeclared tuples raise
-            if isinstance(result, tuple):
-                result = select_primary_output(inner_model, result)
-            return result
-        except TypeError:
-            # Final fallback
-            result = model.encode(x) if use_encode_method else model(x)
-            # Tuple output: the declared primary output (capabilities); undeclared tuples raise
-            if isinstance(result, tuple):
-                result = select_primary_output(inner_model, result)
-            return result
-
-    # -------
     def forward(
         self,
-        x: torch.Tensor,
+        x: torch.Tensor | None = None,
         edge_index: torch.Tensor | None = None,
         edge_attr: torch.Tensor | None = None,
         batch: torch.Tensor | None = None,
+        *,
+        z: torch.Tensor | None = None,
+        pos: torch.Tensor | None = None,
+        num_graphs: int | None = None,
         edge_label_index: torch.Tensor | None = None,
-        **kwargs,
     ) -> torch.Tensor:
         """
         Forward pass through parallel ensemble.
@@ -1284,9 +943,9 @@ class ParallelEnsemble(nn.Module):
             edge_label_index: Edge pairs to predict [2, num_edge_pairs] (optional).
                              Required for link_prediction tasks. If None for
                              edge_regression, uses edge_index.
-            **kwargs: Additional arguments passed to models
-                - pooling_method: str, pooling for graph-level tasks
-                                  ('mean', 'max', 'add'). Default: 'mean'
+            z: Atomic numbers, for members that require positions
+            pos: Atomic positions, for members that require positions
+            num_graphs: Number of graphs in the batch (a collated batch's Python int)
 
         Returns:
             Aggregated predictions:
@@ -1294,92 +953,30 @@ class ParallelEnsemble(nn.Module):
             - Graph-level tasks: [num_graphs, out_channels]
             - Edge-level tasks: [num_edges] or [num_edge_pairs]
         """
-        # PA-1d: graph count (never forwarded to members) — explicit kwarg, else a collated Batch's
-        # `num_graphs` (a Python int), read before `x` is replaced by its tensors.
-        num_graphs = kwargs.pop("num_graphs", None)
-        if num_graphs is None and hasattr(x, "num_graphs") and hasattr(x, "edge_index"):
-            num_graphs = x.num_graphs
-        # ================================================================
-        # DATABATCH DETECTION AND EXTRACTION (Fix 26)
-        # ================================================================
-        # When trainer calls model(batch), the DataBatch object is passed
-        # as the first positional argument 'x'. We need to detect this and
-        # extract the actual tensors from the batch object.
-        #
-        # DYNAMIC: Checks if x is a Data/Batch object at runtime
-        # PRODUCTION-READY: Handles both direct tensor calls and batch object calls
-        # FUTURE-PROOF: Works with any PyG Data/Batch object structure
-        # ================================================================
-        if hasattr(x, "x") and hasattr(x, "edge_index"):
-            # x is actually a DataBatch object, extract tensors
-            data_batch = x
-            x = data_batch.x
-            edge_index = getattr(data_batch, "edge_index", edge_index)
-            edge_attr = getattr(data_batch, "edge_attr", edge_attr)
-            batch = getattr(data_batch, "batch", batch)
-            edge_label_index = getattr(data_batch, "edge_label_index", edge_label_index)
-
-            # Extract 3D model data (z, pos) if present and not already in kwargs
-            if "z" not in kwargs and hasattr(data_batch, "z"):
-                kwargs["z"] = data_batch.z
-            if "pos" not in kwargs and hasattr(data_batch, "pos"):
-                kwargs["pos"] = data_batch.pos
-
-            logger.debug(
-                f"[ParallelEnsemble] Extracted tensors from DataBatch: "
-                f"x={x.shape if x is not None else None}, "
-                f"edge_index={edge_index.shape if edge_index is not None else None}, "
-                f"batch={batch.shape if batch is not None else None}"
-            )
-
+        inputs = {
+            "x": x,
+            "z": z,
+            "pos": pos,
+            "edge_index": edge_index,
+            "edge_attr": edge_attr,
+            "batch": batch,
+            "edge_label_index": edge_label_index,
+        }
         # Determine if graph-level output is needed: pool per graph only when this
         # ensemble produces the task output (readout)
         is_graph_task = self.readout and self._is_graph_level_task()
 
-        # Extract pooling method from kwargs (don't pass to _call_model_with_signature)
-        pooling_method = kwargs.pop("pooling_method", self.pooling_method)
-
         # Number of graphs for shape validation — without a device sync (PA-1d / F19)
         num_graphs = _resolve_num_graphs(num_graphs, batch)
 
-        # Collect predictions from all models
+        # Each member gets the inputs its call plan names, by keyword
         predictions = []
-
-        for i, model in enumerate(self.models):
-            # Log which model is being called and edge_attr status (DEBUG level for production)
-            inner = self._get_innermost_model(model)
-            logger.debug(
-                f"[DIAGNOSTIC] Calling model {i}: {type(inner).__name__}, edge_attr={'None' if edge_attr is None else f'shape={list(edge_attr.shape)}'}"
-            )
-
-            try:
-                # Use signature-aware model calling for heterogeneous ensembles
-                # This handles both standard GNN and 3D models (SchNet, DimeNet)
-                pred = self._call_model_with_signature(
-                    model=model,
-                    x=x,
-                    edge_index=edge_index,
-                    edge_attr=edge_attr,
-                    batch=batch,
-                    edge_label_index=edge_label_index,
-                    **kwargs,
-                )
-                logger.debug(f"[DIAGNOSTIC] Model {i} ({type(inner).__name__}) forward SUCCEEDED")
-            except Exception as e:
-                # Log full error with traceback (ERROR for message, DEBUG for traceback)
-                import traceback
-
-                logger.error(f"Model {i} ({type(inner).__name__}) forward FAILED: {e}")
-                logger.debug(f"[DIAGNOSTIC] Full traceback:\n{traceback.format_exc()}")
-                raise
-                raise
-
+        for model, plan in zip(self.models, self.member_plans, strict=True):
+            pred = plan.call(model, inputs)
             # For graph-level tasks: apply pooling if output is node-level
             if is_graph_task and _needs_graph_pooling(pred.size(0), num_graphs, batch, model):
-                pred = self._apply_global_pooling(pred, batch, pooling_method, size=num_graphs)
-
+                pred = self._apply_global_pooling(pred, batch, self.pooling_method, size=num_graphs)
             predictions.append(pred)
-            # -------
 
         # ================================================================
         # OUTPUT DIMENSION ALIGNMENT (Fix 26b)
@@ -1518,9 +1115,6 @@ class SequentialStack(nn.Module):
     models require atomic numbers (z) and 3D coordinates (pos).
     """
 
-    # PA-1d: forward accepts `num_graphs=` (consumed here, never passed to members).
-    accepts_num_graphs = True
-
     def __init__(
         self,
         models: list[nn.Module],
@@ -1544,6 +1138,8 @@ class SequentialStack(nn.Module):
         self.task_type = task_type
         self.pooling_method = validate_readout(pooling_method)
         self.models = nn.ModuleList(models)
+        # How each stage is called, resolved once from its declarations
+        self.resolve_call_plans()
         # The stack outputs what its last stage outputs
         last = models[-1] if models else None
         record_output_width(
@@ -1601,357 +1197,31 @@ class SequentialStack(nn.Module):
         """
         return _global_pool(x, batch, pooling_method, size)
 
-    def _get_innermost_model(self, model: nn.Module) -> nn.Module:
-        """
-        Recursively unwrap model wrappers to find the innermost PyG model.
+    def resolve_call_plans(self) -> None:
+        """Resolve each stage's call plan (at construction; again by
+        ``call_plan.refresh_call_plans`` when a stage's capabilities change)."""
+        self.member_plans = tuple(call_plan(member) for member in self.models)
 
-        DYNAMIC: Handles arbitrary nesting of wrappers
-        PRODUCTION-READY: Prevents infinite loops with max depth
-        FUTURE-PROOF: Works with any wrapper pattern using 'model' attribute
-
-        Args:
-            model: The model to unwrap (may be wrapped multiple times)
-
-        Returns:
-            The innermost model (actual PyG model like GCN, GAT, SchNet, etc.)
-        """
-        current = model
-        max_depth = 10  # Prevent infinite loops
-        depth = 0
-
-        while depth < max_depth:
-            if hasattr(current, "model") and current.model is not current:
-                current = current.model
-                depth += 1
-            else:
-                break
-
-        return current
-
-    def _model_supports_edge_attr(self, model: nn.Module) -> bool:
-        """
-        Check if a model supports multi-dimensional edge attributes (edge_attr).
-
-        PyG BasicGNN models (GCN, GAT, GraphSAGE, GIN, etc.) have class-level
-        attributes `supports_edge_attr` and `supports_edge_weight` that indicate
-        their edge feature capabilities:
-
-        - GCN: supports_edge_attr=False, supports_edge_weight=True (1D only)
-        - GAT: supports_edge_attr=True, supports_edge_weight=False (multi-dim OK)
-        - GraphSAGE: supports_edge_attr=False, supports_edge_weight=False
-        - GIN: supports_edge_attr=False, supports_edge_weight=False
-        - PNA: supports_edge_attr=True, supports_edge_weight=False
-
-        DYNAMIC: Checks actual class attribute from PyG model at runtime
-        PRODUCTION-READY: Recursively unwraps wrappers to find actual PyG model
-        FUTURE-PROOF: Works with any PyG model following the BasicGNN convention
-
-        Args:
-            model: The model to check (may be wrapped)
-
-        Returns:
-            True if model supports multi-dimensional edge_attr, False if not,
-            True as default if attribute not found (safer to try than fail)
-        """
-        # Recursively unwrap to find the actual PyG model
-        inner_model = self._get_innermost_model(model)
-
-        # How the member was built decides (PNA/GAT use edge_attr only with edge_dim); the
-        # class attribute below says only what the class can do.
-        built = attached_capabilities(inner_model)
-        if built is not None:
-            return built.accepts_edge_attr
-
-        # Check class attribute (PyG BasicGNN convention)
-        # Also check instance attribute for custom models
-        supports = getattr(inner_model, "supports_edge_attr", None)
-
-        # Also check the class itself (not just instance)
-        if supports is None:
-            supports = getattr(type(inner_model), "supports_edge_attr", None)
-
-        if supports is not None:
-            return bool(supports)
-
-        # If attribute not found, be conservative:
-        # - If model name suggests it doesn't support edge_attr, return False
-        # - Otherwise return True (safer to try)
-        model_name = type(inner_model).__name__.upper()
-
-        # Models known to NOT support multi-dimensional edge_attr
-        non_edge_attr_models = {"GCN", "GRAPHSAGE", "SAGE", "GIN"}
-
-        if model_name in non_edge_attr_models:
-            logger.debug(
-                f"Model {type(inner_model).__name__} lacks supports_edge_attr attribute, "
-                f"but is known to not support multi-dimensional edge_attr"
-            )
-            return False
-
-        # Default to True for unknown models (let them handle it)
-        return True
-
-    def _is_3d_model(self, model: nn.Module) -> bool:
-        """
-        Check if a model is a 3D equivariant model (uses z, pos instead of x, edge_index).
-
-        3D models like SchNet, DimeNet, DimeNetPlusPlus use atomic numbers (z) and
-        3D coordinates (pos) rather than node features (x) and edge structure.
-
-        DYNAMIC: Introspects model.forward() signature at runtime
-        PRODUCTION-READY: Handles wrapped models by unwrapping first
-        FUTURE-PROOF: Works with any model by checking parameter names
-
-        Args:
-            model: The model to check (may be wrapped)
-
-        Returns:
-            True if model uses 3D signature (z, pos, batch), False otherwise
-        """
-        import inspect
-
-        inner_model = self._get_innermost_model(model)
-
-        try:
-            sig = inspect.signature(inner_model.forward)
-            param_names = [name for name in sig.parameters if name != "self"]
-        except Exception:
-            param_names = []
-
-        # 3D models have 'z' and 'pos' parameters
-        return "z" in param_names and "pos" in param_names
-
-    def _call_model_with_signature(
-        self,
-        model: nn.Module,
-        x: torch.Tensor,
-        edge_index: torch.Tensor | None,
-        edge_attr: torch.Tensor | None,
-        batch: torch.Tensor | None,
-        edge_label_index: torch.Tensor | None,
-        **kwargs,
-    ) -> torch.Tensor:
-        """
-        Call a model with appropriate arguments based on its forward signature.
-
-        This method enables heterogeneous sequential stacks containing both standard
-        GNN models (GCN, GAT, GraphSAGE) and 3D equivariant models (SchNet, DimeNet).
-
-        DYNAMIC: Introspects model.forward() signature at runtime
-        PRODUCTION-READY: Handles wrapper models (GraphLevelModelWrapper)
-        FUTURE-PROOF: Works with any model forward signature
-
-        Args:
-            model: The model to call
-            x: Node features [num_nodes, in_channels] (for 2D models)
-            edge_index: Edge indices [2, num_edges]
-            edge_attr: Edge attributes [num_edges, edge_dim] (optional)
-            batch: Batch assignment [num_nodes] (optional)
-            edge_label_index: Edge pairs for link prediction (optional)
-            **kwargs: Additional arguments (may contain z, pos for 3D models)
-
-        Returns:
-            Model output tensor
-
-        Supports:
-            - Standard GNN: forward(x, edge_index, batch)
-            - Edge feature GNN: forward(x, edge_index, edge_attr, batch)
-            - 3D models: forward(z, pos, batch)
-            - Wrapped models: Unwraps to check inner model signature
-        """
-        import inspect
-
-        # Get the actual model (unwrap wrapper if needed) for signature introspection
-        inner_model = self._get_innermost_model(model)
-
-        # Log entry with edge_attr status (DEBUG level for production)
-        logger.debug(
-            f"[SequentialStack] _call_model_with_signature: model={type(inner_model).__name__}, "
-            f"edge_attr={'None' if edge_attr is None else f'shape={list(edge_attr.shape)}'}"
+    def milia_call_plan(self) -> CallPlan:
+        """The first stage's inputs and the data inputs of the later stages (their ``x`` is the
+        previous stage's output), plus ``batch`` and ``num_graphs``, which pool per graph."""
+        later = (tuple(n for n in plan.inputs if n != "x") for plan in self.member_plans[1:])
+        first = self.member_plans[0].inputs if self.member_plans else ()
+        return CallPlan(
+            combined_inputs(first, *later, ("batch", "num_graphs")), network=type(self).__name__
         )
 
-        # ================================================================
-        # EDGE FEATURE COMPATIBILITY CHECK
-        # ================================================================
-        # Check if edge_attr is multi-dimensional (2D tensor with features)
-        edge_attr_is_multidim = (
-            edge_attr is not None and edge_attr.dim() >= 2 and edge_attr.size(-1) > 1
-        )
-
-        # Check model compatibility with multi-dimensional edge_attr
-        if edge_attr_is_multidim:
-            model_supports = self._model_supports_edge_attr(model)
-            if not model_supports:
-                logger.info(
-                    f"Model {type(inner_model).__name__} does not support multi-dimensional "
-                    f"edge_attr (shape={list(edge_attr.shape)}). Skipping edge_attr to avoid "
-                    f"dimension mismatch error in add_self_loops."
-                )
-                edge_attr = None  # Clear edge_attr for this model
-
-        # Get forward signature parameters
-        try:
-            sig = inspect.signature(inner_model.forward)
-            param_names = [name for name in sig.parameters if name != "self"]
-        except Exception:
-            param_names = []
-
-        # Check if this is a 3D model (uses z, pos instead of x, edge_index)
-        is_3d_model = "z" in param_names and "pos" in param_names
-
-        if is_3d_model:
-            # 3D model signature: forward(z, pos, batch)
-            # 3D models need ORIGINAL atomic data, not transformed embeddings
-            z = kwargs.get("z")
-            pos = kwargs.get("pos")
-
-            if z is None or pos is None:
-                raise ValueError(
-                    f"3D model {type(inner_model).__name__} requires 'z' and 'pos' "
-                    f"in kwargs, but got z={z is not None}, pos={pos is not None}. "
-                    f"Ensure batch data contains atomic numbers (z) and positions (pos)."
-                )
-
-            logger.debug(
-                f"[SequentialStack] Calling 3D model {type(inner_model).__name__} with z, pos, batch"
-            )
-            # Call with 3D signature
-            # A model may return several outputs (ViSNet: energy, forces); keep the declared primary
-            return select_primary_output(inner_model, model(z=z, pos=pos, batch=batch))
-
-        # ================================================================
-        # STANDARD GNN SIGNATURE - TRY MULTIPLE STRATEGIES
-        # ================================================================
-
-        # Strategy 1: Full signature with edge_label_index (edge-level tasks)
-        if edge_label_index is not None:
-            try:
-                if edge_attr is not None and batch is not None:
-                    return model(
-                        x,
-                        edge_index,
-                        edge_attr=edge_attr,
-                        batch=batch,
-                        edge_label_index=edge_label_index,
-                    )
-                elif batch is not None:
-                    return model(x, edge_index, batch=batch, edge_label_index=edge_label_index)
-                else:
-                    return model(x, edge_index, edge_label_index=edge_label_index)
-            except TypeError:
-                pass  # Fall through to next strategy
-            except RuntimeError as e:
-                # Handle dimension mismatch from add_self_loops
-                if "same number of dimensions" in str(e) and edge_attr is not None:
-                    logger.warning(
-                        f"RuntimeError with edge_attr (likely add_self_loops dimension mismatch): {e}. "
-                        f"Retrying without edge_attr."
-                    )
-                    edge_attr = None  # Clear edge_attr and retry
-                else:
-                    raise  # Re-raise other RuntimeErrors
-
-        # =================================================================
-        # FIX 30: AUTOENCODER ENCODE() METHOD SUPPORT
-        # =================================================================
-        # GAE/VGAE models have an encode() method that should be used instead
-        # of direct forward() calls. This ensures proper reparameterization
-        # for variational autoencoders that return (mu, logstd) tuples.
-        #
-        # DYNAMIC: Uses hasattr() to detect encode() at runtime
-        # PRODUCTION-READY: Works with GAE (tensor) and VGAE (tuple)
-        # FUTURE-PROOF: Works with any autoencoder following PyG pattern
-        # =================================================================
-        use_encode_method = hasattr(model, "encode") and callable(model.encode)
-
-        # Strategy 2: Standard signature with optional edge_attr
-        try:
-            if edge_attr is not None and batch is not None:
-                logger.debug(
-                    "[SequentialStack] Strategy 2a: model(x, edge_index, edge_attr=edge_attr, batch=batch)"
-                )
-                if use_encode_method:
-                    result = model.encode(x, edge_index, edge_attr=edge_attr, batch=batch)
-                else:
-                    result = model(x, edge_index, edge_attr=edge_attr, batch=batch)
-            elif batch is not None:
-                logger.debug("[SequentialStack] Strategy 2b: model(x, edge_index, batch=batch)")
-                if use_encode_method:
-                    result = model.encode(x, edge_index, batch=batch)
-                else:
-                    result = model(x, edge_index, batch=batch)
-            elif edge_attr is not None:
-                logger.debug(
-                    "[SequentialStack] Strategy 2c: model(x, edge_index, edge_attr=edge_attr)"
-                )
-                if use_encode_method:
-                    result = model.encode(x, edge_index, edge_attr=edge_attr)
-                else:
-                    result = model(x, edge_index, edge_attr=edge_attr)
-            else:
-                logger.debug("[SequentialStack] Strategy 2d: model(x, edge_index)")
-                result = model.encode(x, edge_index) if use_encode_method else model(x, edge_index)
-            # Tuple output: the declared primary output (capabilities); undeclared tuples raise
-            if isinstance(result, tuple):
-                logger.debug(
-                    "[SequentialStack] Strategy 2: Got tuple output, selecting the declared primary output"
-                )
-                result = select_primary_output(inner_model, result)
-            return result
-        except TypeError as te:
-            logger.debug(f"[SequentialStack] Strategy 2 TypeError: {te}")
-            pass  # Fall through to next strategy
-        except RuntimeError as e:
-            # Handle dimension mismatch from add_self_loops
-            if "same number of dimensions" in str(e) and edge_attr is not None:
-                logger.warning(
-                    f"RuntimeError with edge_attr (likely add_self_loops dimension mismatch): {e}. "
-                    f"Retrying without edge_attr."
-                )
-                edge_attr = None  # Clear edge_attr and retry without it
-            else:
-                raise  # Re-raise other RuntimeErrors
-
-        # Strategy 3: Simple signature without edge_attr
-        try:
-            if batch is not None:
-                if use_encode_method:
-                    result = model.encode(x, edge_index, batch=batch)
-                else:
-                    result = model(x, edge_index, batch=batch)
-            else:
-                result = model.encode(x, edge_index) if use_encode_method else model(x, edge_index)
-            # Tuple output: the declared primary output (capabilities); undeclared tuples raise
-            if isinstance(result, tuple):
-                result = select_primary_output(inner_model, result)
-            return result
-        except TypeError:
-            pass  # Fall through to final fallback
-
-        # Strategy 4: Minimal signature
-        try:
-            result = model.encode(x, edge_index) if use_encode_method else model(x, edge_index)
-            # Tuple output: the declared primary output (capabilities); undeclared tuples raise
-            if isinstance(result, tuple):
-                result = select_primary_output(inner_model, result)
-            return result
-        except TypeError:
-            # Final fallback
-            result = model.encode(x) if use_encode_method else model(x)
-            # Tuple output: the declared primary output (capabilities); undeclared tuples raise
-            if isinstance(result, tuple):
-                result = select_primary_output(inner_model, result)
-            return result
-
-    # -------
     def forward(
         self,
-        x: torch.Tensor,
+        x: torch.Tensor | None = None,
         edge_index: torch.Tensor | None = None,
         edge_attr: torch.Tensor | None = None,
         batch: torch.Tensor | None = None,
+        *,
+        z: torch.Tensor | None = None,
+        pos: torch.Tensor | None = None,
+        num_graphs: int | None = None,
         edge_label_index: torch.Tensor | None = None,
-        **kwargs,
     ) -> torch.Tensor:
         """
         Forward pass through sequential stack with heterogeneous model support.
@@ -1975,11 +1245,9 @@ class SequentialStack(nn.Module):
                    graph-level tasks with multiple graphs)
             edge_label_index: Edge pairs to predict [2, num_edge_pairs] (optional).
                              For edge-level tasks, passed to the final model.
-            **kwargs: Additional arguments passed to models
-                - pooling_method: str, pooling for graph-level tasks
-                                  ('mean', 'max', 'add'). Default: 'mean'
-                - z: torch.Tensor, atomic numbers for 3D models
-                - pos: torch.Tensor, 3D coordinates for 3D models
+            z: Atomic numbers, for stages that require positions
+            pos: Atomic positions, for stages that require positions
+            num_graphs: Number of graphs in the batch (a collated batch's Python int)
 
         Returns:
             Final predictions:
@@ -1987,103 +1255,33 @@ class SequentialStack(nn.Module):
             - Graph-level tasks: [num_graphs, out_channels]
             - Edge-level tasks: [num_edges] or [num_edge_pairs]
         """
-        # PA-1d: graph count (never forwarded to members) — explicit kwarg, else a collated Batch's
-        # `num_graphs` (a Python int), read before `x` is replaced by its tensors.
-        num_graphs = kwargs.pop("num_graphs", None)
-        if num_graphs is None and hasattr(x, "num_graphs") and hasattr(x, "edge_index"):
-            num_graphs = x.num_graphs
-        # ================================================================
-        # DATABATCH DETECTION AND EXTRACTION (Fix 26)
-        # ================================================================
-        # When trainer calls model(batch), the DataBatch object is passed
-        # as the first positional argument 'x'. We need to detect this and
-        # extract the actual tensors from the batch object.
-        #
-        # DYNAMIC: Checks if x is a Data/Batch object at runtime
-        # PRODUCTION-READY: Handles both direct tensor calls and batch object calls
-        # FUTURE-PROOF: Works with any PyG Data/Batch object structure
-        # ================================================================
-        if hasattr(x, "x") and hasattr(x, "edge_index"):
-            # x is actually a DataBatch object, extract tensors
-            data_batch = x
-            x = data_batch.x
-            edge_index = getattr(data_batch, "edge_index", edge_index)
-            edge_attr = getattr(data_batch, "edge_attr", edge_attr)
-            batch = getattr(data_batch, "batch", batch)
-            edge_label_index = getattr(data_batch, "edge_label_index", edge_label_index)
-
-            # Extract 3D model data (z, pos) if present and not already in kwargs
-            if "z" not in kwargs and hasattr(data_batch, "z"):
-                kwargs["z"] = data_batch.z
-            if "pos" not in kwargs and hasattr(data_batch, "pos"):
-                kwargs["pos"] = data_batch.pos
-
-            logger.debug(
-                f"[SequentialStack] Extracted tensors from DataBatch: "
-                f"x={x.shape if x is not None else None}, "
-                f"edge_index={edge_index.shape if edge_index is not None else None}, "
-                f"batch={batch.shape if batch is not None else None}"
-            )
-
-        # Determine if graph-level output is needed
-        is_graph_task = self._is_graph_level_task()
-
-        # Extract pooling method from kwargs (don't pass to _call_model_with_signature)
-        pooling_method = kwargs.pop("pooling_method", self.pooling_method)
-
         # Number of graphs for shape validation — without a device sync (PA-1d / F19)
         num_graphs = _resolve_num_graphs(num_graphs, batch)
 
+        # Each stage gets the inputs its call plan names, by keyword: node features are the
+        # previous stage's output; atomic numbers and positions are always the molecule's own;
+        # the pairs to decode reach the last stage only
         current = x
-        num_models = len(self.models)
-
-        for i, model in enumerate(self.models):
-            is_last_model = i == num_models - 1
-            inner_model = self._get_innermost_model(model)
-
-            logger.debug(
-                f"[SequentialStack] Processing model {i}: {type(inner_model).__name__}, "
-                f"is_3d={self._is_3d_model(model)}"
-            )
-
-            try:
-                # Use signature-aware model calling for heterogeneous ensembles
-                # This handles both standard GNN (x, edge_index) and 3D models (z, pos)
-
-                # Prepare edge_label_index for edge-level tasks (only for last model)
-                current_edge_label_index = edge_label_index if is_last_model else None
-
-                # Call model with appropriate signature
-                current = self._call_model_with_signature(
-                    model=model,
-                    x=current,  # 2D models use current embeddings; 3D models use z from kwargs
-                    edge_index=edge_index,
-                    edge_attr=edge_attr,
-                    batch=batch,
-                    edge_label_index=current_edge_label_index,
-                    **kwargs,
-                )
-
-                logger.debug(
-                    f"[SequentialStack] Model {i} ({type(inner_model).__name__}) "
-                    f"output shape: {current.shape}"
-                )
-
-            except Exception as e:
-                # Log full error with traceback
-                import traceback
-
-                logger.error(
-                    f"[SequentialStack] Model {i} ({type(inner_model).__name__}) forward FAILED: {e}"
-                )
-                logger.debug(f"[SequentialStack] Full traceback:\n{traceback.format_exc()}")
-                raise
+        last = len(self.models) - 1
+        for i, (model, plan) in enumerate(zip(self.models, self.member_plans, strict=True)):
+            inputs = {
+                "x": current,
+                "z": z,
+                "pos": pos,
+                "edge_index": edge_index,
+                "edge_attr": edge_attr,
+                "batch": batch,
+                "edge_label_index": edge_label_index if i == last else None,
+            }
+            current = plan.call(model, inputs)
 
         # For graph-level tasks: apply pooling if final output is node-level
-        if is_graph_task and _needs_graph_pooling(
+        if self._is_graph_level_task() and _needs_graph_pooling(
             current.size(0), num_graphs, batch, self.models[-1] if len(self.models) else None
         ):
-            current = self._apply_global_pooling(current, batch, pooling_method, size=num_graphs)
+            current = self._apply_global_pooling(
+                current, batch, self.pooling_method, size=num_graphs
+            )
 
         return current
         # -------
@@ -2106,9 +1304,6 @@ class HierarchicalComposition(nn.Module):
                 Level1[Model3, Model4, ...] → Fusion →
                 ... → Output
     """
-
-    # PA-1d: forward accepts `num_graphs=` and passes it to each level ensemble.
-    accepts_num_graphs = True
 
     def __init__(
         self,
@@ -2173,6 +1368,16 @@ class HierarchicalComposition(nn.Module):
             f"Initialized HierarchicalComposition: {len(self.levels)} levels, fusion={fusion}"
         )
 
+    def milia_call_plan(self) -> CallPlan:
+        """The first level's inputs and the data inputs of the later levels (their ``x`` is the
+        previous level's output), plus ``batch`` and ``num_graphs``."""
+        plans = [ensemble.milia_call_plan() for ensemble in self.level_ensembles]
+        later = (tuple(n for n in plan.inputs if n != "x") for plan in plans[1:])
+        first = plans[0].inputs if plans else ()
+        return CallPlan(
+            combined_inputs(first, *later, ("batch", "num_graphs")), network=type(self).__name__
+        )
+
     @property
     def produces_graph_output(self) -> bool:
         """As the last level, the only one that reads out."""
@@ -2184,12 +1389,15 @@ class HierarchicalComposition(nn.Module):
 
     def forward(
         self,
-        x: torch.Tensor,
+        x: torch.Tensor | None = None,
         edge_index: torch.Tensor | None = None,
         edge_attr: torch.Tensor | None = None,
         batch: torch.Tensor | None = None,
+        *,
+        z: torch.Tensor | None = None,
+        pos: torch.Tensor | None = None,
+        num_graphs: int | None = None,
         edge_label_index: torch.Tensor | None = None,
-        **kwargs,
     ) -> torch.Tensor:
         """
         Forward pass through hierarchical composition.
@@ -2207,7 +1415,9 @@ class HierarchicalComposition(nn.Module):
             batch: Batch assignment [num_nodes] (optional)
             edge_label_index: Edge pairs to predict [2, num_edge_pairs] (optional).
                              For edge-level tasks, passed to the last level.
-            **kwargs: Additional arguments passed to models
+            z: Atomic numbers, for members that require positions
+            pos: Atomic positions, for members that require positions
+            num_graphs: Number of graphs in the batch, passed to every level
 
         Returns:
             Final predictions from last level:
@@ -2215,71 +1425,22 @@ class HierarchicalComposition(nn.Module):
             - Graph-level tasks: [num_graphs, out_channels]
             - Edge-level tasks: [num_edges] or [num_edge_pairs]
         """
-        # PA-1d: levels receive tensors only, so the graph count is resolved here (explicit kwarg,
-        # else the collated Batch's Python-int `num_graphs`) and passed to every level.
-        num_graphs = kwargs.pop("num_graphs", None)
-        if num_graphs is None and hasattr(x, "num_graphs") and hasattr(x, "edge_index"):
-            num_graphs = x.num_graphs
-        # ================================================================
-        # DATABATCH DETECTION AND EXTRACTION (Fix 26)
-        # ================================================================
-        # When trainer calls model(batch), the DataBatch object is passed
-        # as the first positional argument 'x'. We need to detect this and
-        # extract the actual tensors from the batch object.
-        #
-        # DYNAMIC: Checks if x is a Data/Batch object at runtime
-        # PRODUCTION-READY: Handles both direct tensor calls and batch object calls
-        # FUTURE-PROOF: Works with any PyG Data/Batch object structure
-        # ================================================================
-        if hasattr(x, "x") and hasattr(x, "edge_index"):
-            # x is actually a DataBatch object, extract tensors
-            data_batch = x
-            x = data_batch.x
-            edge_index = getattr(data_batch, "edge_index", edge_index)
-            edge_attr = getattr(data_batch, "edge_attr", edge_attr)
-            batch = getattr(data_batch, "batch", batch)
-            edge_label_index = getattr(data_batch, "edge_label_index", edge_label_index)
-
-            # Extract 3D model data (z, pos) if present and not already in kwargs
-            if "z" not in kwargs and hasattr(data_batch, "z"):
-                kwargs["z"] = data_batch.z
-            if "pos" not in kwargs and hasattr(data_batch, "pos"):
-                kwargs["pos"] = data_batch.pos
-
-            logger.debug(
-                f"[HierarchicalComposition] Extracted tensors from DataBatch: "
-                f"x={x.shape if x is not None else None}, "
-                f"edge_index={edge_index.shape if edge_index is not None else None}, "
-                f"batch={batch.shape if batch is not None else None}"
-            )
-
+        # Each level gets the inputs its plan names; node features are the previous level's
+        # output; the pairs to decode reach the last level only
         current = x
-        num_levels = len(self.level_ensembles)
-
-        # Process through each level sequentially
+        last = len(self.level_ensembles) - 1
         for level_idx, ensemble in enumerate(self.level_ensembles):
-            is_last_level = level_idx == num_levels - 1
-
-            # Pass edge_label_index only to the last level for edge-level tasks
-            if is_last_level and edge_label_index is not None:
-                current = ensemble(
-                    current,
-                    edge_index=edge_index,
-                    edge_attr=edge_attr,
-                    batch=batch,
-                    edge_label_index=edge_label_index,
-                    num_graphs=num_graphs,
-                    **kwargs,
-                )
-            else:
-                current = ensemble(
-                    current,
-                    edge_index=edge_index,
-                    edge_attr=edge_attr,
-                    batch=batch,
-                    num_graphs=num_graphs,
-                    **kwargs,
-                )
+            inputs = {
+                "x": current,
+                "z": z,
+                "pos": pos,
+                "edge_index": edge_index,
+                "edge_attr": edge_attr,
+                "batch": batch,
+                "num_graphs": num_graphs,
+                "edge_label_index": edge_label_index if level_idx == last else None,
+            }
+            current = ensemble.milia_call_plan().call(ensemble, inputs)
 
         return current
 

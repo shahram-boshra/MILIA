@@ -46,6 +46,8 @@ from torch_geometric.data import Batch, Data
 from torch_geometric.loader import DataLoader
 
 # Import the module under test
+from milia_pipeline.models.call_plan import CallPlan, attach_call_plan
+from milia_pipeline.models.capabilities import ModelCapabilityError
 from milia_pipeline.models.post_training.inference.predictor import (
     Predictor,
     predict,
@@ -64,6 +66,8 @@ def mock_model():
     model.to = MagicMock(return_value=model)
     # Default forward returns a 2D tensor for graph-level tasks
     model.return_value = torch.tensor([[0.5], [0.3]])
+    # Called as a GNN: the plan a stand-in without a forward signature declares
+    attach_call_plan(model, CallPlan(("x", "edge_index", "batch")))
     return model
 
 
@@ -92,12 +96,12 @@ def simple_pyg_model():
             super().__init__()
             self.linear = nn.Linear(in_channels, out_channels)
 
-        def forward(self, x, edge_index, **kwargs):
+        def forward(self, x, edge_index, batch=None):
             # Simple global mean pooling
-            if "batch" in kwargs and kwargs["batch"] is not None:
+            if batch is not None:
                 from torch_geometric.nn import global_mean_pool
 
-                x = global_mean_pool(x, kwargs["batch"])
+                x = global_mean_pool(x, batch)
             else:
                 x = x.mean(dim=0, keepdim=True)
             return self.linear(x)
@@ -664,136 +668,54 @@ class TestPredictorPredict:
 
 
 class TestPredictorForward:
-    """Test Predictor._forward internal method."""
+    """Predictor._forward calls the model once, by keyword, with its call plan's inputs."""
 
-    def test_forward_passes_x_and_edge_index(
-        self, mock_model, simple_pyg_data, cpu_device, working_root_dir
+    def test_forward_passes_the_plan_s_inputs_by_keyword(
+        self, mock_model, pyg_data_with_all_attrs, cpu_device, working_root_dir
     ):
-        """Test _forward passes required x and edge_index."""
         mock_model.return_value = torch.tensor([[0.5]])
         predictor = Predictor(
             model=mock_model, working_root_dir=working_root_dir, device=cpu_device
         )
-
-        # Move data to device first (as predict does)
-        data = simple_pyg_data.to(cpu_device)
-        predictor._forward(data)
-
-        # Verify model was called with x and edge_index
+        predictor._forward(pyg_data_with_all_attrs.to(cpu_device))
         call_args, call_kwargs = mock_model.call_args
-        assert len(call_args) == 2  # x and edge_index
-        assert torch.is_tensor(call_args[0])  # x
-        assert torch.is_tensor(call_args[1])  # edge_index
-
-    def test_forward_passes_edge_attr_when_present(
-        self, mock_model, pyg_data_with_edge_attr, cpu_device, working_root_dir
-    ):
-        """Test _forward passes edge_attr when present in data."""
-        mock_model.return_value = torch.tensor([[0.5]])
-        predictor = Predictor(
-            model=mock_model, working_root_dir=working_root_dir, device=cpu_device
-        )
-
-        data = pyg_data_with_edge_attr.to(cpu_device)
-        predictor._forward(data)
-
-        call_args, call_kwargs = mock_model.call_args
-        assert "edge_attr" in call_kwargs
-        assert torch.is_tensor(call_kwargs["edge_attr"])
+        assert call_args == ()
+        # The plan takes no edge features and no positions: the data's are not passed
+        assert set(call_kwargs) == {"x", "edge_index"}
 
     def test_forward_passes_batch_when_present(
         self, mock_model, pyg_batch, cpu_device, working_root_dir
     ):
-        """Test _forward passes batch index when present."""
         mock_model.return_value = torch.tensor([[0.1], [0.2], [0.3]])
         predictor = Predictor(
             model=mock_model, working_root_dir=working_root_dir, device=cpu_device
         )
-
-        batch = pyg_batch.to(cpu_device)
-        predictor._forward(batch)
-
-        call_args, call_kwargs = mock_model.call_args
-        assert "batch" in call_kwargs
+        predictor._forward(pyg_batch.to(cpu_device))
+        _, call_kwargs = mock_model.call_args
         assert torch.is_tensor(call_kwargs["batch"])
 
-    def test_forward_does_not_pass_pos_to_a_model_without_positions(
-        self, mock_model, pyg_data_with_pos, cpu_device, working_root_dir
+    def test_forward_passes_edge_attr_to_a_model_that_takes_it(
+        self, mock_model, pyg_data_with_edge_attr, cpu_device, working_root_dir
     ):
-        """``pos`` travels only with ``z``, for a model that requires positions (as in training)."""
+        attach_call_plan(mock_model, CallPlan(("x", "edge_index", "edge_attr", "batch")))
         mock_model.return_value = torch.tensor([[0.5]])
         predictor = Predictor(
             model=mock_model, working_root_dir=working_root_dir, device=cpu_device
         )
+        predictor._forward(pyg_data_with_edge_attr.to(cpu_device))
+        _, call_kwargs = mock_model.call_args
+        assert torch.is_tensor(call_kwargs["edge_attr"])
 
-        data = pyg_data_with_pos.to(cpu_device)
-        predictor._forward(data)
-
-        call_args, call_kwargs = mock_model.call_args
-        assert "pos" not in call_kwargs
-
-    def test_forward_passes_all_optional_attrs(
-        self, mock_model, pyg_data_with_all_attrs, cpu_device, working_root_dir
-    ):
-        """Test _forward passes the optional attributes the model takes (``pos`` only with ``z``)."""
-        mock_model.return_value = torch.tensor([[0.5]])
-        predictor = Predictor(
-            model=mock_model, working_root_dir=working_root_dir, device=cpu_device
-        )
-
-        data = pyg_data_with_all_attrs.to(cpu_device)
-        predictor._forward(data)
-
-        call_args, call_kwargs = mock_model.call_args
-        assert "edge_attr" in call_kwargs
-        assert "pos" not in call_kwargs
-
-    def test_forward_does_not_pass_none_edge_attr(self, mock_model, cpu_device, working_root_dir):
-        """Test _forward does not pass edge_attr if it's None."""
-        mock_model.return_value = torch.tensor([[0.5]])
-        predictor = Predictor(
-            model=mock_model, working_root_dir=working_root_dir, device=cpu_device
-        )
-
-        # Create data with edge_attr explicitly set to None
-        data = Data(
-            x=torch.randn(4, 16), edge_index=torch.tensor([[0, 1], [1, 0]]), edge_attr=None
-        ).to(cpu_device)
-
-        predictor._forward(data)
-
-        call_args, call_kwargs = mock_model.call_args
-        assert "edge_attr" not in call_kwargs
-
-    def test_forward_does_not_pass_missing_batch(
+    def test_data_without_edge_attr_is_refused_for_a_model_that_takes_it(
         self, mock_model, simple_pyg_data, cpu_device, working_root_dir
     ):
-        """Test _forward does not pass batch if not present."""
-        mock_model.return_value = torch.tensor([[0.5]])
+        attach_call_plan(mock_model, CallPlan(("x", "edge_index", "edge_attr")))
         predictor = Predictor(
             model=mock_model, working_root_dir=working_root_dir, device=cpu_device
         )
-
-        data = simple_pyg_data.to(cpu_device)
-        predictor._forward(data)
-
-        call_args, call_kwargs = mock_model.call_args
-        assert "batch" not in call_kwargs
-
-    def test_forward_does_not_pass_missing_pos(
-        self, mock_model, simple_pyg_data, cpu_device, working_root_dir
-    ):
-        """Test _forward does not pass pos if not present."""
-        mock_model.return_value = torch.tensor([[0.5]])
-        predictor = Predictor(
-            model=mock_model, working_root_dir=working_root_dir, device=cpu_device
-        )
-
-        data = simple_pyg_data.to(cpu_device)
-        predictor._forward(data)
-
-        call_args, call_kwargs = mock_model.call_args
-        assert "pos" not in call_kwargs
+        with pytest.raises(ValueError, match="the data has no 'edge_attr'"):
+            predictor._forward(simple_pyg_data.to(cpu_device))
+        mock_model.assert_not_called()
 
 
 # =============================================================================
@@ -1020,9 +942,9 @@ class TestPredictorPredictBatch:
                 super().__init__()
                 self.counter = 0
 
-            def forward(self, x, edge_index, **kwargs):
-                if "batch" in kwargs and kwargs["batch"] is not None:
-                    num_graphs = kwargs["batch"].max().item() + 1
+            def forward(self, x, edge_index, batch=None):
+                if batch is not None:
+                    num_graphs = batch.max().item() + 1
                     # Return sequential values to track order
                     result = torch.arange(
                         self.counter, self.counter + num_graphs, dtype=torch.float32
@@ -2022,337 +1944,77 @@ class TestSavePredictions:
 # =============================================================================
 
 
-class TestForward3DMolecularModel:
-    """Test _forward with 3D molecular models (SchNet, DimeNet, etc.)."""
+class TestForwardByPlan:
+    """The plan of a network not built by the factory, read from its class once."""
 
-    def test_forward_detects_3d_model_by_signature(self, cpu_device, working_root_dir):
-        """Test _forward detects 3D molecular model via z/pos in forward signature."""
+    def test_a_3d_model_gets_z_pos_and_batch(self, cpu_device, working_root_dir):
+        seen = {}
 
-        class Mock3DModel(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.linear = nn.Linear(1, 1)
-
+        class Toy3D(nn.Module):
             def forward(self, z, pos, batch=None):
-                return torch.tensor([[0.5]])
+                seen.update(z=z, pos=pos, batch=batch)
+                return pos.sum(dim=-1, keepdim=True)
 
-        model = Mock3DModel()
-        predictor = Predictor(model=model, working_root_dir=working_root_dir, device=cpu_device)
-
-        data = Data(z=torch.tensor([6, 8, 1, 1]), pos=torch.randn(4, 3)).to(cpu_device)
-
-        result = predictor._forward(data)
-        assert isinstance(result, torch.Tensor)
-
-    def test_forward_3d_model_passes_z_and_pos(self, cpu_device, working_root_dir):
-        """Test _forward passes z and pos to 3D model."""
-        call_tracker = {}
-
-        class Track3DModel(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.linear = nn.Linear(1, 1)
-
-            def forward(self, z, pos, batch=None):
-                call_tracker["z"] = z
-                call_tracker["pos"] = pos
-                call_tracker["batch"] = batch
-                return torch.tensor([[0.5]])
-
-        model = Track3DModel()
-        predictor = Predictor(model=model, working_root_dir=working_root_dir, device=cpu_device)
-
-        z_input = torch.tensor([6, 8, 1, 1])
-        pos_input = torch.randn(4, 3)
-        data = Data(z=z_input, pos=pos_input).to(cpu_device)
-
+        predictor = Predictor(model=Toy3D(), working_root_dir=working_root_dir, device=cpu_device)
+        data = Batch.from_data_list([Data(z=torch.tensor([6, 8]), pos=torch.randn(2, 3))] * 2)
         predictor._forward(data)
+        assert torch.equal(seen["z"], data.z) and torch.equal(seen["batch"], data.batch)
+        assert predictor.call_plan.inputs == ("z", "pos", "batch")
 
-        assert torch.equal(call_tracker["z"], z_input)
-        assert torch.equal(call_tracker["pos"], pos_input)
+    def test_edge_weight_is_never_taken_from_edge_attr(self, cpu_device, working_root_dir):
+        seen = {}
 
-    def test_forward_3d_model_passes_batch_when_present(self, cpu_device, working_root_dir):
-        """Test _forward passes batch to 3D model when present."""
-        call_tracker = {}
-
-        class Track3DModel(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.linear = nn.Linear(1, 1)
-
-            def forward(self, z, pos, batch=None):
-                call_tracker["batch"] = batch
-                return torch.tensor([[0.5]])
-
-        model = Track3DModel()
-        predictor = Predictor(model=model, working_root_dir=working_root_dir, device=cpu_device)
-
-        batch_tensor = torch.tensor([0, 0, 1, 1])
-        data = Data(z=torch.tensor([6, 8, 1, 1]), pos=torch.randn(4, 3), batch=batch_tensor).to(
-            cpu_device
-        )
-
-        predictor._forward(data)
-
-        assert torch.equal(call_tracker["batch"], batch_tensor)
-
-    def test_forward_3d_model_raises_on_missing_z(self, cpu_device, working_root_dir):
-        """Data without ``z`` for a 3D model is refused before the call, naming ``z``."""
-
-        class Mock3DModel(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.linear = nn.Linear(1, 1)
-
-            def forward(self, z, pos, batch=None):
-                return torch.tensor([[0.5]])
-
-        model = Mock3DModel()
-        predictor = Predictor(model=model, working_root_dir=working_root_dir, device=cpu_device)
-
-        data = Data(pos=torch.randn(4, 3)).to(cpu_device)
-
-        with pytest.raises(ValueError, match="the data has no 'z'"):
-            predictor._forward(data)
-
-    def test_forward_3d_model_raises_on_missing_pos(self, cpu_device, working_root_dir):
-        """Data without ``pos`` for a 3D model is refused before the call, naming ``pos``."""
-
-        class Mock3DModel(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.linear = nn.Linear(1, 1)
-
-            def forward(self, z, pos, batch=None):
-                return torch.tensor([[0.5]])
-
-        model = Mock3DModel()
-        predictor = Predictor(model=model, working_root_dir=working_root_dir, device=cpu_device)
-
-        data = Data(z=torch.tensor([6, 8])).to(cpu_device)
-
-        with pytest.raises(ValueError, match="the data has no 'pos'"):
-            predictor._forward(data)
-
-    def test_forward_3d_model_with_edge_index_param(self, cpu_device, working_root_dir):
-        """Test _forward passes edge_index to 3D model if model accepts it."""
-        call_tracker = {}
-
-        class Hybrid3DModel(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.linear = nn.Linear(1, 1)
-
-            def forward(self, z, pos, batch=None, edge_index=None):
-                call_tracker["edge_index"] = edge_index
-                return torch.tensor([[0.5]])
-
-        model = Hybrid3DModel()
-        predictor = Predictor(model=model, working_root_dir=working_root_dir, device=cpu_device)
-
-        edge_index = torch.tensor([[0, 1], [1, 0]])
-        data = Data(z=torch.tensor([6, 8]), pos=torch.randn(2, 3), edge_index=edge_index).to(
-            cpu_device
-        )
-
-        predictor._forward(data)
-
-        assert torch.equal(call_tracker["edge_index"], edge_index)
-
-    def test_forward_standard_gnn_not_confused_by_pos(self, cpu_device, working_root_dir):
-        """Test _forward does NOT treat standard GNN with pos kwarg as 3D model."""
-
-        class StandardGNNWithPos(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.linear = nn.Linear(16, 1)
-
-            def forward(self, x, edge_index, pos=None, batch=None):
-                return self.linear(x.mean(dim=0, keepdim=True))
-
-        model = StandardGNNWithPos()
-        predictor = Predictor(model=model, working_root_dir=working_root_dir, device=cpu_device)
-
-        data = Data(
-            x=torch.randn(4, 16), edge_index=torch.tensor([[0, 1], [1, 0]]), pos=torch.randn(4, 3)
-        ).to(cpu_device)
-
-        # Should take standard GNN path (x, edge_index, ...) not 3D path
-        result = predictor._forward(data)
-        assert isinstance(result, torch.Tensor)
-
-
-# =============================================================================
-# FORWARD EDGE_WEIGHT AND VAR_KEYWORD TESTS
-# =============================================================================
-
-
-class TestForwardEdgeWeightAndVarKeyword:
-    """Test _forward handles edge_weight, batch_size, and **kwargs models."""
-
-    def test_forward_passes_edge_weight_when_present(self, cpu_device, working_root_dir):
-        """Test _forward passes edge_weight to model that accepts it."""
-
-        class EdgeWeightModel(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.linear = nn.Linear(16, 1)
-
+        class Weighted(nn.Module):
             def forward(self, x, edge_index, edge_weight=None, batch=None):
-                return self.linear(x.mean(dim=0, keepdim=True))
+                seen["edge_weight"] = edge_weight
+                return x
 
-        model = EdgeWeightModel()
-        predictor = Predictor(model=model, working_root_dir=working_root_dir, device=cpu_device)
-
+        predictor = Predictor(
+            model=Weighted(), working_root_dir=working_root_dir, device=cpu_device
+        )
         data = Data(
-            x=torch.randn(4, 16),
-            edge_index=torch.tensor([[0, 1, 2], [1, 2, 0]]),
-            edge_weight=torch.tensor([1.0, 0.5, 0.8]),
-        ).to(cpu_device)
-
-        result = predictor._forward(data)
-        assert isinstance(result, torch.Tensor)
-
-    def test_forward_with_var_keyword_model(self, cpu_device, working_root_dir):
-        """Test _forward passes all candidate kwargs to model accepting **kwargs (``pos`` only with
-        ``z``, for a model that requires positions)."""
-        received_kwargs = {}
-
-        class KwargsModel(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.linear = nn.Linear(16, 1)
-
-            def forward(self, x, edge_index, **kwargs):
-                received_kwargs.update(kwargs)
-                return self.linear(x.mean(dim=0, keepdim=True))
-
-        model = KwargsModel()
-        predictor = Predictor(model=model, working_root_dir=working_root_dir, device=cpu_device)
-
-        data = Data(
-            x=torch.randn(4, 16),
-            edge_index=torch.tensor([[0, 1], [1, 0]]),
-            edge_attr=torch.randn(2, 8),
-            pos=torch.randn(4, 3),
-        ).to(cpu_device)
-
+            x=torch.randn(3, 2),
+            edge_index=torch.tensor([[0, 1], [1, 2]]),
+            edge_attr=torch.randn(2, 4),
+        )
         predictor._forward(data)
+        assert seen["edge_weight"] is None
 
-        assert "edge_attr" in received_kwargs
-        assert "pos" not in received_kwargs
+    def test_a_variadic_forward_gets_only_what_its_capabilities_name(
+        self, cpu_device, working_root_dir
+    ):
+        seen = {}
 
-    def test_forward_filters_kwargs_for_fixed_signature(self, cpu_device, working_root_dir):
-        """Test _forward filters kwargs for model with fixed signature."""
-
-        class FixedSigModel(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.linear = nn.Linear(16, 1)
-
-            def forward(self, x, edge_index, edge_attr=None):
-                return self.linear(x.mean(dim=0, keepdim=True))
-
-        model = FixedSigModel()
-        predictor = Predictor(model=model, working_root_dir=working_root_dir, device=cpu_device)
-
-        data = Data(
-            x=torch.randn(4, 16),
-            edge_index=torch.tensor([[0, 1], [1, 0]]),
-            edge_attr=torch.randn(2, 8),
-            pos=torch.randn(4, 3),  # Not accepted by model
-        ).to(cpu_device)
-
-        # Should NOT raise even though pos isn't in model signature
-        result = predictor._forward(data)
-        assert isinstance(result, torch.Tensor)
-
-
-# =============================================================================
-# FORWARD FALLBACK LOGIC TESTS
-# =============================================================================
-
-
-class TestForwardFallback:
-    """Test _forward fallback logic when signature introspection fails."""
-
-    def test_forward_fallback_3d_path(self, cpu_device, working_root_dir):
-        """Test _forward fallback path for 3D models when introspection fails."""
-
-        class FallbackModel(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.linear = nn.Linear(1, 1)
-
-            def forward(self, z, pos, **kwargs):
-                return torch.tensor([[0.5]])
-
-        model = FallbackModel()
-        predictor = Predictor(model=model, working_root_dir=working_root_dir, device=cpu_device)
-
-        # Force fallback by patching inspect.signature to raise
-        data = Data(z=torch.tensor([6, 8]), pos=torch.randn(2, 3)).to(cpu_device)
-
-        with patch("inspect.signature", side_effect=ValueError("Introspection failure")):
-            result = predictor._forward(data)
-            assert isinstance(result, torch.Tensor)
-
-    def test_forward_fallback_standard_gnn_path(self, cpu_device, working_root_dir):
-        """Test _forward fallback path for standard GNNs when introspection fails."""
-
-        class FallbackGNN(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.linear = nn.Linear(16, 1)
-
+        class Variadic(nn.Module):
             def forward(self, x, edge_index, **kwargs):
-                return self.linear(x.mean(dim=0, keepdim=True))
+                seen.update(kwargs)
+                return x
 
-        model = FallbackGNN()
-        predictor = Predictor(model=model, working_root_dir=working_root_dir, device=cpu_device)
+        predictor = Predictor(
+            model=Variadic(), working_root_dir=working_root_dir, device=cpu_device
+        )
+        data = Batch.from_data_list(
+            [
+                Data(
+                    x=torch.randn(3, 2),
+                    edge_index=torch.tensor([[0], [1]]),
+                    edge_attr=torch.randn(1, 4),
+                )
+            ]
+        )
+        predictor._forward(data)
+        assert seen == {}
 
-        data = Data(x=torch.randn(4, 16), edge_index=torch.tensor([[0, 1], [1, 0]])).to(cpu_device)
+    def test_a_forward_without_keywords_is_refused(self, cpu_device, working_root_dir):
+        class Positional(nn.Module):
+            def forward(self, data):
+                return data.x
 
-        with patch("inspect.signature", side_effect=TypeError("Introspection failure")):
-            result = predictor._forward(data)
-            assert isinstance(result, torch.Tensor)
-
-
-# =============================================================================
-# FORWARD MODEL UNWRAPPING TESTS
-# =============================================================================
-
-
-class TestForwardModelUnwrapping:
-    """Test _forward model unwrapping logic (GraphLevelModelWrapper)."""
-
-    def test_forward_unwraps_wrapper_model(self, cpu_device, working_root_dir):
-        """Test _forward unwraps wrapped models for signature introspection."""
-
-        class InnerModel(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.linear = nn.Linear(16, 1)
-
-            def forward(self, x, edge_index, batch=None):
-                return self.linear(x.mean(dim=0, keepdim=True))
-
-        class WrapperModel(nn.Module):
-            def __init__(self, model):
-                super().__init__()
-                self.model = model
-
-            def forward(self, x, edge_index, **kwargs):
-                return self.model(x, edge_index, **kwargs)
-
-        inner = InnerModel()
-        wrapper = WrapperModel(inner)
-        predictor = Predictor(model=wrapper, working_root_dir=working_root_dir, device=cpu_device)
-
-        data = Data(x=torch.randn(4, 16), edge_index=torch.tensor([[0, 1], [1, 0]])).to(cpu_device)
-
-        result = predictor._forward(data)
-        assert isinstance(result, torch.Tensor)
+        predictor = Predictor(
+            model=Positional(), working_root_dir=working_root_dir, device=cpu_device
+        )
+        with pytest.raises(ModelCapabilityError, match="accepts no such keyword"):
+            predictor._forward(Data(x=torch.randn(2, 2), edge_index=torch.tensor([[0], [1]])))
 
 
 if __name__ == "__main__":

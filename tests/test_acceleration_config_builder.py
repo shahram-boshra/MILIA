@@ -160,7 +160,7 @@ def test_compiled_checkpoint_loads_into_plain_model(tmp_path):
 def test_num_graphs_reaches_compiled_wrapper():
     batch = next(iter(_loader()))
     trainer = _trainer(torch.compile(_model(), backend="eager"))
-    assert trainer._num_graphs_kwargs(batch) == {"num_graphs": batch.num_graphs}
+    assert trainer.call_plan.kwargs(batch)["num_graphs"] == batch.num_graphs
 
 
 # --- YAML → manager → training step ----------------------------------------------------------------

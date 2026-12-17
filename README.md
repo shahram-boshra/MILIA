@@ -421,7 +421,7 @@ The `mobile` and `iot` targets are deprecated (`DeprecationWarning`) and will be
 
 ### Exporting a model to ONNX
 
-With the `onnx` extra (`pip install 'milia-py[onnx]'`), a trained model exports to ONNX with PyTorch's `torch.export`-based exporter. Pass a PyG `Data` or `Batch` as the example: the ONNX inputs become `x`, `edge_index`, `edge_attr` (when the data has it) and `batch`, with dynamic node and edge counts, and the output has one row per graph.
+With the `onnx` extra (`pip install 'milia-py[onnx]'`), a trained model exports to ONNX with PyTorch's `torch.export`-based exporter. Pass a PyG `Data` or `Batch` as the example: the ONNX inputs become the ones the model's call plan names (`x`, `edge_index`, `edge_attr` for a model built to take edge features, `batch`; `z` and `pos` for a 3D model), with dynamic node and edge counts, so the exported model is called as MILIA's `Trainer` and `Predictor` call it. A graph-level model's output has one row per graph.
 
 ```python
 from milia_pipeline.models.deployment.onnx_export import export_onnx

@@ -45,8 +45,19 @@ def test_edge_features_follow_edge_dim(model_class):
 
 
 def test_attached_capabilities_belong_to_the_instance():
-    caps = ModelCapabilities(outputs=(OutputSpec("features", "node", "features"),))
-    inner = nn.Linear(2, 2)
+    caps = ModelCapabilities(
+        outputs=(OutputSpec("features", "node", "features"),), uses_graph_structure=False
+    )
+
+    class PerAtom(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lin = nn.Linear(2, 2)
+
+        def forward(self, x):
+            return self.lin(x)
+
+    inner = PerAtom()
     attach_capabilities(inner, caps)
     assert attached_capabilities(inner) is caps
     assert "_milia_capabilities" not in str(list(inner.state_dict()))
@@ -58,8 +69,19 @@ def test_attached_capabilities_belong_to_the_instance():
 
 
 def test_compiled_module_is_looked_through():
-    caps = ModelCapabilities(outputs=(OutputSpec("features", "node", "features"),))
-    inner = nn.Linear(2, 2)
+    caps = ModelCapabilities(
+        outputs=(OutputSpec("features", "node", "features"),), uses_graph_structure=False
+    )
+
+    class PerAtom(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lin = nn.Linear(2, 2)
+
+        def forward(self, x):
+            return self.lin(x)
+
+    inner = PerAtom()
     attach_capabilities(inner, caps)
 
     class Compiled(nn.Module):  # stands in for torch.compile's OptimizedModule

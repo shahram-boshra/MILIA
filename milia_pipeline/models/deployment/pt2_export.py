@@ -60,9 +60,9 @@ def export_pt2(
     Args:
         model: Model to export (put in eval mode).
         filepath: Output file; its suffix must be ``.pt2``.
-        example: For a graph model, a PyG ``Data``/``Batch``: the inputs become ``x``,
-            ``edge_index``, ``edge_attr`` (when present) and ``batch``, with dynamic node and
-            edge counts. For any other module, a tensor or a tuple of tensors.
+        example: For a graph model, a PyG ``Data``/``Batch``: the inputs become the ones the
+            model's call plan names, with dynamic node and edge counts. For any other module, a
+            tensor or a tuple of tensors.
         dynamic_shapes: ``torch.export`` dynamic shapes (graph models: set automatically).
         aot_compile: Write an AOTInductor package instead of the ``ExportedProgram``.
         inductor_configs: Inductor options for ``aot_compile=True``.

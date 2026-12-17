@@ -545,6 +545,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A model is called the same way in training, at serving and in export: once, by keyword, with the inputs of
+  its call plan (`milia_pipeline.models.call_plan`). The plan is resolved when the model is built, from the
+  network's capabilities as built: `z` and `pos` for a 3D network, else `x`, `edge_index` when it reads the
+  edges, `edge_attr` when it takes edge features, and `batch` when its forward names it; a wrapper or ensemble
+  plans each member's inputs and adds the graph count it pools with, an edge decoder the pairs it scores. The
+  Trainer, the `Predictor`, the graph and edge wrappers, the parallel, sequential and hierarchical ensembles,
+  ONNX and `.pt2` export and fine-tuning all read it; signature reading per call, the chains of calling
+  conventions tried in turn, the hard-coded list of models without edge features and the retry on a "same
+  number of dimensions" error are gone. Effects:
+  - PyG `GAT` and `PNA` built with `edge_dim` train on edge features and are served with them: GAT's edge
+    attention (`lin_edge`, `att_edge`) was never trained and its predictions differed from training; PNA
+    failed (`mat1 and mat2 shapes cannot be multiplied`). Built without `edge_dim`, neither gets them.
+  - A custom architecture passes edge features to each convolution that takes them as built (`GATConv`,
+    `GATv2Conv`, `TransformerConv` and `GENConv` with `edge_dim`, `GeneralConv` with `in_edge_channels`, `CGConv`
+    with `dim`, and `NNConv`, `GMMConv`, `SplineConv`, `HEATConv`).
+  - Data without an input the plan names (`edge_attr`, `z`, `pos`) is refused before the call, naming it.
+  - Models whose export failed with "failed to bind arguments" (PyG `MLP`, `PMLP`, `Polynormer`, `RECT_L`,
+    `SGFormer` to `.pt2`, plugins) now export, and so do PyG `GCN` and the graph autoencoders (`GAE`, `VGAE`,
+    `ARGA`, `ARGVA`) for edge tasks, whose export failed on mismatched edge sizes: edge features no longer land
+    in their edge-weight argument. The exported inputs are the ones the plan names. `GraphUNet` (its pooling
+    branches on data values) and `SGFormer` to ONNX still do not export.
+  - The factory no longer switches off GCN's self-loops (`add_self_loops`) when the data carries edge features:
+    GCN is defined with them, and it is never given edge features.
+  - Fine-tuning with the encoder frozen freezes the parameters that compute the model's declared
+    representation and trains the rest; it froze every parameter whose name contained "conv", which left
+    nothing to train in a PyG message-passing model built without a separate head (all of its weights sit
+    in `convs`). A model that declares no representation is refused, naming why.
+  - Checkpoints record the plan (`model_info["call_plan"]`); a load whose rebuilt model takes other inputs is
+    refused. A checkpoint from before keeps the inputs it was trained with: one recording
+    `uses_edge_features: false` runs without the edge features its networks take optionally, with a warning
+    to retrain.
+  - A model that composes others (a plugin) declares its inputs with `milia_call_plan`; one whose primary
+    output another method returns registers an `EntryPoint` (`call_plan.register_entry_point`), as PyG's graph
+    autoencoders (`encode`) are.
+
 - Link prediction no longer fails on molecules with as many bonds as targets, and a failed data preparation stops
   the run. Each molecule carried the names of its target columns as lists (`y_property_names`,
   `node_y_property_names`); PyG takes a list attribute whose length equals a molecule's bond (atom) count for a

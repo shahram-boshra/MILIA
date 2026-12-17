@@ -24,8 +24,8 @@ from milia_pipeline.models.builders.model_composer import (
     _needs_graph_pooling,
     _resolve_num_graphs,
 )
+from milia_pipeline.models.call_plan import CallPlan, call_plan
 from milia_pipeline.models.factory.model_factory import GraphLevelModelWrapper
-from milia_pipeline.models.training.trainer import Trainer
 
 N_GRAPHS = 4
 
@@ -130,7 +130,8 @@ def test_wrapper_known_count_is_sync_free_and_matches_unknown():
 
 def test_wrapper_forwards_count_only_to_capable_inner_model():
     class Capable(nn.Module):
-        accepts_num_graphs = True
+        def milia_call_plan(self) -> CallPlan:
+            return CallPlan(("x", "edge_index", "batch", "num_graphs"))
 
         def __init__(self) -> None:
             super().__init__()
@@ -179,10 +180,11 @@ def test_ensemble_known_count_sync_free_and_matches_unknown(kind):
 
 
 @pytest.mark.parametrize("kind", ["parallel", "sequential"])
-def test_ensemble_reads_count_from_batch_object(kind):
+def test_ensemble_called_by_its_plan_reads_count_from_the_batch(kind):
     b = _batch()
+    model = _ensemble(kind)
     with no_host_sync():
-        out = _ensemble(kind)(b)
+        out = call_plan(model).call(model, b)
     assert out.shape == (N_GRAPHS, 3)
 
 
@@ -194,23 +196,19 @@ def test_wrapped_ensemble_threads_count_end_to_end():
     assert out.shape == (N_GRAPHS, 3)
 
 
-# --- Trainer -----------------------------------------------------------------------------------
-def _num_graphs_kwargs(model, batch):
-    trainer = Trainer.__new__(Trainer)  # only the helper is exercised
-    trainer.model = model
-    return trainer._num_graphs_kwargs(batch)
+# --- callers: the count is passed as the plan says ----------------------------------------------
+def _num_graphs(model, batch):
+    return call_plan(model).kwargs(batch).get("num_graphs")
 
 
-def test_trainer_passes_count_only_to_declaring_models():
+def test_the_count_goes_only_to_models_whose_plan_takes_it():
     b = _batch()
-    assert _num_graphs_kwargs(GraphLevelModelWrapper(NodeGCN(), "graph_regression"), b) == {
-        "num_graphs": N_GRAPHS
-    }
-    assert _num_graphs_kwargs(NodeGCN(), b) == {}
-    assert _num_graphs_kwargs(MagicMock(), b) == {}  # truthy mock attributes are not an opt-in
+    assert _num_graphs(GraphLevelModelWrapper(NodeGCN(), "graph_regression"), b) == N_GRAPHS
+    assert _num_graphs(NodeGCN(), b) is None
 
 
-def test_trainer_requires_an_int_count():
+def test_only_an_int_count_is_passed():
     fake = MagicMock()
     fake.num_graphs = torch.tensor(4)
-    assert _num_graphs_kwargs(GraphLevelModelWrapper(NodeGCN(), "graph_regression"), fake) == {}
+    plan = call_plan(GraphLevelModelWrapper(NodeGCN(), "graph_regression"))
+    assert "num_graphs" not in plan.kwargs({"x": 1, "edge_index": 2, "num_graphs": fake.num_graphs})

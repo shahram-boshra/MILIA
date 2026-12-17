@@ -2,8 +2,11 @@
 
 A MILIA graph model takes a batch of molecular graphs, whose node and edge counts change from
 batch to batch. It is captured from a PyG ``Data``/``Batch`` example with positional tensor
-inputs (``x``, ``edge_index``, ``edge_attr`` when present, ``batch``) and dynamic node and edge
-dimensions, so the exported program accepts any batch and returns one row per graph.
+inputs, the ones its call plan names (``models/call_plan.py``: ``x`` or ``z`` and ``pos``,
+``edge_index``, ``edge_attr`` for a model that takes edge features, ``batch``,
+``edge_label_index`` for an edge decoder when the example has the pairs), with dynamic node, edge
+and pair dimensions, so the exported program accepts any batch and is called as MILIA's
+``Trainer`` and ``Predictor`` call the model.
 
 Capture runs ``torch.export`` in strict mode (TorchDynamo) first: it keeps the graph count, which
 depends on the values of ``batch``, symbolic. Non-strict tracing raises on it
@@ -22,49 +25,81 @@ from torch.export import Dim
 
 from milia_pipeline.exceptions import ExportError
 from milia_pipeline.models._graph_trace import is_graph_model
-
-GRAPH_INPUTS = ("x", "edge_index", "edge_attr", "batch")
+from milia_pipeline.models.call_plan import CallPlan, call_plan
 
 
 class GraphModelInputs(nn.Module):
     """A MILIA graph model with positional tensor inputs, which an exported program needs.
 
-    Exported inputs are tensors: no PyG ``Data`` objects and no ``None``. The model is called as
-    MILIA's ``Predictor`` calls it: ``model(x, edge_index, edge_attr=..., batch=...)``.
+    Exported inputs are tensors: no PyG ``Data`` objects and no ``None``. The model is called
+    through its call plan, by keyword, as MILIA's ``Trainer`` and ``Predictor`` call it.
     """
 
-    def __init__(self, model: nn.Module, input_names: Sequence[str]):
+    def __init__(self, model: nn.Module, input_names: Sequence[str], plan: CallPlan):
         super().__init__()
         self.model = model
         self.input_names = tuple(input_names)
+        self.plan = plan
 
     def forward(self, *tensors: torch.Tensor) -> torch.Tensor:
         named = dict(zip(self.input_names, tensors, strict=True))
-        return self.model(named.pop("x"), named.pop("edge_index"), **named)
+        return self.plan.select(self.plan.method(self.model)(**named))
 
 
-def graph_example_inputs(data: Any) -> tuple[tuple[str, ...], tuple[torch.Tensor, ...]]:
-    """Input names and tensors of a PyG ``Data``/``Batch``, in :data:`GRAPH_INPUTS` order.
+def graph_example_inputs(
+    data: Any, plan: CallPlan
+) -> tuple[tuple[str, ...], tuple[torch.Tensor, ...]]:
+    """Input names and tensors of a PyG ``Data``/``Batch`` for a model called by ``plan``.
 
-    A single ``Data`` gets an all-zero ``batch`` (one graph), so the exported model always takes
-    a ``batch`` vector and returns one row per graph.
+    The plan's inputs, in its order, except ``num_graphs`` (a Python int, not a tensor) and
+    ``edge_label_index`` when the example has none (an edge decoder then scores the graph's own
+    edges). A single ``Data`` gets an all-zero ``batch`` (one graph), so the exported model
+    always takes a ``batch`` vector when its plan does.
+
+    Raises:
+        ExportError: The example lacks an input the plan names.
     """
-    if getattr(data, "x", None) is None or getattr(data, "edge_index", None) is None:
-        raise ExportError("Exporting a graph model needs an example with `x` and `edge_index`")
-    tensors = {"x": data.x, "edge_index": data.edge_index}
-    if getattr(data, "edge_attr", None) is not None:
-        tensors["edge_attr"] = data.edge_attr
-    batch = getattr(data, "batch", None)
-    tensors["batch"] = batch if batch is not None else torch.zeros(data.x.size(0), dtype=torch.long)
-    names = tuple(name for name in GRAPH_INPUTS if name in tensors)
-    return names, tuple(tensors[name] for name in names)
+    names: list[str] = []
+    tensors: list[torch.Tensor] = []
+    for name in plan.inputs:
+        if name == "num_graphs":
+            continue
+        value = getattr(data, name, None)
+        if name == "batch" and value is None:
+            nodes = getattr(data, "x", None)
+            nodes = nodes if nodes is not None else getattr(data, "z", None)
+            if nodes is None:
+                raise ExportError("Exporting a graph model needs an example with `x` or `z`")
+            value = torch.zeros(nodes.size(0), dtype=torch.long)
+        if value is None:
+            if name == "edge_label_index":
+                continue
+            raise ExportError(
+                f"Exporting {plan.network or 'the model'} needs an example with {name!r}: its "
+                "call plan takes it"
+            )
+        names.append(name)
+        tensors.append(value)
+    return tuple(names), tuple(tensors)
+
+
+_DYNAMIC_DIMS = {
+    "x": (0, "num_nodes"),
+    "z": (0, "num_nodes"),
+    "pos": (0, "num_nodes"),
+    "batch": (0, "num_nodes"),
+    "edge_index": (1, "num_edges"),
+    "edge_attr": (0, "num_edges"),
+    "edge_label_index": (1, "num_pairs"),
+}
 
 
 def graph_dynamic_shapes(input_names: Sequence[str]) -> tuple[tuple[dict[int, Dim], ...]]:
-    """``torch.export`` dynamic shapes for graph inputs: dynamic node and edge counts."""
-    nodes, edges = Dim("num_nodes"), Dim("num_edges")
-    spec = {"x": {0: nodes}, "edge_index": {1: edges}, "edge_attr": {0: edges}, "batch": {0: nodes}}
-    return (tuple(spec[name] for name in input_names),)  # one entry: the *tensors argument
+    """``torch.export`` dynamic shapes for graph inputs: dynamic node, edge and pair counts."""
+    dims = {label: Dim(label) for _, label in _DYNAMIC_DIMS.values()}
+    return (
+        tuple({_DYNAMIC_DIMS[name][0]: dims[_DYNAMIC_DIMS[name][1]]} for name in input_names),
+    )  # one entry: the *tensors argument
 
 
 def is_graph_data(example: Any) -> bool:
@@ -89,18 +124,19 @@ def prepare(
         ExportError: A graph model with an example that is not a PyG ``Data``/``Batch``.
     """
     if is_graph_data(example):
-        names, args = graph_example_inputs(example)
+        plan = call_plan(model)
+        names, args = graph_example_inputs(example, plan)
         return (
-            GraphModelInputs(model, names).eval(),
+            GraphModelInputs(model, names, plan).eval(),
             args,
             names,
             graph_dynamic_shapes(names) if dynamic_shapes is None else dynamic_shapes,
         )
     if is_graph_model(model):
         raise ExportError(
-            "A graph model is exported from a PyG Data or Batch example (its x, edge_index, "
-            "edge_attr and batch become the exported inputs); a tensor example cannot describe a "
-            "batch of graphs"
+            "A graph model is exported from a PyG Data or Batch example (the inputs its call plan "
+            "names become the exported inputs); a tensor example cannot describe a batch of "
+            "graphs"
         )
     return model, example if isinstance(example, tuple) else (example,), None, dynamic_shapes
 

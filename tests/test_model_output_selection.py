@@ -102,7 +102,7 @@ def test_compiled_module_is_looked_through():
 def test_graph_wrapper_uses_the_primary_output():
     b = _batch()
     wrapper = GraphLevelModelWrapper(EnergyAndForces(), "graph_regression")
-    out = wrapper(b.z, b.pos, batch=b.batch, num_graphs=b.num_graphs)
+    out = wrapper(z=b.z, pos=b.pos, batch=b.batch, num_graphs=b.num_graphs)
     assert out.shape == (b.num_graphs, 1)
 
 
@@ -118,9 +118,7 @@ def test_ensemble_3d_member_uses_the_primary_output():
     ensemble = ParallelEnsemble(
         models=[EnergyAndForces()], weights=[1.0], fusion="mean", task_type="graph_regression"
     )
-    out = ensemble._call_model_with_signature(
-        ensemble.models[0], b.x, b.edge_index, None, b.batch, None, z=b.z, pos=b.pos
-    )
+    out = ensemble.member_plans[0].call(ensemble.models[0], b)
     assert torch.is_tensor(out) and out.shape == (b.num_graphs, 1)
 
 
@@ -144,7 +142,7 @@ def test_visnet_trains_and_predicts_through_milia(tmp_path):
         sample_data=graphs[0],
     )
     batch = Batch.from_data_list(graphs)
-    out = model(batch.z, batch.pos, batch=batch.batch, num_graphs=batch.num_graphs)
+    out = model(z=batch.z, pos=batch.pos, batch=batch.batch, num_graphs=batch.num_graphs)
     assert out.shape[0] == len(graphs)
     out.sum().backward()  # trainable: gradients reach the parameters
     assert any(p.grad is not None for p in model.parameters())

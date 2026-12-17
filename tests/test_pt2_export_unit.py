@@ -16,6 +16,7 @@ import torch.nn as nn
 from torch_geometric.data import Batch, Data
 
 from milia_pipeline.exceptions import ExportError
+from milia_pipeline.models.call_plan import call_plan
 from milia_pipeline.models.deployment.onnx_export import graph_example_inputs
 from milia_pipeline.models.deployment.pt2_export import METADATA_FILE, export_pt2
 from milia_pipeline.models.factory.model_factory import ModelFactory
@@ -78,7 +79,7 @@ def test_exported_program_runs_other_batch_sizes(name, edge_dim, extra, tmp_path
     path = export_pt2(model, tmp_path / f"{name}.pt2", example)
 
     loaded = torch.export.load(path).module()
-    _, tensors = graph_example_inputs(other)
+    _, tensors = graph_example_inputs(other, call_plan(model))
     torch.testing.assert_close(loaded(*tensors), _eager(model, other), rtol=1e-4, atol=1e-5)
     assert loaded(*tensors).shape == (3, 2)  # one row per graph
 
@@ -113,7 +114,7 @@ def test_aot_inductor_package_runs_other_batch_sizes(tmp_path):
     path = export_pt2(model, tmp_path / "gcn_aoti.pt2", example, aot_compile=True)
 
     compiled = torch._inductor.aoti_load_package(str(path))
-    _, tensors = graph_example_inputs(other)
+    _, tensors = graph_example_inputs(other, call_plan(model))
     out = compiled(*tensors)
     out = out[0] if isinstance(out, list | tuple) else out
     torch.testing.assert_close(out, _eager(model, other), rtol=1e-4, atol=1e-5)

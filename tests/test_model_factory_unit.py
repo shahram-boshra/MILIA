@@ -59,9 +59,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 import torch
 import torch.nn as nn
-from torch_geometric.data import Data
+from torch_geometric.data import Batch, Data
 
 # Import the module under test
+from milia_pipeline.models.call_plan import CallPlan, attach_call_plan, call_plan
 from milia_pipeline.models.factory.model_factory import (
     # Helper constant (optional-kernel probes)
     _PYG_KERNEL_PROBES,
@@ -2558,233 +2559,30 @@ class TestCreateModelWithInfo:
         assert isinstance(model_info, dict)
         assert "uses_edge_features" in model_info
 
-    @patch("milia_pipeline.models.factory.model_factory.ModelRegistry")
-    def test_uses_edge_features_true_when_requires_edge_features(
-        self, mock_registry_class, mock_torch_module
-    ):
-        """Test uses_edge_features=True when model requires edge features."""
-        mock_registry = MagicMock()
-        mock_registry.has_model.return_value = True
-        mock_registry.get_model.return_value = mock_torch_module
-        mock_registry._models = {}
-        mock_registry_class.return_value = mock_registry
-
-        factory = ModelFactory()
-
-        with patch.object(factory, "get_model_info") as mock_get_info:
-            mock_get_info.return_value = {
-                "name": "NNConv",
-                "requires_edge_features": True,
-                "hyperparameters": {},
-            }
-            with patch.object(factory, "create_model") as mock_create:
-                mock_create.return_value = mock_torch_module()
-
-                model, model_info = factory.create_model_with_info(
-                    name="NNConv",
-                    hyperparameters={"in_channels": 16, "out_channels": 1},
-                    task_type="node_regression",
-                )
-
-        assert model_info["uses_edge_features"] is True
-
-    @patch("milia_pipeline.models.factory.model_factory.ModelRegistry")
-    def test_uses_edge_features_true_when_edge_dim_configured(
-        self, mock_registry_class, mock_torch_module
-    ):
-        """Test uses_edge_features=True when edge_dim is configured."""
-        mock_registry = MagicMock()
-        mock_registry.has_model.return_value = True
-        mock_registry.get_model.return_value = mock_torch_module
-        mock_registry._models = {}
-        mock_registry_class.return_value = mock_registry
-
-        factory = ModelFactory()
-
-        with patch.object(factory, "get_model_info") as mock_get_info:
-            mock_get_info.return_value = {
-                "name": "GAT",
-                "requires_edge_features": False,
-                "hyperparameters": {
-                    "edge_dim": {"type": "integer", "default": None},
-                },
-            }
-            with patch.object(factory, "create_model") as mock_create:
-                mock_create.return_value = mock_torch_module()
-
-                model, model_info = factory.create_model_with_info(
-                    name="GAT",
-                    hyperparameters={"in_channels": 16, "out_channels": 1, "edge_dim": 8},
-                    task_type="graph_regression",
-                )
-
-        assert model_info["uses_edge_features"] is True
-
-    @patch("milia_pipeline.models.factory.model_factory.ModelRegistry")
-    def test_uses_edge_features_true_when_in_edge_channels_configured(
-        self, mock_registry_class, mock_torch_module
-    ):
-        """Test uses_edge_features=True when in_edge_channels is configured."""
-        mock_registry = MagicMock()
-        mock_registry.has_model.return_value = True
-        mock_registry.get_model.return_value = mock_torch_module
-        mock_registry._models = {}
-        mock_registry_class.return_value = mock_registry
-
-        factory = ModelFactory()
-
-        with patch.object(factory, "get_model_info") as mock_get_info:
-            mock_get_info.return_value = {
-                "name": "GeneralConv",
-                "requires_edge_features": False,
-                "hyperparameters": {
-                    "in_edge_channels": {"type": "integer", "default": None},
-                },
-            }
-            with patch.object(factory, "create_model") as mock_create:
-                mock_create.return_value = mock_torch_module()
-
-                model, model_info = factory.create_model_with_info(
-                    name="GeneralConv",
-                    hyperparameters={"in_channels": 16, "out_channels": 1, "in_edge_channels": 4},
-                    task_type="node_regression",
-                )
-
-        assert model_info["uses_edge_features"] is True
-
-    @patch("milia_pipeline.models.factory.model_factory.ModelRegistry")
-    def test_uses_edge_features_false_when_no_edge_params(
-        self, mock_registry_class, mock_torch_module
-    ):
-        """Test uses_edge_features=False when no edge params configured."""
-        mock_registry = MagicMock()
-        mock_registry.has_model.return_value = True
-        mock_registry.get_model.return_value = mock_torch_module
-        mock_registry._models = {}
-        mock_registry_class.return_value = mock_registry
-
-        factory = ModelFactory()
-
-        with patch.object(factory, "get_model_info") as mock_get_info:
-            mock_get_info.return_value = {
-                "name": "GCN",
-                "requires_edge_features": False,
-                "hyperparameters": {},
-            }
-            with patch.object(factory, "create_model") as mock_create:
-                mock_create.return_value = mock_torch_module()
-
-                model, model_info = factory.create_model_with_info(
-                    name="GCN",
-                    hyperparameters={"in_channels": 16, "out_channels": 1},
-                    task_type="graph_regression",
-                )
-
-        assert model_info["uses_edge_features"] is False
-
-    def test_detect_edge_feature_params_finds_edge_dim(self):
-        """Test _detect_edge_feature_params finds edge_dim parameter."""
-        schema = {
-            "in_channels": {"type": "integer", "required": True},
-            "edge_dim": {"type": "integer", "default": None},
-            "out_channels": {"type": "integer", "required": True},
-        }
-
-        result = ModelFactory._detect_edge_feature_params(schema)
-
-        assert "edge_dim" in result
-        assert "in_channels" not in result
-        assert "out_channels" not in result
-
-    def test_detect_edge_feature_params_finds_in_edge_channels(self):
-        """Test _detect_edge_feature_params finds in_edge_channels parameter."""
-        schema = {
-            "in_channels": {"type": "integer", "required": True},
-            "in_edge_channels": {"type": "integer", "default": None},
-            "out_channels": {"type": "integer", "required": True},
-        }
-
-        result = ModelFactory._detect_edge_feature_params(schema)
-
-        assert "in_edge_channels" in result
-        assert len(result) == 1
-
-    def test_detect_edge_feature_params_finds_multiple(self):
-        """Test _detect_edge_feature_params finds multiple edge params."""
-        schema = {
-            "edge_dim": {"type": "integer", "default": None},
-            "edge_features_size": {"type": "integer", "default": 16},
-            "hidden_channels": {"type": "integer", "default": 64},
-        }
-
-        result = ModelFactory._detect_edge_feature_params(schema)
-
-        assert "edge_dim" in result
-        assert "edge_features_size" in result
-        assert "hidden_channels" not in result
-
-    def test_detect_edge_feature_params_ignores_non_integer(self):
-        """Test _detect_edge_feature_params ignores non-integer edge params."""
-        schema = {
-            "edge_dim": {"type": "integer", "default": None},
-            "edge_model": {"type": "module", "default": None},  # Not integer
-            "use_edge_features": {"type": "boolean", "default": False},  # Not integer
-        }
-
-        result = ModelFactory._detect_edge_feature_params(schema)
-
-        assert "edge_dim" in result
-        assert "edge_model" not in result
-        assert "use_edge_features" not in result
-
-    def test_detect_edge_feature_params_empty_schema(self):
-        """Test _detect_edge_feature_params with empty schema."""
-        result = ModelFactory._detect_edge_feature_params({})
-
-        assert result == []
-
-    def test_detect_edge_feature_params_no_edge_params(self):
-        """Test _detect_edge_feature_params when no edge params exist."""
-        schema = {
-            "in_channels": {"type": "integer", "required": True},
-            "hidden_channels": {"type": "integer", "default": 64},
-            "num_layers": {"type": "integer", "default": 2},
-        }
-
-        result = ModelFactory._detect_edge_feature_params(schema)
-
-        assert result == []
-
-    @patch("milia_pipeline.models.factory.model_factory.ModelRegistry")
-    def test_detected_edge_params_in_model_info(self, mock_registry_class, mock_torch_module):
-        """Test detected_edge_params is included in model_info."""
-        mock_registry = MagicMock()
-        mock_registry.has_model.return_value = True
-        mock_registry.get_model.return_value = mock_torch_module
-        mock_registry._models = {}
-        mock_registry_class.return_value = mock_registry
-
-        factory = ModelFactory()
-
-        with patch.object(factory, "get_model_info") as mock_get_info:
-            mock_get_info.return_value = {
-                "name": "GAT",
-                "requires_edge_features": False,
-                "hyperparameters": {
-                    "edge_dim": {"type": "integer", "default": None},
-                },
-            }
-            with patch.object(factory, "create_model") as mock_create:
-                mock_create.return_value = mock_torch_module()
-
-                model, model_info = factory.create_model_with_info(
-                    name="GAT",
-                    hyperparameters={"in_channels": 16, "out_channels": 1},
-                    task_type="graph_regression",
-                )
-
-        assert "detected_edge_params" in model_info
-        assert "edge_dim" in model_info["detected_edge_params"]
+    @pytest.mark.parametrize(
+        ("name", "extra", "takes_edges"),
+        [("GCN", {}, False), ("GAT", {}, False), ("GAT", {"edge_dim": 3}, True)],
+        ids=["GCN", "GAT", "GAT-edge_dim"],
+    )
+    def test_model_info_records_the_call_plan(self, name, extra, takes_edges):
+        """The plan, resolved from the built network's capabilities, is recorded; whether the
+        model uses edge features is read from it (PyG GAT takes them only with edge_dim)."""
+        sample = Data(
+            x=torch.randn(4, 5),
+            edge_index=torch.tensor([[0, 1, 2], [1, 2, 3]]),
+            edge_attr=torch.randn(3, 3),
+        )
+        model, model_info = ModelFactory().create_model_with_info(
+            name=name,
+            hyperparameters={"hidden_channels": 8, "num_layers": 2, "out_channels": 1, **extra},
+            task_type="graph_regression",
+            sample_data=sample,
+        )
+        plan = call_plan(model)
+        assert model_info["call_plan"] == plan.to_record()
+        assert model_info["uses_edge_features"] is takes_edges
+        assert plan.takes("edge_attr") is takes_edges
+        assert "detected_edge_params" not in model_info
 
 
 # =============================================================================
@@ -2933,33 +2731,40 @@ class TestValidateModelDependencies:
 # =============================================================================
 
 
+class PerNode(nn.Linear):
+    """``nn.Linear`` applied per node, called as MILIA calls a network: by keyword ``x``."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return super().forward(x)
+
+
 class TestGraphLevelModelWrapperInit:
     """Test GraphLevelModelWrapper initialization."""
 
     def test_init_stores_model(self):
         """Test initialization stores the model."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(mock_model, task_type="graph_regression")
 
         assert wrapper.model is mock_model
 
     def test_init_stores_task_type(self):
         """Test initialization stores task_type."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(mock_model, task_type="graph_classification")
 
         assert wrapper.task_type == "graph_classification"
 
     def test_init_default_pooling_method(self):
         """Test initialization uses 'mean' as default pooling method."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(mock_model, task_type="graph_regression")
 
         assert wrapper.pooling_method == "mean"
 
     def test_init_custom_pooling_method(self):
         """Test initialization with custom pooling method."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(
             mock_model, task_type="graph_regression", pooling_method="max"
         )
@@ -2968,14 +2773,14 @@ class TestGraphLevelModelWrapperInit:
 
     def test_init_out_channels(self):
         """Test initialization with out_channels."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(mock_model, task_type="graph_regression", out_channels=8)
 
         assert wrapper.out_channels == 8
 
     def test_init_output_projection_none_when_width_unknown(self):
         """No width given, recorded or in out_channels: no projection is built."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(mock_model, task_type="graph_regression", out_channels=8)
 
         assert wrapper.output_projection is None
@@ -2983,7 +2788,7 @@ class TestGraphLevelModelWrapperInit:
     def test_init_builds_output_projection_from_model_width(self):
         """The projection exists after __init__, before any forward or optimizer."""
         wrapper = GraphLevelModelWrapper(
-            nn.Linear(10, 1), task_type="graph_regression", out_channels=8, model_out_channels=1
+            PerNode(10, 1), task_type="graph_regression", out_channels=8, model_out_channels=1
         )
 
         assert isinstance(wrapper.output_projection, nn.Linear)
@@ -2995,9 +2800,9 @@ class TestGraphLevelModelWrapperInit:
     def test_init_reads_recorded_width_then_out_channels_attribute(self):
         from milia_pipeline.models.output_width import record_output_width
 
-        recorded = nn.Linear(10, 3)
+        recorded = PerNode(10, 3)
         record_output_width(recorded, 3)
-        attribute = nn.Linear(10, 4)
+        attribute = PerNode(10, 4)
         attribute.out_channels = 4
 
         for model, width in ((recorded, 3), (attribute, 4)):
@@ -3006,7 +2811,7 @@ class TestGraphLevelModelWrapperInit:
 
     def test_no_projection_when_widths_match(self):
         wrapper = GraphLevelModelWrapper(
-            nn.Linear(10, 8), task_type="graph_regression", out_channels=8, model_out_channels=8
+            PerNode(10, 8), task_type="graph_regression", out_channels=8, model_out_channels=8
         )
 
         assert wrapper.output_projection is None
@@ -3017,35 +2822,35 @@ class TestGraphLevelModelWrapperIsGraphLevelTask:
 
     def test_returns_true_for_graph_regression(self):
         """Test returns True for graph_regression task."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(mock_model, task_type="graph_regression")
 
         assert wrapper._is_graph_level_task() is True
 
     def test_returns_true_for_graph_classification(self):
         """Test returns True for graph_classification task."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(mock_model, task_type="graph_classification")
 
         assert wrapper._is_graph_level_task() is True
 
     def test_returns_true_case_insensitive(self):
         """Test returns True for GRAPH_REGRESSION (case insensitive)."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(mock_model, task_type="GRAPH_REGRESSION")
 
         assert wrapper._is_graph_level_task() is True
 
     def test_returns_false_for_node_classification(self):
         """Test returns False for node_classification task."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(mock_model, task_type="node_classification")
 
         assert wrapper._is_graph_level_task() is False
 
     def test_returns_false_for_none_task_type(self):
         """Test returns False when task_type is None."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(mock_model, task_type=None)
 
         assert wrapper._is_graph_level_task() is False
@@ -3056,7 +2861,7 @@ class TestGraphLevelModelWrapperApplyGlobalPooling:
 
     def test_mean_pooling(self):
         """Test mean pooling method."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(mock_model, task_type="graph_regression")
 
         x = torch.randn(10, 5)  # 10 nodes, 5 features
@@ -3068,7 +2873,7 @@ class TestGraphLevelModelWrapperApplyGlobalPooling:
 
     def test_max_pooling(self):
         """Test max pooling method."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(mock_model, task_type="graph_regression")
 
         x = torch.randn(10, 5)
@@ -3080,7 +2885,7 @@ class TestGraphLevelModelWrapperApplyGlobalPooling:
 
     def test_add_pooling(self):
         """Test add/sum pooling method."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(mock_model, task_type="graph_regression")
 
         x = torch.randn(10, 5)
@@ -3093,7 +2898,7 @@ class TestGraphLevelModelWrapperApplyGlobalPooling:
     def test_unknown_pooling_is_refused(self):
         """An unknown readout is refused, naming the options, never pooled as the mean
         (models.readout); so is a wrapper built with one."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(mock_model, task_type="graph_regression")
 
         x = torch.randn(10, 5)
@@ -3106,7 +2911,7 @@ class TestGraphLevelModelWrapperApplyGlobalPooling:
 
     def test_single_graph_with_none_batch(self):
         """Test pooling with None batch (single graph case)."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(mock_model, task_type="graph_regression")
 
         x = torch.randn(10, 5)  # 10 nodes, 5 features
@@ -3121,7 +2926,7 @@ class TestGraphLevelModelWrapperForward:
 
     def test_forward_passes_through_model(self):
         """Test forward passes input through wrapped model."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(mock_model, task_type="node_classification")
 
         x = torch.randn(10, 10)  # 10 nodes, 10 input features
@@ -3145,19 +2950,13 @@ class TestGraphLevelModelWrapperForward:
 
         assert result.shape == (2, 5)  # 2 graphs after pooling
 
-    def test_forward_with_data_object(self):
-        """Test forward with PyG Data object."""
-        mock_model = MagicMock()
-        mock_model.return_value = torch.randn(10, 5)
-
-        wrapper = GraphLevelModelWrapper(mock_model, task_type="graph_regression")
-
-        # Create a mock Data object
-        data = MagicMock()
-        data.batch = torch.tensor([0, 0, 0, 0, 0, 1, 1, 1, 1, 1])
-
-        result = wrapper(data)
-
+    def test_forward_through_its_call_plan_on_a_batch(self):
+        """Callers read the wrapper's plan from a batch: inputs by keyword, pooled per graph."""
+        wrapper = GraphLevelModelWrapper(PerNode(4, 5), task_type="graph_regression")
+        batch = Batch.from_data_list(
+            [Data(x=torch.randn(n, 4), edge_index=torch.tensor([[0], [1]])) for n in (5, 3)]
+        )
+        result = call_plan(wrapper).call(wrapper, batch)
         assert result.shape == (2, 5)
 
 
@@ -3175,7 +2974,7 @@ class TestGraphLevelModelWrapperGetAttr:
 
     def test_delegates_to_wrapped_model_attributes(self):
         """Test attributes are delegated to wrapped model for non-wrapper attributes."""
-        inner_model = nn.Linear(10, 5)
+        inner_model = PerNode(10, 5)
         inner_model.custom_attr = "test_value"
         inner_model.in_channels = 10
         inner_model.num_layers = 3  # Use an attribute the wrapper doesn't have
@@ -3193,7 +2992,7 @@ class TestGraphLevelModelWrapperGetAttr:
         The wrapper has its own out_channels attribute (used for output projection),
         so it won't delegate to the inner model's out_channels.
         """
-        inner_model = nn.Linear(10, 5)
+        inner_model = PerNode(10, 5)
         inner_model.task_type = "should_not_be_used"  # This should not override wrapper's task_type
         inner_model.out_channels = 999  # Wrapper has its own out_channels
 
@@ -3205,7 +3004,7 @@ class TestGraphLevelModelWrapperGetAttr:
 
     def test_raises_attribute_error_for_missing_attribute(self):
         """Test AttributeError is raised for attributes not in wrapper or model."""
-        inner_model = nn.Linear(10, 5)
+        inner_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(inner_model, task_type="graph_regression")
 
         with pytest.raises(AttributeError) as exc_info:
@@ -3215,7 +3014,7 @@ class TestGraphLevelModelWrapperGetAttr:
 
     def test_accesses_wrapped_model_methods(self):
         """Test methods of wrapped model are accessible."""
-        inner_model = nn.Linear(10, 5)
+        inner_model = PerNode(10, 5)
         wrapper = GraphLevelModelWrapper(inner_model, task_type="graph_regression")
 
         # nn.Linear has reset_parameters method
@@ -3235,7 +3034,7 @@ class TestEdgeLevelModelWrapperInit:
 
     def test_init_stores_model(self):
         """Test initialization stores the model."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         mock_model.out_channels = 5
         wrapper = EdgeLevelModelWrapper(mock_model, task_type="link_prediction")
 
@@ -3243,7 +3042,7 @@ class TestEdgeLevelModelWrapperInit:
 
     def test_init_stores_task_type(self):
         """Test initialization stores task_type."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         mock_model.out_channels = 5
         wrapper = EdgeLevelModelWrapper(mock_model, task_type="edge_regression")
 
@@ -3251,7 +3050,7 @@ class TestEdgeLevelModelWrapperInit:
 
     def test_init_default_decoder_method(self):
         """Test initialization uses 'dot_product' as default decoder."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         mock_model.out_channels = 5
         wrapper = EdgeLevelModelWrapper(mock_model, task_type="link_prediction")
 
@@ -3259,7 +3058,7 @@ class TestEdgeLevelModelWrapperInit:
 
     def test_init_custom_decoder_method(self):
         """Test initialization with custom decoder method."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         mock_model.out_channels = 5
         wrapper = EdgeLevelModelWrapper(
             mock_model, task_type="edge_regression", decoder_method="concat_mlp"
@@ -3269,7 +3068,7 @@ class TestEdgeLevelModelWrapperInit:
 
     def test_init_edge_out_channels(self):
         """Test initialization with edge_out_channels."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         mock_model.out_channels = 5
         wrapper = EdgeLevelModelWrapper(
             mock_model, task_type="edge_regression", edge_out_channels=10
@@ -3283,7 +3082,7 @@ class TestEdgeLevelModelWrapperIsEdgeLevelTask:
 
     def test_returns_true_for_link_prediction(self):
         """Test returns True for link_prediction task."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         mock_model.out_channels = 5
         wrapper = EdgeLevelModelWrapper(mock_model, task_type="link_prediction")
 
@@ -3291,7 +3090,7 @@ class TestEdgeLevelModelWrapperIsEdgeLevelTask:
 
     def test_returns_true_for_edge_regression(self):
         """Test returns True for edge_regression task."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         mock_model.out_channels = 5
         wrapper = EdgeLevelModelWrapper(mock_model, task_type="edge_regression")
 
@@ -3299,7 +3098,7 @@ class TestEdgeLevelModelWrapperIsEdgeLevelTask:
 
     def test_returns_true_for_edge_classification(self):
         """Test returns True for edge_classification task."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         mock_model.out_channels = 5
         wrapper = EdgeLevelModelWrapper(mock_model, task_type="edge_classification")
 
@@ -3307,7 +3106,7 @@ class TestEdgeLevelModelWrapperIsEdgeLevelTask:
 
     def test_returns_false_for_node_classification(self):
         """Test returns False for node_classification task."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         mock_model.out_channels = 5
         wrapper = EdgeLevelModelWrapper(mock_model, task_type="node_classification")
 
@@ -3315,7 +3114,7 @@ class TestEdgeLevelModelWrapperIsEdgeLevelTask:
 
     def test_returns_false_for_graph_regression(self):
         """Test returns False for graph_regression task."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         mock_model.out_channels = 5
         wrapper = EdgeLevelModelWrapper(mock_model, task_type="graph_regression")
 
@@ -3323,7 +3122,7 @@ class TestEdgeLevelModelWrapperIsEdgeLevelTask:
 
     def test_returns_false_for_none_task_type(self):
         """Test returns False when task_type is None."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         mock_model.out_channels = 5
         wrapper = EdgeLevelModelWrapper(mock_model, task_type=None)
 
@@ -3348,6 +3147,8 @@ class TestEdgeLevelModelWrapperInferModelOutChannels:
         mock_model.hidden_channels = 128
         # Remove out_channels so it falls back to hidden_channels
         del mock_model.out_channels
+        # A stand-in without a forward signature declares how it is called
+        attach_call_plan(mock_model, CallPlan(("x", "edge_index")))
 
         wrapper = EdgeLevelModelWrapper(mock_model, task_type="link_prediction")
 
@@ -3373,7 +3174,7 @@ class TestEdgeLevelModelWrapperNeedsMlpDecoder:
 
     def test_returns_false_for_link_prediction_dot_product(self):
         """Test returns False for link_prediction with dot_product decoder."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         mock_model.out_channels = 5
         wrapper = EdgeLevelModelWrapper(
             mock_model, task_type="link_prediction", decoder_method="dot_product"
@@ -3383,7 +3184,7 @@ class TestEdgeLevelModelWrapperNeedsMlpDecoder:
 
     def test_returns_true_for_edge_regression_with_out_channels(self):
         """Test returns True for edge_regression with edge_out_channels."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         mock_model.out_channels = 5
         wrapper = EdgeLevelModelWrapper(
             mock_model, task_type="edge_regression", edge_out_channels=10
@@ -3393,7 +3194,7 @@ class TestEdgeLevelModelWrapperNeedsMlpDecoder:
 
     def test_returns_true_for_concat_mlp_decoder(self):
         """Test returns True for concat_mlp decoder method."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         mock_model.out_channels = 5
         wrapper = EdgeLevelModelWrapper(
             mock_model, task_type="link_prediction", decoder_method="concat_mlp"
@@ -3403,7 +3204,7 @@ class TestEdgeLevelModelWrapperNeedsMlpDecoder:
 
     def test_returns_true_for_hadamard_mlp_decoder(self):
         """Test returns True for hadamard_mlp decoder method."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         mock_model.out_channels = 5
         wrapper = EdgeLevelModelWrapper(
             mock_model, task_type="link_prediction", decoder_method="hadamard_mlp"
@@ -3413,7 +3214,7 @@ class TestEdgeLevelModelWrapperNeedsMlpDecoder:
 
     def test_returns_false_for_none_task_type(self):
         """Test returns False when task_type is None."""
-        mock_model = nn.Linear(10, 5)
+        mock_model = PerNode(10, 5)
         mock_model.out_channels = 5
         wrapper = EdgeLevelModelWrapper(mock_model, task_type=None)
 
@@ -3425,7 +3226,7 @@ class TestEdgeLevelModelWrapperDecodeEdges:
 
     def test_dot_product_decoder(self):
         """Test dot_product decoder computes edge scores."""
-        mock_model = nn.Linear(10, 8)
+        mock_model = PerNode(10, 8)
         mock_model.out_channels = 8
         wrapper = EdgeLevelModelWrapper(
             mock_model, task_type="link_prediction", decoder_method="dot_product"
@@ -3440,7 +3241,7 @@ class TestEdgeLevelModelWrapperDecodeEdges:
 
     def test_concat_mlp_decoder(self):
         """Test concat_mlp decoder computes edge predictions."""
-        mock_model = nn.Linear(10, 8)
+        mock_model = PerNode(10, 8)
         mock_model.out_channels = 8
         wrapper = EdgeLevelModelWrapper(
             mock_model,
@@ -3458,7 +3259,7 @@ class TestEdgeLevelModelWrapperDecodeEdges:
 
     def test_hadamard_mlp_decoder(self):
         """Test hadamard_mlp decoder computes edge predictions."""
-        mock_model = nn.Linear(10, 8)
+        mock_model = PerNode(10, 8)
         mock_model.out_channels = 8
         wrapper = EdgeLevelModelWrapper(
             mock_model,
@@ -3481,7 +3282,7 @@ class TestEdgeLevelModelWrapperForward:
     def test_forward_for_link_prediction(self):
         """Test forward for link_prediction task."""
         # Create a simple model
-        inner_model = nn.Linear(16, 8)
+        inner_model = PerNode(16, 8)
         inner_model.out_channels = 8
 
         wrapper = EdgeLevelModelWrapper(
@@ -3497,7 +3298,7 @@ class TestEdgeLevelModelWrapperForward:
 
     def test_forward_with_edge_label_index(self):
         """Test forward uses edge_label_index when provided."""
-        inner_model = nn.Linear(16, 8)
+        inner_model = PerNode(16, 8)
         inner_model.out_channels = 8
 
         wrapper = EdgeLevelModelWrapper(
@@ -3514,7 +3315,7 @@ class TestEdgeLevelModelWrapperForward:
 
     def test_forward_for_non_edge_task_passthrough(self):
         """Test forward passes through unchanged for non-edge tasks."""
-        inner_model = nn.Linear(16, 8)
+        inner_model = PerNode(16, 8)
         inner_model.out_channels = 8
 
         wrapper = EdgeLevelModelWrapper(
@@ -3537,7 +3338,7 @@ class TestEdgeLevelModelWrapperEncode:
 
     def test_encode_returns_node_embeddings(self):
         """Test encode returns node embeddings."""
-        inner_model = nn.Linear(16, 8)
+        inner_model = PerNode(16, 8)
         inner_model.out_channels = 8
 
         wrapper = EdgeLevelModelWrapper(inner_model, task_type="link_prediction")
@@ -3555,7 +3356,7 @@ class TestEdgeLevelModelWrapperDecode:
 
     def test_decode_computes_edge_scores(self):
         """Test decode computes edge scores from node embeddings."""
-        inner_model = nn.Linear(16, 8)
+        inner_model = PerNode(16, 8)
         inner_model.out_channels = 8
 
         wrapper = EdgeLevelModelWrapper(
@@ -3583,7 +3384,7 @@ class TestEdgeLevelModelWrapperGetAttr:
 
     def test_wrapper_own_attributes_accessible(self):
         """Test wrapper's own attributes (task_type, decoder_method) are accessible."""
-        inner_model = nn.Linear(10, 5)
+        inner_model = PerNode(10, 5)
         inner_model.out_channels = 5
 
         wrapper = EdgeLevelModelWrapper(inner_model, task_type="link_prediction")
@@ -3595,7 +3396,7 @@ class TestEdgeLevelModelWrapperGetAttr:
 
     def test_wrapper_own_attributes_take_precedence(self):
         """Test wrapper's own attributes are not overridden by inner model."""
-        inner_model = nn.Linear(10, 5)
+        inner_model = PerNode(10, 5)
         inner_model.out_channels = 5
         inner_model.task_type = "should_not_be_used"
 
@@ -3610,7 +3411,7 @@ class TestEdgeLevelModelWrapperGetAttr:
         Due to the implementation limitation, attributes from the wrapped model
         may not be accessible through __getattr__.
         """
-        inner_model = nn.Linear(10, 5)
+        inner_model = PerNode(10, 5)
         inner_model.out_channels = 5
         wrapper = EdgeLevelModelWrapper(inner_model, task_type="link_prediction")
 
@@ -3625,7 +3426,7 @@ class TestEdgeLevelModelWrapperGetAttr:
         Even though __getattr__ delegation has limitations, the model is
         registered as a submodule and should be accessible.
         """
-        inner_model = nn.Linear(10, 5)
+        inner_model = PerNode(10, 5)
         inner_model.out_channels = 5
         wrapper = EdgeLevelModelWrapper(inner_model, task_type="link_prediction")
 

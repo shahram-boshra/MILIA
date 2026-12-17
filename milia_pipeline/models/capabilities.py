@@ -65,9 +65,9 @@ __all__ = [
     "default_capabilities",
     "requires_positions",
     "select_primary_output",
-    "call_by_name",
     "attach_capabilities",
     "attached_capabilities",
+    "declared_capabilities",
     "output_level",
 ]
 
@@ -438,22 +438,32 @@ def get_model_capabilities(
     restating the outputs.
     """
     params: Mapping[str, Any] = dict(hyperparameters or {})
-    declare = getattr(model_class, "milia_capabilities", None)
-    if callable(declare):
-        capabilities = _validated(declare(params), model_class)
-    else:
-        for cls in model_class.__mro__:
-            provider = _PROVIDERS.get(_qualified_name(cls))
-            if provider is not None:
-                capabilities = _validated(provider(params), model_class)
-                break
-        else:
-            capabilities = default_capabilities(model_class)
+    capabilities = declared_capabilities(model_class, params) or default_capabilities(model_class)
     if capabilities.representation is None:
         spec = _resolve_representation(model_class, params)
         if spec is not None:
             capabilities = replace(capabilities, representation=spec)
     return capabilities
+
+
+def declared_capabilities(
+    model_class: type, hyperparameters: Mapping[str, Any] | None = None
+) -> ModelCapabilities | None:
+    """The capabilities ``model_class`` declares for ``hyperparameters``, else ``None``.
+
+    The class's ``milia_capabilities`` classmethod, else a provider registered for the class or
+    its nearest base; ``None`` when only ``default_capabilities`` (its forward signature) would
+    apply. Its ``representation`` is not resolved here (``get_model_capabilities`` does).
+    """
+    params: Mapping[str, Any] = dict(hyperparameters or {})
+    declare = getattr(model_class, "milia_capabilities", None)
+    if callable(declare):
+        return _validated(declare(params), model_class)
+    for cls in model_class.__mro__:
+        provider = _PROVIDERS.get(_qualified_name(cls))
+        if provider is not None:
+            return _validated(provider(params), model_class)
+    return None
 
 
 def _validated(value: Any, model_class: type) -> ModelCapabilities:
@@ -522,17 +532,13 @@ def select_primary_output(model: torch.nn.Module, result: Any) -> Any:
 # ---------------------------------------------------------------------------------------------
 # Verification (scikit-learn ``check_estimator`` pattern)
 # ---------------------------------------------------------------------------------------------
-_INPUT_NAMES = ("x", "z", "pos", "edge_index", "edge_attr", "batch")
+def _call_as_planned(model: torch.nn.Module, batch: Any) -> Any:
+    """Call ``model`` through its call plan (``models/call_plan.py``) on ``batch``; return what
+    its entry method returned (every output, unselected)."""
+    from milia_pipeline.models.call_plan import call_plan
 
-
-def call_by_name(model: torch.nn.Module, batch: Any) -> Any:
-    """Call ``model`` with the batch attributes its forward names (bound by parameter name)."""
-    params = inspect.signature(model.forward).parameters
-    kwargs = {}
-    for name in params:
-        if name in _INPUT_NAMES and getattr(batch, name, None) is not None:
-            kwargs[name] = getattr(batch, name)
-    return model(**kwargs)
+    plan = call_plan(model)
+    return plan.method(model)(**plan.kwargs(batch))
 
 
 def check_model_capabilities(
@@ -562,8 +568,11 @@ def check_model_capabilities(
     capabilities = get_model_capabilities(model_class, hyperparameters)
     batch = Batch.from_data_list(list(graphs))
     model = model_class(**hyperparameters).eval()
+    # Called as MILIA calls it: through the plan of the capabilities resolved for these
+    # hyperparameters (PyG GAT and PNA take edge features only with edge_dim)
+    attach_capabilities(model, capabilities)
     # Gradients stay enabled: a model may differentiate its output (ViSNet forces = -dE/dpos).
-    result = call_by_name(model, batch)
+    result = _call_as_planned(model, batch)
     results = result if isinstance(result, tuple) else (result,)
 
     problems = []
@@ -600,7 +609,6 @@ def check_model_capabilities(
             f"out_channels it was built with ({built}); declare its width (OutputSpec.width)"
         )
     if capabilities.representation is not None:
-        attach_capabilities(model, capabilities)
         problems.extend(_representation_problems(model, capabilities.representation, graphs))
     if capabilities.head is not None and results and torch.is_tensor(results[0]):
         problems.extend(
@@ -614,7 +622,7 @@ def check_model_capabilities(
 
 
 def _primary(model: torch.nn.Module, batch: Any) -> torch.Tensor:
-    result = call_by_name(model, batch)
+    result = _call_as_planned(model, batch)
     return result[0] if isinstance(result, tuple) else result
 
 
@@ -734,7 +742,7 @@ def _representation_problems(
         batch = Batch.from_data_list(graph_list)
         try:
             with recording_representation(model) as recorder:
-                call_by_name(recorder.model, batch)
+                _call_as_planned(recorder.model, batch)
                 (block,) = recorder.take()
         except RepresentationUnavailableError as error:
             return [f"representation: {error.reason}"]

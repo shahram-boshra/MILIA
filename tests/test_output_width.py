@@ -313,7 +313,7 @@ def test_schnet_projection_exists_before_training():
     before = projection.weight.detach().clone()
     batch = Batch.from_data_list(graphs)
 
-    out = model(batch.z, batch.pos, batch=batch.batch)
+    out = model(z=batch.z, pos=batch.pos, batch=batch.batch)
     torch.nn.functional.mse_loss(out, batch.y).backward()
     optimizer.step()
 

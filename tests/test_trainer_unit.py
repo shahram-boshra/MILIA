@@ -51,6 +51,14 @@ from torch.utils.data import DataLoader
 from torch_geometric.data import Batch, Data
 
 # Import the module under test
+from milia_pipeline.models.call_plan import CallPlan, attach_call_plan
+from milia_pipeline.models.capabilities import (
+    ModelCapabilities,
+    ModelCapabilityError,
+    OutputSpec,
+    attach_capabilities,
+)
+from milia_pipeline.models.factory.model_factory import EdgeLevelModelWrapper
 from milia_pipeline.models.training.trainer import (
     CheckpointError,
     Trainer,
@@ -82,6 +90,8 @@ def mock_model():
         return torch.randn(4, 1, requires_grad=True)
 
     model.side_effect = mock_forward
+    # Called as a GNN: the plan a stand-in without a forward signature declares
+    attach_call_plan(model, CallPlan(("x", "edge_index", "batch")))
     return model
 
 
@@ -408,7 +418,7 @@ class TestTrainerInitialization:
         assert trainer.accumulate_grad_batches == 1
         assert trainer.hpo_callback is None
         assert trainer.model_info == {}
-        assert trainer._uses_edge_features is None
+        assert trainer._call_plan is None  # a stand-in is planned at its first forward pass
 
     def test_trainer_initialization_with_model_info(
         self, mock_model, mock_train_loader, mock_optimizer, mock_model_info_no_edge
@@ -422,20 +432,6 @@ class TestTrainerInitialization:
         )
 
         assert trainer.model_info == mock_model_info_no_edge
-        assert trainer._uses_edge_features is False
-
-    def test_trainer_initialization_with_edge_features(
-        self, mock_model, mock_train_loader, mock_optimizer, mock_model_info_with_edge
-    ):
-        """Test Trainer initialization with uses_edge_features=True."""
-        trainer = Trainer(
-            model=mock_model,
-            train_loader=mock_train_loader,
-            optimizer=mock_optimizer,
-            model_info=mock_model_info_with_edge,
-        )
-
-        assert trainer._uses_edge_features is True
 
     def test_trainer_initialization_full(
         self,
@@ -1217,240 +1213,135 @@ class TestTestEvaluation:
 
 
 class TestForwardPass:
-    """Test forward pass with different model signatures."""
+    """The model is called once, with the inputs its call plan names, by keyword."""
 
-    def test_forward_pass_with_edge_attr_and_model_info(
-        self,
-        mock_model,
-        mock_train_loader,
-        mock_optimizer,
-        mock_pyg_batch,
-        mock_model_info_with_edge,
-    ):
-        """Test forward pass with edge attributes when model uses edge features."""
-        trainer = Trainer(
-            model=mock_model,
+    @staticmethod
+    def _graph_batch(edge_label_index: bool = False) -> Batch:
+        graphs = []
+        for nodes in (3, 4):
+            ring = torch.arange(nodes)
+            graph = Data(
+                x=torch.randn(nodes, 4),
+                edge_index=torch.stack([ring, (ring + 1) % nodes]),
+                edge_attr=torch.randn(nodes, 2),
+                z=torch.randint(1, 9, (nodes,)),
+                pos=torch.randn(nodes, 3),
+            )
+            if edge_label_index:
+                graph.edge_label_index = torch.tensor([[0, 1], [1, 2]])
+            graphs.append(graph)
+        return Batch.from_data_list(graphs)
+
+    class Recorder(nn.Module):
+        def __init__(self, outputs: int = 1):
+            super().__init__()
+            self.lin = nn.Linear(4, 1)
+            self.seen: set[str] = set()
+            self.outputs = outputs
+
+        def forward(self, x, edge_index, edge_attr=None, batch=None):
+            self.seen = {
+                n for n, v in (("edge_attr", edge_attr), ("batch", batch)) if v is not None
+            } | {"x", "edge_index"}
+            out = self.lin(x)
+            return out if self.outputs == 1 else (out, out * 2)
+
+    def _trainer(self, model, mock_train_loader, model_info=None):
+        return Trainer(
+            model=model,
             train_loader=mock_train_loader,
-            optimizer=mock_optimizer,
-            model_info=mock_model_info_with_edge,
+            optimizer=torch.optim.SGD(model.parameters(), lr=0.1),
+            device=torch.device("cpu"),
+            model_info=model_info,
         )
 
-        # Mock model to accept edge_attr
-        def model_forward(x, edge_index, edge_attr, batch=None):
-            return torch.randn(4, 1, requires_grad=True)
+    @pytest.mark.parametrize("accepts", [False, True])
+    def test_edge_features_follow_the_built_capabilities(self, accepts, mock_train_loader):
+        model = self.Recorder()
+        attach_capabilities(
+            model,
+            ModelCapabilities(
+                outputs=(OutputSpec("features", "node", "features"),), accepts_edge_attr=accepts
+            ),
+        )
+        trainer = self._trainer(model, mock_train_loader)
+        trainer._forward_pass(self._graph_batch())
+        assert ("edge_attr" in model.seen) is accepts
+        assert "batch" in model.seen
 
-        mock_model.side_effect = model_forward
+    def test_model_info_does_not_decide_the_inputs(self, mock_train_loader):
+        model = self.Recorder()
+        attach_capabilities(
+            model, ModelCapabilities(outputs=(OutputSpec("features", "node", "features"),))
+        )
+        info = {"uses_edge_features": True}
+        trainer = self._trainer(model, mock_train_loader, info)
+        trainer._forward_pass(self._graph_batch())
+        assert "edge_attr" not in model.seen
+        # The Trainer records the plan in model_info, and the flag read from it
+        assert info["call_plan"]["inputs"] == ["x", "edge_index", "batch"]
+        assert info["uses_edge_features"] is False
 
-        output = trainer._forward_pass(mock_pyg_batch)
-        assert isinstance(output, torch.Tensor)
+    def test_data_without_a_planned_input_is_refused(self, mock_train_loader):
+        model = self.Recorder()
+        attach_capabilities(
+            model,
+            ModelCapabilities(
+                outputs=(OutputSpec("features", "node", "features"),), accepts_edge_attr=True
+            ),
+        )
+        trainer = self._trainer(model, mock_train_loader)
+        batch = self._graph_batch()
+        del batch.edge_attr
+        with pytest.raises(ValueError, match="the data has no 'edge_attr'"):
+            trainer._forward_pass(batch)
 
-    def test_forward_pass_without_edge_attr_model_info(
-        self, mock_model, mock_train_loader, mock_optimizer, mock_pyg_batch, mock_model_info_no_edge
-    ):
-        """Test forward pass without edge_attr when model doesn't use edge features."""
-        trainer = Trainer(
-            model=mock_model,
-            train_loader=mock_train_loader,
-            optimizer=mock_optimizer,
-            model_info=mock_model_info_no_edge,
+    def test_a_declared_tuple_gives_its_primary_output(self, mock_train_loader):
+        model = self.Recorder(outputs=2)
+        spec = OutputSpec("features", "node", "features")
+        attach_capabilities(model, ModelCapabilities(outputs=(spec, spec)))
+        batch = self._graph_batch()
+        out = self._trainer(model, mock_train_loader)._forward_pass(batch)
+        torch.testing.assert_close(out, model.lin(batch.x))
+
+    def test_an_undeclared_tuple_is_refused(self, mock_train_loader):
+        model = self.Recorder(outputs=2)
+        trainer = self._trainer(model, mock_train_loader)
+        with pytest.raises(ModelCapabilityError, match="declare one output"):
+            trainer._forward_pass(self._graph_batch())
+
+    def test_a_3d_model_gets_atomic_numbers_and_positions(self, mock_train_loader):
+        class Toy3D(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.lin = nn.Linear(3, 1)
+
+            def forward(self, z, pos, batch=None):
+                return self.lin(pos) + z.unsqueeze(-1)
+
+        model = Toy3D()
+        trainer = self._trainer(model, mock_train_loader)
+        batch = self._graph_batch()
+        assert trainer.call_plan.inputs == ("z", "pos", "batch")
+        torch.testing.assert_close(
+            trainer._forward_pass(batch), model(batch.z, batch.pos, batch.batch)
         )
 
-        # Mock model to accept without edge_attr
-        def model_forward(x, edge_index, batch=None):
-            return torch.randn(4, 1, requires_grad=True)
+    def test_the_edge_decoder_scores_edge_label_index(self, mock_train_loader):
+        model = EdgeLevelModelWrapper(self.Recorder(), "link_prediction", model_out_channels=1)
+        trainer = self._trainer(model, mock_train_loader)
+        out = trainer._forward_pass(self._graph_batch(edge_label_index=True))
+        assert out.shape == (4,)  # two pairs per graph
 
-        mock_model.side_effect = model_forward
-
-        output = trainer._forward_pass(mock_pyg_batch)
-        assert isinstance(output, torch.Tensor)
-
-    def test_forward_pass_without_edge_attr(
-        self, mock_model, mock_train_loader, mock_optimizer, mock_pyg_batch_no_edge_attr
-    ):
-        """Test forward pass without edge attributes in data."""
-        trainer = Trainer(
-            model=mock_model, train_loader=mock_train_loader, optimizer=mock_optimizer
-        )
-
-        # Mock model to accept without edge_attr
-        def model_forward(x, edge_index, batch=None):
-            return torch.randn(4, 1, requires_grad=True)
-
-        mock_model.side_effect = model_forward
-
-        output = trainer._forward_pass(mock_pyg_batch_no_edge_attr)
-        assert isinstance(output, torch.Tensor)
-
-    def test_forward_pass_node_level_task(self, mock_model, mock_train_loader, mock_optimizer):
-        """Test forward pass for node-level task (no batch attribute)."""
-        # Create batch without batch attribute
-        batch = Mock(spec=Data)
-        batch.x = torch.randn(20, 10)
-        batch.edge_index = torch.randint(0, 20, (2, 40))
-        batch.edge_attr = torch.randn(40, 5)
-        batch.y = torch.randn(20, 1)
-        batch.to = Mock(return_value=batch)
-        batch.batch = None
-
-        trainer = Trainer(
-            model=mock_model, train_loader=mock_train_loader, optimizer=mock_optimizer
-        )
-
-        # Mock model for node-level (no batch param)
-        def model_forward(x, edge_index):
-            return torch.randn(20, 1, requires_grad=True)
-
-        mock_model.side_effect = model_forward
-
-        output = trainer._forward_pass(batch)
-        assert isinstance(output, torch.Tensor)
-
-    def test_forward_pass_fallback_to_batch_object(
+    def test_a_stand_in_is_planned_at_its_first_forward(
         self, mock_model, mock_train_loader, mock_optimizer, mock_pyg_batch
     ):
-        """Test forward pass fallback to model(batch) when other signatures fail."""
         trainer = Trainer(
             model=mock_model, train_loader=mock_train_loader, optimizer=mock_optimizer
         )
-
-        # Make model accept only the batch directly
-        call_count = [0]
-
-        def model_forward(*args, **kwargs):
-            call_count[0] += 1
-            # Only last call (batch object) succeeds
-            if len(args) == 1 and not kwargs:
-                return torch.randn(4, 1, requires_grad=True)
-            raise TypeError("Unexpected arguments")
-
-        mock_model.side_effect = model_forward
-
-        output = trainer._forward_pass(mock_pyg_batch)
-        assert isinstance(output, torch.Tensor)
-
-    def test_forward_pass_all_signatures_fail(
-        self, mock_model, mock_train_loader, mock_optimizer, mock_pyg_batch
-    ):
-        """Test forward pass when all signatures fail."""
-        trainer = Trainer(
-            model=mock_model, train_loader=mock_train_loader, optimizer=mock_optimizer
-        )
-
-        # Make all calls fail
-        mock_model.side_effect = TypeError("Model signature mismatch")
-
-        with pytest.raises(TrainingError, match="Forward pass failed"):
-            trainer._forward_pass(mock_pyg_batch)
-
-    def test_should_use_edge_features_true(
-        self, mock_model, mock_train_loader, mock_optimizer, mock_model_info_with_edge
-    ):
-        """Test _should_use_edge_features returns True when configured."""
-        trainer = Trainer(
-            model=mock_model,
-            train_loader=mock_train_loader,
-            optimizer=mock_optimizer,
-            model_info=mock_model_info_with_edge,
-        )
-
-        assert trainer._should_use_edge_features(has_edge_attr=True) is True
-
-    def test_should_use_edge_features_false(
-        self, mock_model, mock_train_loader, mock_optimizer, mock_model_info_no_edge
-    ):
-        """Test _should_use_edge_features returns False when not configured."""
-        trainer = Trainer(
-            model=mock_model,
-            train_loader=mock_train_loader,
-            optimizer=mock_optimizer,
-            model_info=mock_model_info_no_edge,
-        )
-
-        assert trainer._should_use_edge_features(has_edge_attr=True) is False
-
-    def test_should_use_edge_features_no_edge_attr_in_data(
-        self, mock_model, mock_train_loader, mock_optimizer, mock_model_info_with_edge
-    ):
-        """Test _should_use_edge_features returns False when no edge_attr in data."""
-        trainer = Trainer(
-            model=mock_model,
-            train_loader=mock_train_loader,
-            optimizer=mock_optimizer,
-            model_info=mock_model_info_with_edge,
-        )
-
-        # Even if model uses edge features, can't use them if data doesn't have them
-        assert trainer._should_use_edge_features(has_edge_attr=False) is False
-
-    def test_should_use_edge_features_unknown_defaults_false(
-        self, mock_model, mock_train_loader, mock_optimizer
-    ):
-        """Test _should_use_edge_features defaults to False when unknown."""
-        trainer = Trainer(
-            model=mock_model,
-            train_loader=mock_train_loader,
-            optimizer=mock_optimizer,
-            # No model_info provided
-        )
-
-        assert trainer._should_use_edge_features(has_edge_attr=True) is False
-
-    def test_forward_with_edge_features_tries_positional_first(
-        self,
-        mock_model,
-        mock_train_loader,
-        mock_optimizer,
-        mock_pyg_batch,
-        mock_model_info_with_edge,
-    ):
-        """Test _forward_with_edge_features tries positional edge_attr first."""
-        trainer = Trainer(
-            model=mock_model,
-            train_loader=mock_train_loader,
-            optimizer=mock_optimizer,
-            model_info=mock_model_info_with_edge,
-        )
-
-        call_args = []
-
-        def model_forward(*args, **kwargs):
-            call_args.append((args, kwargs))
-            return torch.randn(4, 1, requires_grad=True)
-
-        mock_model.side_effect = model_forward
-
-        trainer._forward_with_edge_features(mock_pyg_batch, has_batch=True)
-
-        # First call should have edge_attr as positional argument
-        assert len(call_args) >= 1
-        first_call_args = call_args[0][0]
-        assert len(first_call_args) == 3  # x, edge_index, edge_attr
-
-    def test_forward_without_edge_features_basic_signature(
-        self, mock_model, mock_train_loader, mock_optimizer, mock_pyg_batch, mock_model_info_no_edge
-    ):
-        """Test _forward_without_edge_features uses basic signature."""
-        trainer = Trainer(
-            model=mock_model,
-            train_loader=mock_train_loader,
-            optimizer=mock_optimizer,
-            model_info=mock_model_info_no_edge,
-        )
-
-        call_args = []
-
-        def model_forward(*args, **kwargs):
-            call_args.append((args, kwargs))
-            return torch.randn(4, 1, requires_grad=True)
-
-        mock_model.side_effect = model_forward
-
-        trainer._forward_without_edge_features(mock_pyg_batch, has_batch=True, has_edge_attr=True)
-
-        # First call should NOT have edge_attr
-        assert len(call_args) >= 1
-        first_call_args = call_args[0][0]
-        assert len(first_call_args) == 2  # x, edge_index only
+        assert trainer._call_plan is None
+        assert isinstance(trainer._forward_pass(mock_pyg_batch), torch.Tensor)
+        assert trainer._call_plan.inputs == ("x", "edge_index", "batch")
 
 
 # =============================================================================
@@ -3523,91 +3414,6 @@ class TestLoggingAndMonitoring:
 # =============================================================================
 
 
-class TestForwardPassComprehensive:
-    """Comprehensive tests for forward pass scenarios."""
-
-    def test_forward_pass_with_batch_none_and_edge_attr(
-        self, mock_model, mock_train_loader, mock_optimizer
-    ):
-        """Test forward pass with batch=None but edge_attr present."""
-        batch = Mock(spec=Data)
-        batch.x = torch.randn(20, 10)
-        batch.edge_index = torch.randint(0, 20, (2, 40))
-        batch.edge_attr = torch.randn(40, 5)
-        batch.batch = None
-        batch.y = torch.randn(20, 1)
-        batch.to = Mock(return_value=batch)
-
-        trainer = Trainer(
-            model=mock_model, train_loader=mock_train_loader, optimizer=mock_optimizer
-        )
-
-        def model_forward(x, edge_index, edge_attr):
-            return torch.randn(20, 1, requires_grad=True)
-
-        mock_model.side_effect = model_forward
-
-        output = trainer._forward_pass(batch)
-        assert isinstance(output, torch.Tensor)
-
-    def test_forward_pass_no_batch_no_edge_attr(
-        self, mock_model, mock_train_loader, mock_optimizer
-    ):
-        """Test forward pass with neither batch nor edge_attr."""
-        batch = Mock(spec=Data)
-        batch.x = torch.randn(20, 10)
-        batch.edge_index = torch.randint(0, 20, (2, 40))
-        batch.edge_attr = None
-        batch.batch = None
-        batch.y = torch.randn(20, 1)
-        batch.to = Mock(return_value=batch)
-
-        trainer = Trainer(
-            model=mock_model, train_loader=mock_train_loader, optimizer=mock_optimizer
-        )
-
-        def model_forward(x, edge_index):
-            return torch.randn(20, 1, requires_grad=True)
-
-        mock_model.side_effect = model_forward
-
-        output = trainer._forward_pass(batch)
-        assert isinstance(output, torch.Tensor)
-
-    def test_forward_pass_all_attributes_present(
-        self, mock_model, mock_train_loader, mock_optimizer, mock_pyg_batch
-    ):
-        """Test forward pass with all attributes present."""
-        trainer = Trainer(
-            model=mock_model, train_loader=mock_train_loader, optimizer=mock_optimizer
-        )
-
-        def model_forward(x, edge_index, edge_attr, batch):
-            return torch.randn(4, 1, requires_grad=True)
-
-        mock_model.side_effect = model_forward
-
-        output = trainer._forward_pass(mock_pyg_batch)
-        assert isinstance(output, torch.Tensor)
-
-    def test_forward_pass_model_returns_tuple(
-        self, mock_model, mock_train_loader, mock_optimizer, mock_pyg_batch
-    ):
-        """Test forward pass when model returns tuple."""
-        trainer = Trainer(
-            model=mock_model, train_loader=mock_train_loader, optimizer=mock_optimizer
-        )
-
-        # Some models return (output, aux_output)
-        def model_forward(*args, **kwargs):
-            return torch.randn(4, 1, requires_grad=True)
-
-        mock_model.side_effect = model_forward
-
-        output = trainer._forward_pass(mock_pyg_batch)
-        assert isinstance(output, torch.Tensor)
-
-
 # =============================================================================
 # METRICS AND RESULTS VALIDATION TESTS
 # =============================================================================
@@ -4312,65 +4118,9 @@ class TestTargetSelection:
 # =============================================================================
 
 
-class TestDynamicForwardSignature:
-    """Test dynamic forward signature introspection."""
-
-    def test_get_forward_signature_params_basic(self, mock_train_loader, mock_optimizer):
-        """Test _get_forward_signature_params extracts parameters."""
-
-        class TestModel(nn.Module):
-            def forward(self, x, edge_index, batch=None):
-                return x
-
-        model = TestModel()
-        trainer = Trainer(model=model, train_loader=mock_train_loader, optimizer=mock_optimizer)
-        params = trainer._get_forward_signature_params()
-        assert "x" in params
-        assert "edge_index" in params
-        assert "self" not in params
-
-    def test_get_forward_signature_params_3d_model(self, mock_train_loader, mock_optimizer):
-        """Test _get_forward_signature_params for 3D model (z, pos)."""
-
-        class Model3D(nn.Module):
-            def forward(self, z, pos, batch=None):
-                return z
-
-        model = Model3D()
-        trainer = Trainer(model=model, train_loader=mock_train_loader, optimizer=mock_optimizer)
-        params = trainer._get_forward_signature_params()
-        assert "z" in params
-        assert "pos" in params
-
-
 # =============================================================================
 # 3D MODEL PARAMETER TESTS (NEW - v1.2.0)
 # =============================================================================
-
-
-class TestModel3DParams:
-    """Atomic numbers and positions are routed by declaration (``_batch_input.position_routing``)."""
-
-    def test_3d_model_requires_positions_and_is_called_directly(
-        self, mock_train_loader, mock_optimizer
-    ):
-        class Model3D(nn.Module):
-            def forward(self, z, pos, batch=None):
-                return z
-
-        trainer = Trainer(model=Model3D(), train_loader=mock_train_loader, optimizer=mock_optimizer)
-        assert trainer._position_routing.required is True
-        assert trainer._position_routing.direct is True
-
-    def test_standard_gnn_gets_no_positions(self, mock_train_loader, mock_optimizer):
-        class StandardGNN(nn.Module):
-            def forward(self, x, edge_index, batch=None):
-                return x
-
-        trainer = Trainer(
-            model=StandardGNN(), train_loader=mock_train_loader, optimizer=mock_optimizer
-        )
-        assert trainer._position_routing.required is False
 
 
 # =============================================================================
@@ -5206,138 +4956,9 @@ class TestCheckpointModelInfoIntegration:
 # =============================================================================
 
 
-class TestDynamicForwardSignatureAdvanced:
-    """Test dynamic forward signature introspection edge cases."""
-
-    def test_forward_with_dynamic_signature_skips_edge_attr_when_disabled(
-        self, mock_train_loader, mock_optimizer
-    ):
-        """Test that edge_attr is skipped in dynamic forward when uses_edge_features=False."""
-
-        class EdgeModel(nn.Module):
-            def forward(self, x, edge_index, edge_attr=None, batch=None):
-                # Return [num_nodes, 1] prediction per node
-                return torch.zeros(x.size(0), 1)
-
-        model = EdgeModel()
-        model_info = {"uses_edge_features": False}
-        trainer = Trainer(
-            model=model,
-            train_loader=mock_train_loader,
-            optimizer=mock_optimizer,
-            model_info=model_info,
-        )
-        batch = Mock(spec=Batch)
-        batch.x = torch.randn(20, 10)
-        batch.edge_index = torch.randint(0, 20, (2, 40))
-        batch.edge_attr = torch.randn(40, 5)
-        batch.batch = torch.zeros(20, dtype=torch.long)
-        result = trainer._forward_with_dynamic_signature(batch)
-        # Should succeed without passing edge_attr
-        assert result is not None
-
-    def test_forward_with_dynamic_signature_returns_none_on_empty_params(
-        self, mock_model, mock_train_loader, mock_optimizer
-    ):
-        """Test that dynamic forward returns None when no params introspected."""
-        trainer = Trainer(
-            model=mock_model, train_loader=mock_train_loader, optimizer=mock_optimizer
-        )
-        # Force empty params
-        trainer._forward_params = []
-        batch = Mock(spec=Batch)
-        result = trainer._forward_with_dynamic_signature(batch)
-        assert result is None
-
-    def test_forward_signature_params_cached(self, mock_train_loader, mock_optimizer):
-        """Test that forward params are cached after first call."""
-
-        class TestModel(nn.Module):
-            def forward(self, x, edge_index, batch=None):
-                return x
-
-        model = TestModel()
-        trainer = Trainer(model=model, train_loader=mock_train_loader, optimizer=mock_optimizer)
-        params1 = trainer._get_forward_signature_params()
-        params2 = trainer._get_forward_signature_params()
-        assert params1 is params2  # Same object (cached)
-
-    def test_forward_signature_wrapped_model(self, mock_train_loader, mock_optimizer):
-        """Test forward signature introspection for wrapped models."""
-
-        class InnerModel(nn.Module):
-            def forward(self, x, edge_index, batch=None):
-                return x
-
-        class WrapperModel(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.model = InnerModel()
-
-            def forward(self, *args, **kwargs):
-                return self.model(*args, **kwargs)
-
-        model = WrapperModel()
-        trainer = Trainer(model=model, train_loader=mock_train_loader, optimizer=mock_optimizer)
-        params = trainer._get_forward_signature_params()
-        # Should introspect the inner model
-        assert "x" in params
-        assert "edge_index" in params
-
-
 # =============================================================================
 # 3D MODEL / ENSEMBLE DETECTION TESTS (NEW - Production Coverage)
 # =============================================================================
-
-
-class TestEnsembleAndComposition3DDetection:
-    """A composition gets ``z``/``pos`` when a member declares positions, whatever its class name."""
-
-    @staticmethod
-    def _composition(name, member):
-        def forward(self, x, edge_index, **kwargs):
-            return x
-
-        composition = type(name, (nn.Module,), {"forward": forward})()
-        composition.member = member
-        return composition
-
-    class _Model3D(nn.Module):
-        def forward(self, z, pos, batch=None):
-            return z
-
-    class _GNN(nn.Module):
-        def forward(self, x, edge_index, batch=None):
-            return x
-
-    @pytest.mark.parametrize(
-        "name", ["ParallelEnsemble", "HierarchicalComposition", "SequentialStack", "MyBlend"]
-    )
-    def test_member_declaring_positions_routes_them(self, name, mock_train_loader, mock_optimizer):
-        model = self._composition(name, self._Model3D())
-        trainer = Trainer(model=model, train_loader=mock_train_loader, optimizer=mock_optimizer)
-        assert trainer._position_routing.required is True
-        assert trainer._position_routing.direct is False
-
-    @pytest.mark.parametrize("name", ["ParallelEnsemble", "SequentialStack"])
-    def test_class_name_alone_routes_nothing(self, name, mock_train_loader, mock_optimizer):
-        model = self._composition(name, self._GNN())
-        trainer = Trainer(model=model, train_loader=mock_train_loader, optimizer=mock_optimizer)
-        assert trainer._position_routing.required is False
-
-    def test_ensemble_inside_a_wrapper(self, mock_train_loader, mock_optimizer):
-        class WrapperModel(nn.Module):
-            def __init__(self, inner):
-                super().__init__()
-                self.model = inner
-
-            def forward(self, *args, **kwargs):
-                return self.model(*args, **kwargs)
-
-        model = WrapperModel(self._composition("StackingEnsemble", self._Model3D()))
-        trainer = Trainer(model=model, train_loader=mock_train_loader, optimizer=mock_optimizer)
-        assert trainer._position_routing.required is True
-        assert trainer._position_routing.direct is False
 
 
 # =============================================================================
@@ -5659,34 +5280,6 @@ class TestTrialPrunedPropagation:
 # =============================================================================
 # LINK PREDICTION FORWARD PASS TESTS (NEW - Production Coverage)
 # =============================================================================
-
-
-class TestLinkPredictionForwardPass:
-    """Test forward pass with edge_label_index for link prediction."""
-
-    def test_forward_without_edge_features_passes_edge_label_index(
-        self, mock_model, mock_train_loader, mock_optimizer, mock_pyg_batch_link_prediction
-    ):
-        """Test that edge_label_index is passed in forward for link prediction."""
-        call_kwargs = []
-
-        def model_forward(*args, **kwargs):
-            call_kwargs.append(kwargs)
-            return torch.randn(4, 1, requires_grad=True)
-
-        mock_model.side_effect = model_forward
-        trainer = Trainer(
-            model=mock_model, train_loader=mock_train_loader, optimizer=mock_optimizer
-        )
-        trainer._forward_without_edge_features(
-            mock_pyg_batch_link_prediction,
-            has_batch=True,
-            has_edge_attr=False,
-            has_edge_label_index=True,
-        )
-        # edge_label_index should be in kwargs of the first attempted call
-        assert len(call_kwargs) >= 1
-        assert "edge_label_index" in call_kwargs[0]
 
 
 # =============================================================================

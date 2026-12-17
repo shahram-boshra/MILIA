@@ -1,13 +1,15 @@
-"""Atomic numbers and positions are routed by one declared rule in training and at serving.
+"""One call plan per built model decides its inputs in training, at serving and in export.
 
-``_batch_input.position_routing`` (resolved once per model) and ``position_kwargs`` (per batch) are
-the only place that decides whether a model gets ``z`` and ``pos``: the Trainer and the Predictor
-call them alike (Google's Rules of ML #32: reuse code between training and serving; #37: the same
-example gets the same score). These tests build models as MILIA does and prove: the Predictor's
-output equals the Trainer's forward for every composition with a 3D member and for direct 3D
-models; data without ``z`` or ``pos`` is refused before the call, naming it; a model's own error
-surfaces unchanged after one call; the class name of a composition plays no part; every registry
-network is routed as it declares.
+``call_plan.call_plan`` (resolved once per model, from declarations) is the only place that
+decides which data inputs a model gets: the Trainer, the Predictor, the wrappers and compositions
+(per member) and export read it alike (Google's Rules of ML #32: reuse code between training and
+serving; #37: the same example gets the same score). These tests build models as MILIA does and
+prove: the Predictor's output equals the Trainer's forward for every composition with a 3D
+member, for direct 3D models and for networks that take edge features only as built (PyG ``GAT``
+and ``PNA`` with ``edge_dim``); data without an input the plan names is refused before the call,
+naming it; a model's own error surfaces unchanged after one call; the class name of a
+composition plays no part; every registry network is planned as it declares; the plan is
+recorded, compared at load, and derived from the record for a checkpoint written before plans.
 """
 
 from __future__ import annotations
@@ -21,9 +23,10 @@ from torch import nn
 from torch_geometric.data import Batch, Data
 from torch_geometric.loader import DataLoader
 
-from milia_pipeline.models._batch_input import position_kwargs, position_routing
+from milia_pipeline.models.call_plan import call_plan, network_plan
 from milia_pipeline.models.capabilities import (
     ModelCapabilities,
+    ModelCapabilityError,
     OutputSpec,
     attach_capabilities,
     get_model_capabilities,
@@ -157,14 +160,16 @@ def test_composition_with_a_3d_member_serves_what_it_trains(toy3d, strategy, tmp
     trainer, predictor, served = _same_outputs(model, tmp_path)
 
     assert served.shape == (3, TARGETS)
-    assert predictor._position_routing == trainer._position_routing
-    assert trainer._position_routing.required and not trainer._position_routing.direct
+    assert predictor.call_plan == trainer.call_plan
+    # Node features from the data unless only a later stage takes them (as the previous output)
+    assert {"z", "pos"} <= set(trainer.call_plan.inputs)
+    assert ("x" in trainer.call_plan.inputs) is (strategy != "sequential")
 
 
 def test_composition_is_routed_by_declaration_not_class_name(tmp_path):
     model = Blend(Toy3D())
     trainer, predictor, served = _same_outputs(model, tmp_path)
-    assert trainer._position_routing.required is True
+    assert {"z", "pos"} <= set(trainer.call_plan.inputs)
     assert served.shape == (sum(g.num_nodes for g in _graphs()), 1)
 
 
@@ -173,7 +178,7 @@ def test_a_class_name_alone_routes_nothing():
         def forward(self, x, edge_index, **kwargs):
             return x
 
-    assert position_routing(ParallelEnsemble()).required is False
+    assert call_plan(ParallelEnsemble()).inputs == ("x", "edge_index")
 
 
 # --- direct 3D models -----------------------------------------------------------------------------
@@ -186,7 +191,7 @@ def test_direct_3d_model_is_called_by_keyword(toy3d, tmp_path):
     with torch.no_grad():
         direct = model(z=batch.z, pos=batch.pos, batch=batch.batch)
     torch.testing.assert_close(served, direct, rtol=0, atol=0)
-    assert predictor._position_routing.direct is True
+    assert predictor.call_plan.inputs == ("z", "pos", "batch", "num_graphs")
 
 
 NEEDS_RADIUS = pytest.mark.skipif(
@@ -210,7 +215,7 @@ def test_pyg_3d_models_serve_what_they_train(name, tmp_path):
     )
     _, predictor, served = _same_outputs(model, tmp_path)
     assert served.shape == (3, TARGETS)
-    assert predictor._position_routing.direct is True
+    assert {"z", "pos"} <= set(predictor.call_plan.inputs) and "x" not in predictor.call_plan.inputs
 
 
 # --- refusals and errors --------------------------------------------------------------------------
@@ -244,8 +249,8 @@ def test_a_model_that_requires_positions_must_accept_them():
         def forward(self, x, edge_index, batch=None):
             return x
 
-    with pytest.raises(ValueError, match="accepts no 'z', 'pos'"):
-        position_routing(Closed())
+    with pytest.raises(ValueError, match="accepts no such keyword"):
+        call_plan(Closed())
 
 
 def test_no_positions_without_a_declaration():
@@ -253,13 +258,13 @@ def test_no_positions_without_a_declaration():
         def forward(self, x, edge_index, pos=None):
             return x
 
-    routing = position_routing(GNN())
-    assert routing.required is False
-    assert position_kwargs(routing, _graphs(1)[0]) == {}
+    plan = call_plan(GNN())
+    assert plan.inputs == ("x", "edge_index")
+    assert set(plan.kwargs(_graphs(1)[0])) == {"x", "edge_index"}
 
 
 # --- every registry network is routed as it declares ------------------------------------------
-def test_every_registry_network_is_routed_as_it_declares():
+def test_every_registry_network_is_planned_as_it_declares():
     """Read at run time (the registry's contents at collection depend on what was imported)."""
     checked, mismatched = [], []
     for name in list_models():
@@ -270,12 +275,141 @@ def test_every_registry_network_is_routed_as_it_declares():
         network = model_class.__new__(model_class)
         nn.Module.__init__(network)
         attach_capabilities(network, capabilities)
-        routing = position_routing(network)
+        try:
+            plan = network_plan(network)
+        except ModelCapabilityError:
+            # A refused class whose forward takes other inputs (labels, masks), or an entry point
+            # whose inputs come from a submodule the bare instance lacks; never a 3D network
+            assert not capabilities.requires_positions, name
+            continue
         checked.append(name)
-        if (routing.required, routing.direct) != (capabilities.requires_positions,) * 2:
-            mismatched.append((name, routing, capabilities.requires_positions))
+        if capabilities.requires_positions != ({"z", "pos"} <= set(plan.inputs)):
+            mismatched.append((name, plan, capabilities.requires_positions))
+        if capabilities.requires_positions and "x" in plan.inputs:
+            mismatched.append((name, plan, "takes node features"))
     assert not mismatched
     # The PyG 3D networks of the registry are among those checked, and require positions
     three_d = {"SchNet", "DimeNet", "DimeNetPlusPlus", "ViSNet", "GNNFF"}
     assert three_d <= set(checked)
     assert all(get_model_capabilities(get_model(name), {}).requires_positions for name in three_d)
+
+
+# --- edge features as built --------------------------------------------------------------------
+def _edge_graphs() -> list[Data]:
+    graphs = _graphs()
+    for graph in graphs:
+        graph.edge_attr = torch.randn(graph.edge_index.size(1), 3)
+    return graphs
+
+
+def _built(name: str, task: str = "graph_regression", **extra):
+    torch.manual_seed(0)
+    return ModelFactory().create_model(
+        name=name,
+        hyperparameters={"hidden_channels": 8, "num_layers": 2, "out_channels": TARGETS, **extra},
+        task_type=task,
+        sample_data=_edge_graphs()[0],
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "extra", "takes"),
+    [
+        ("GCN", {}, False),
+        ("GAT", {}, False),
+        ("GAT", {"edge_dim": 3}, True),
+        ("PNA", {"edge_dim": 3}, True),
+    ],
+    ids=["GCN", "GAT", "GAT-edge_dim", "PNA-edge_dim"],
+)
+def test_edge_features_reach_a_network_only_as_built(name, extra, takes, tmp_path):
+    model = _built(name, **extra)
+    assert call_plan(model).takes("edge_attr") is takes
+    graphs = _edge_graphs()
+    trainer = Trainer(
+        model=model,
+        train_loader=DataLoader(graphs, batch_size=len(graphs)),
+        optimizer=torch.optim.SGD(model.parameters(), lr=0.1),
+        device=torch.device("cpu"),
+    )
+    predictor = Predictor(model=model, working_root_dir=tmp_path, device=torch.device("cpu"))
+    batch = Batch.from_data_list(graphs)
+    model.eval()
+    with torch.no_grad():
+        torch.testing.assert_close(predictor._forward(batch), trainer._forward_pass(batch))
+    if takes:  # every edge-feature parameter takes part in the loss
+        model.train()
+        trainer._forward_pass(batch).sum().backward()
+        edge_parameters = [
+            p for n, p in model.named_parameters() if "edge" in n and p.requires_grad
+        ]
+        assert edge_parameters and all(p.grad is not None for p in edge_parameters)
+
+
+def test_gcn_keeps_its_self_loops_with_edge_features_in_the_data():
+    """GCN is defined with self-loops (A + I); the factory no longer switches them off."""
+    model = _built("GCN", add_self_loops=True)
+    convs = [m for m in model.modules() if type(m).__name__ == "GCNConv"]
+    assert convs and all(conv.add_self_loops for conv in convs)
+    out = call_plan(model).call(model, Batch.from_data_list(_edge_graphs()))
+    assert out.shape == (3, TARGETS)
+
+
+# --- the plan a checkpoint runs with ----------------------------------------------------------
+def test_a_recorded_plan_must_match_the_rebuilt_model():
+    from milia_pipeline.exceptions import CheckpointError
+    from milia_pipeline.models.post_training.inference.model_loader import _as_trained_call_plan
+
+    model = _built("GCN")
+    recorded = call_plan(model).to_record()
+    assert _as_trained_call_plan(model, {"call_plan": recorded}, "GCN") == call_plan(model)
+    other = {**recorded, "inputs": [*recorded["inputs"], "edge_attr"]}
+    with pytest.raises(CheckpointError, match="trained with inputs"):
+        _as_trained_call_plan(model, {"call_plan": other}, "GCN")
+    with pytest.raises(CheckpointError, match="version"):
+        _as_trained_call_plan(model, {"call_plan": {**recorded, "version": 99}}, "GCN")
+
+
+def test_a_checkpoint_before_plans_runs_as_its_record_says(caplog):
+    from milia_pipeline.models.post_training.inference.model_loader import _as_trained_call_plan
+
+    # Optional edge features (GAT built with edge_dim) were withheld in training: withheld now
+    gat = _built("GAT", edge_dim=3)
+    plan = _as_trained_call_plan(gat, {"uses_edge_features": False}, "GAT")
+    assert not plan.takes("edge_attr") and call_plan(gat) == plan
+    assert "trained without edge features" in caplog.text
+    # Required ones (AttentiveFP) reached the network in training: kept
+    afp = _built("AttentiveFP", edge_dim=3, num_timesteps=2)
+    assert _as_trained_call_plan(afp, {"uses_edge_features": False}, "AttentiveFP").takes(
+        "edge_attr"
+    )
+    # Without the record key, the rebuilt model's plan applies
+    assert _as_trained_call_plan(_built("GAT", edge_dim=3), {}, "GAT").takes("edge_attr")
+
+
+# --- fine-tuning freezes the encoder by declared structure ------------------------------------
+def test_the_encoder_frozen_is_what_computes_the_representation(tmp_path):
+    from milia_pipeline.models.post_training.transfer_learning.fine_tuner import (
+        FineTuner,
+        FreezeStrategy,
+    )
+
+    model = _built("GCN")
+    tuner = FineTuner(model=model, hyper_parameters={}, working_root_dir=tmp_path)
+    tuner.prepare_for_finetuning(freeze_strategy=FreezeStrategy.ENCODER)
+    frozen = {n for n, p in model.named_parameters() if not p.requires_grad}
+    # GCN's representation is the input of its last convolution: that convolution trains
+    assert frozen and all(n.startswith("model.convs.0.") for n in frozen)
+    assert all(p.requires_grad for n, p in model.named_parameters() if "convs.1." in n)
+
+
+def test_a_model_without_a_representation_has_no_encoder_to_freeze(tmp_path):
+    from milia_pipeline.models.post_training.transfer_learning.fine_tuner import (
+        FineTuner,
+        FreezeStrategy,
+    )
+
+    model = _built("MLP", num_layers=1)
+    tuner = FineTuner(model=model, hyper_parameters={}, working_root_dir=tmp_path)
+    with pytest.raises(ValueError, match="needs the model's representation"):
+        tuner.prepare_for_finetuning(freeze_strategy=FreezeStrategy.ENCODER)

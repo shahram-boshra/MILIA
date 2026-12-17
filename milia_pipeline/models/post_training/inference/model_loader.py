@@ -20,6 +20,9 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from milia_pipeline.exceptions import CheckpointError
+
+from ...call_plan import CallPlan, call_plan, follow_edge_feature_record
 from ...capabilities import REGRESSION_TASKS
 from ...factory.model_factory import get_factory
 from ...prediction_head import as_trained_head, unheaded_networks
@@ -79,6 +82,47 @@ def _warn_bounded_output(model: nn.Module, model_name: str, task_type: str) -> N
         )
 
 
+def _as_trained_call_plan(
+    model: nn.Module, saved_model_info: dict[str, Any], model_name: str
+) -> CallPlan:
+    """The call plan the rebuilt ``model`` runs with: the one it was trained with.
+
+    A checkpoint records its plan (``model_info["call_plan"]``): the rebuilt model's must be the
+    same, or the load is refused (its weights were trained on other inputs). A checkpoint from
+    before call plans is run as its record says it was trained: one recording
+    ``uses_edge_features: false`` runs without the edge features its networks take optionally
+    (``call_plan.follow_edge_feature_record``), with a warning to retrain; without the key, the
+    rebuilt model's plan applies.
+
+    Raises:
+        CheckpointError: The recorded plan differs from the rebuilt model's, or is unreadable.
+    """
+    built = call_plan(model)
+    recorded = saved_model_info.get("call_plan")
+    if recorded is not None:
+        try:
+            plan = CallPlan.from_record(recorded)
+        except ValueError as error:
+            raise CheckpointError(f"{model_name}: {error}") from error
+        if plan.inputs != built.inputs or (plan.entry, plan.output) != (built.entry, built.output):
+            raise CheckpointError(
+                f"{model_name}: the checkpoint was trained with inputs {list(plan.inputs)} "
+                f"(entry {plan.entry}), but the rebuilt model takes {list(built.inputs)} (entry "
+                f"{built.entry}); rebuild it with the hyperparameters it was trained with"
+            )
+        return built
+    if saved_model_info.get("uses_edge_features") is False and built.takes("edge_attr"):
+        changed = follow_edge_feature_record(model)
+        if changed:
+            logger.warning(
+                f"{model_name}: this checkpoint records that it was trained without edge "
+                f"features, so {', '.join(changed)} runs without them, as trained. Retrain it to "
+                "use the edge features its networks take."
+            )
+        return call_plan(model)
+    return built
+
+
 class ModelLoader:
     """
     Load models from checkpoints for inference.
@@ -107,7 +151,7 @@ class ModelLoader:
             working_root_dir=working_root_dir
         )
         model.eval()
-        predictions = model(data)
+        predictions = call_plan(model).call(model, data)  # the inputs it was trained on
 
         # v1.0 checkpoint (requires manual config)
         model, model_info = ModelLoader.load_from_checkpoint(
@@ -192,7 +236,7 @@ class ModelLoader:
             >>>
             >>> model.eval()
             >>> with torch.no_grad():
-            ...     predictions = model(batch)
+            ...     predictions = call_plan(model).call(model, batch)
             >>> print(f"Uses edge features: {info['uses_edge_features']}")
         """
         loader = cls(working_root_dir=working_root_dir)
@@ -422,6 +466,10 @@ class ModelLoader:
         # ═══════════════════════════════════════════════════════════════
         final_model_info = {**model_info}  # Start with recreated
         final_model_info.update(saved_model_info)  # Override with saved
+        # The inputs the model runs with: the plan it was trained with
+        plan = _as_trained_call_plan(model, saved_model_info, resolved_model_name)
+        final_model_info["call_plan"] = plan.to_record()
+        final_model_info["uses_edge_features"] = plan.takes("edge_attr")
 
         # ═══════════════════════════════════════════════════════════════
         # FIX 18: INCLUDE data_info FOR FEATURIZATION CONFIG ACCESS
@@ -559,7 +607,7 @@ def load_model_only(
     Example:
         >>> working_root_dir = Path(config['global_paths']['working_root_dir']).expanduser()
         >>> model = load_model_only("final_model.pt", working_root_dir=working_root_dir)
-        >>> predictions = model(data)
+        >>> predictions = call_plan(model).call(model, data)
     """
     model, _ = load_model(
         checkpoint_path, working_root_dir=working_root_dir, device=device, **kwargs

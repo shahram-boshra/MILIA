@@ -415,12 +415,17 @@ def test_an_ensemble_with_an_undeclared_member_is_not_available(molecules):
 
 
 def test_composition_parts_follow_each_strategy():
+    class PerNode(nn.Linear):
+        def forward(self, x):
+            return super().forward(x)
+
     def network(width):
-        module = nn.Linear(width, width)
+        module = PerNode(width, width)
         attach_capabilities(
             module,
             ModelCapabilities(
                 outputs=(OutputSpec("features", "node", "features"),),
+                uses_graph_structure=False,
                 representation=RepresentationSpec("weight", "input", "node"),
             ),
         )

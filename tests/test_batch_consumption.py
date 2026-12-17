@@ -3,14 +3,13 @@
 PyG ``PMLP.forward(x, edge_index=None)`` takes no ``batch``. The Trainer and the Predictor used to
 filter keyword arguments by that inner signature, so ``batch`` never reached
 ``GraphLevelModelWrapper``, which then pooled every node of the mini-batch into one row (PyG's
-``global_mean_pool(x, batch=None)`` averages all rows). These tests pin that a model declaring
-``consumes_batch`` receives ``batch`` from both callers, that the wrapper forwards it only to a
-model whose forward accepts it, and that a missing ``batch`` for several graphs raises.
+``global_mean_pool(x, batch=None)`` averages all rows). These tests pin that the wrapper's call
+plan takes ``batch`` and the graph count, so both callers pass them, that the wrapper forwards
+``batch`` only to a model whose forward names it, and that a missing ``batch`` for several graphs
+raises.
 """
 
 from __future__ import annotations
-
-from unittest.mock import MagicMock
 
 import pytest
 import torch
@@ -19,7 +18,7 @@ from torch_geometric.data import Batch, Data
 from torch_geometric.nn import global_mean_pool
 from torch_geometric.nn.models import PMLP
 
-from milia_pipeline.models._batch_input import consumes_batch, forward_accepts, position_routing
+from milia_pipeline.models.call_plan import call_plan
 from milia_pipeline.models.factory.model_factory import GraphLevelModelWrapper
 from milia_pipeline.models.post_training.inference.predictor import Predictor
 from milia_pipeline.models.training.trainer import Trainer
@@ -60,32 +59,32 @@ def _batch() -> Batch:
     return Batch.from_data_list(graphs)
 
 
-# --- helpers -----------------------------------------------------------------------------------
-def test_forward_accepts():
+# --- plans -------------------------------------------------------------------------------------
+def test_a_network_gets_batch_only_when_its_forward_names_it():
     class Kw(nn.Module):
-        def forward(self, x, **kwargs):
+        def forward(self, x, edge_index, **kwargs):
             return x
 
     class KwOnly(nn.Module):
-        def forward(self, x, *, batch=None):
+        def forward(self, x, edge_index, *, batch=None):
             return x
 
     class PosOnly(nn.Module):
-        def forward(self, x, batch=None, /):
+        def forward(self, x, edge_index, batch=None, /):
             return x
 
-    assert forward_accepts(WithBatch(), "batch")
-    assert forward_accepts(Kw(), "batch")
-    assert forward_accepts(KwOnly(), "batch")
-    assert not forward_accepts(PosOnly(), "batch")  # cannot be passed as a keyword
-    assert not forward_accepts(NoBatch(), "batch")
-    assert not forward_accepts(PMLP(4, 8, 2, num_layers=2), "batch")
+    assert call_plan(WithBatch()).takes("batch")
+    assert call_plan(KwOnly()).takes("batch")
+    assert not call_plan(Kw()).takes("batch")  # **kwargs may hand it to a module that rejects it
+    with pytest.raises(ValueError, match="accepts no such keyword"):
+        call_plan(PosOnly())  # positional-only inputs cannot be passed by keyword
+    assert not call_plan(NoBatch()).takes("batch")
+    assert not call_plan(PMLP(4, 8, 2, num_layers=2)).takes("batch")
 
 
-def test_consumes_batch_is_an_explicit_class_opt_in():
-    assert consumes_batch(GraphLevelModelWrapper(NoBatch(), "graph_regression"))
-    assert not consumes_batch(NoBatch())
-    assert not consumes_batch(MagicMock())  # truthy mock attributes are not an opt-in
+def test_the_wrapper_plan_takes_batch_whatever_its_network_takes():
+    plan = call_plan(GraphLevelModelWrapper(NoBatch(), "graph_regression"))
+    assert plan.inputs == ("x", "edge_index", "batch", "num_graphs")
 
 
 # --- GraphLevelModelWrapper --------------------------------------------------------------------
@@ -132,26 +131,13 @@ def test_predictor_passes_batch_to_the_wrapper(tmp_path):
     assert torch.allclose(out, expected)
 
 
-def test_trainer_dynamic_forward_passes_batch_to_the_wrapper():
+def test_trainer_passes_batch_to_the_wrapper():
     torch.manual_seed(0)
     b = _batch()
     inner = NoBatch()
-    trainer = Trainer.__new__(Trainer)  # only the forward helpers are exercised
+    trainer = Trainer.__new__(Trainer)  # only the forward pass is exercised
     trainer.model = GraphLevelModelWrapper(inner, "graph_regression")
-    trainer._forward_params = None
-    trainer._uses_edge_features = None
-    trainer._position_routing = position_routing(trainer.model)
-    out = trainer._forward_with_dynamic_signature(b)
+    trainer._call_plan = None
+    out = trainer._forward_pass(b)
     assert out.shape == (N_GRAPHS, 2)
     assert torch.allclose(out, global_mean_pool(inner.lin(b.x), b.batch))
-
-
-def test_trainer_batch_kwargs_only_for_declaring_models():
-    b = _batch()
-    trainer = Trainer.__new__(Trainer)
-    trainer.model = GraphLevelModelWrapper(NoBatch(), "graph_regression")
-    assert trainer._batch_kwargs(b)["batch"] is b.batch
-    trainer.model = NoBatch()
-    assert trainer._batch_kwargs(b) == {}
-    trainer.model = MagicMock()
-    assert trainer._batch_kwargs(b) == {}

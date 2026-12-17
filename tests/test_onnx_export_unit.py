@@ -15,6 +15,7 @@ import torch.nn as nn
 from torch_geometric.data import Batch, Data
 
 from milia_pipeline.exceptions import ExportError, OptimizationError
+from milia_pipeline.models.call_plan import call_plan
 from milia_pipeline.models.deployment import optimize_model_for_deployment
 from milia_pipeline.models.deployment.onnx_export import export_onnx, graph_example_inputs
 from milia_pipeline.models.factory.model_factory import ModelFactory
@@ -69,12 +70,19 @@ class TestWithoutTheExtra:
         ):
             export_onnx(_model("GIN"), tmp_path / "m.onnx", torch.randn(5, 8))
 
-    def test_graph_example_inputs(self):
-        names, tensors = graph_example_inputs(_graph(4, edge_dim=3))
-        assert names == ("x", "edge_index", "edge_attr", "batch")
+    def test_graph_example_inputs_are_the_call_plan_s(self):
+        gat = call_plan(_model("GAT", edge_dim=3))
+        names, tensors = graph_example_inputs(_graph(4, edge_dim=3), gat)
+        assert names == ("x", "edge_index", "edge_attr", "batch")  # no num_graphs: an int
         assert torch.equal(tensors[-1], torch.zeros(4, dtype=torch.long))  # one graph
-        names, _ = graph_example_inputs(Batch.from_data_list([_graph(4), _graph(3)]))
+        # A network that takes no edge features exports without them, whatever the example has
+        gcn = call_plan(_model("GCN"))
+        names, _ = graph_example_inputs(_graph(4, edge_dim=3), gcn)
         assert names == ("x", "edge_index", "batch")
+
+    def test_an_example_without_a_planned_input_is_refused(self):
+        with pytest.raises(ExportError, match="needs an example with 'edge_attr'"):
+            graph_example_inputs(_graph(4), call_plan(_model("GAT", edge_dim=3)))
 
 
 needs_onnx = pytest.mark.skipif(
@@ -156,7 +164,8 @@ class TestGraphModelExport:
             )
             .eval()
         )
-        names = ["x", "edge_index", "edge_attr", "batch"]
+        # Its members take no edge features (GAT without edge_dim): its plan names none
+        names = ["x", "edge_index", "batch"]
         path = export_onnx(model, tmp_path / "ens.onnx", Batch.from_data_list([_graph(5, 3)] * 3))
         batch = Batch.from_data_list([_graph(6, 3), _graph(3, 3)])
         with torch.no_grad():

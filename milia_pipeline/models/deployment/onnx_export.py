@@ -7,9 +7,10 @@ the result): ``pip install 'milia-py[onnx]'``.
 
 A MILIA graph model takes a batch of molecular graphs, whose node and edge counts change from
 batch to batch. :func:`export_onnx` therefore exports it from a PyG ``Data``/``Batch`` example
-with named tensor inputs (``x``, ``edge_index``, ``edge_attr`` when present, ``batch``) and
-dynamic node and edge dimensions, so the ONNX model accepts any batch. The output has one row
-per graph. Before returning, the exported model is run with ONNX Runtime on the example and
+with the named tensor inputs its call plan names (``models/call_plan.py``: ``x``,
+``edge_index``, ``edge_attr`` for a model that takes edge features, ``batch``, ...) and dynamic
+node and edge dimensions, so the ONNX model accepts any batch. A graph-level model's output has
+one row per graph. Before returning, the exported model is run with ONNX Runtime on the example and
 compared with PyTorch, so a file that computes different values is never left behind.
 
 MILIA captures the model with ``torch.export`` in strict mode (TorchDynamo) and passes the
@@ -74,9 +75,9 @@ def export_onnx(
     Args:
         model: Model to export (put in eval mode).
         filepath: Output ``.onnx`` file.
-        example: For a graph model, a PyG ``Data``/``Batch``: the inputs become ``x``,
-            ``edge_index``, ``edge_attr`` (when present) and ``batch``, with dynamic node and
-            edge counts. For any other module, a tensor or a tuple of tensors.
+        example: For a graph model, a PyG ``Data``/``Batch``: the inputs become the ones the
+            model's call plan names, with dynamic node and edge counts. For any other module, a
+            tensor or a tuple of tensors.
         input_names: ONNX input names (graph models: set from the example).
         output_names: ONNX output names (default ``["output"]``).
         dynamic_shapes: ``torch.export`` dynamic shapes (graph models: set automatically).

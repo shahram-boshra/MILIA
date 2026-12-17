@@ -60,7 +60,16 @@ class TestIsGraphModel:
 
     def test_wrapped_torch_nn_model(self):
         """A plain ``torch.nn`` model pooled per graph by MILIA's wrapper is a graph model."""
-        model = GraphLevelModelWrapper(nn.Linear(8, 2), "graph_regression")
+
+        class PerAtom(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.lin = nn.Linear(8, 2)
+
+            def forward(self, x):
+                return self.lin(x)
+
+        model = GraphLevelModelWrapper(PerAtom(), "graph_regression")
         assert not type(model).__module__.startswith("torch.")
         assert is_graph_model(model)
 

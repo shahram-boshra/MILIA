@@ -21,6 +21,8 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from ...prediction_head import HEAD_MODULE
+from ...representation import RepresentationUnavailableError, representation_sites
 from ..checkpoint.checkpoint_manager import CheckpointManager
 from ..inference.model_loader import ModelLoader
 
@@ -176,7 +178,7 @@ class FineTuner:
             return
 
         if strategy == FreezeStrategy.ENCODER:
-            # Freeze all conv/message passing layers
+            # Freeze the parameters that compute the representation; the heads train
             self._freeze_encoder_layers(model)
             return
 
@@ -192,14 +194,51 @@ class FineTuner:
             return
 
     def _freeze_encoder_layers(self, model: nn.Module):
-        """Freeze GNN encoder layers (conv layers)."""
+        """Freeze the encoder: the parameters that compute the model's learned representation.
+
+        Read from the representation each network declares (``ModelCapabilities.representation``,
+        resolved through MILIA's wrappers and compositions by ``representation_sites``):
+
+        - a representation taken at a module's input (the input of PyG ``GCN``'s last convolution,
+          of ``AttentiveFP``'s ``lin2``, of a prediction head): that module is the network's head;
+          every other parameter of the network is the encoder;
+        - a representation taken at a module's output (PyG ``ViSNet``'s ``representation_model``):
+          that module is the encoder.
+
+        Everything else trains: the heads, and what MILIA builds around the networks (prediction
+        heads, output projections, edge decoders, fusion layers).
+
+        Raises:
+            ValueError: The model declares no representation, so it has no encoder to freeze
+                (the reason is named), or its encoder is all of its parameters.
+        """
+        try:
+            sites = representation_sites(model)
+        except RepresentationUnavailableError as error:
+            raise ValueError(
+                f"Freezing the encoder needs the model's representation: {error.reason}"
+            ) from error
+        encoder: set[int] = set()
+        for site in sites:
+            if site.spec.site == "output":
+                encoder.update(id(p) for p in site.module.parameters())
+                continue
+            head = {id(p) for p in site.module.parameters()}
+            prediction_head = getattr(site.network, HEAD_MODULE, None)
+            if isinstance(prediction_head, nn.Module):
+                head.update(id(p) for p in prediction_head.parameters())
+            encoder.update(id(p) for p in site.network.parameters() if id(p) not in head)
+        trainable = 0
         for name, param in model.named_parameters():
-            # Freeze conv/message passing layers
-            if any(x in name.lower() for x in ["conv", "message", "propagate", "aggr"]):
-                param.requires_grad = False
+            param.requires_grad = id(param) not in encoder
+            trainable += param.requires_grad
+            if not param.requires_grad:
                 logger.debug(f"Frozen: {name}")
-            else:
-                param.requires_grad = True
+        if trainable == 0:
+            raise ValueError(
+                "Freezing the encoder leaves nothing to train: every parameter computes the "
+                "model's representation"
+            )
 
     def _freeze_first_n_layers(self, model: nn.Module, n: int):
         """Freeze first N layers."""

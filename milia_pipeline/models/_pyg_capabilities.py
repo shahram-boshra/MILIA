@@ -27,6 +27,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from milia_pipeline.models.call_plan import EntryPoint, register_entry_point
 from milia_pipeline.models.capabilities import (
     EVERY_TASK,
     GRAPH_TASKS,
@@ -73,6 +74,54 @@ def _edge_dim_gnn(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
         outputs=(OutputSpec("features", "node", "features"),),
         accepts_edge_attr=hyperparameters.get("edge_dim") is not None,
     )
+
+
+# Convolution layers that read edge features (custom architectures, models/builders): whether an
+# instance uses ``edge_attr`` follows from how it was built (PyG 2.8.1 source). GATConv,
+# GATv2Conv and TransformerConv build ``lin_edge`` only with ``edge_dim`` (gat_conv.py:175-180,
+# gatv2_conv.py:182-186, transformer_conv.py:134-137); GENConv adds ``edge_attr`` to messages, as
+# built with ``edge_dim`` (gen_conv.py:165-166, 231-238); GeneralConv builds ``lin_edge`` only
+# with ``in_edge_channels`` (general_conv.py:115-116); CGConv's gate reads ``2 * channels + dim``
+# inputs (cg_conv.py:65-66, 93-97), with edge features only when ``dim`` > 0. NNConv maps
+# ``edge_attr`` to its weights (nn_conv.py:119-120); GMMConv and SplineConv read it as pseudo
+# coordinates (gmm_conv.py:154, spline_conv.py:150); HEATConv requires ``edge_dim``
+# (heat_conv.py:63, 83).
+_CONV = "torch_geometric.nn.conv"
+
+
+def _conv(accepts_edge_attr: bool) -> ModelCapabilities:
+    return ModelCapabilities(outputs=(_NODE_FEATURES,), accepts_edge_attr=accepts_edge_attr)
+
+
+@register_capabilities(
+    f"{_CONV}.gat_conv.GATConv",
+    f"{_CONV}.gatv2_conv.GATv2Conv",
+    f"{_CONV}.transformer_conv.TransformerConv",
+    f"{_CONV}.gen_conv.GENConv",
+)
+def _edge_dim_conv(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
+    return _conv(hyperparameters.get("edge_dim") is not None)
+
+
+@register_capabilities(f"{_CONV}.general_conv.GeneralConv")
+def _general_conv(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
+    return _conv(hyperparameters.get("in_edge_channels") is not None)
+
+
+@register_capabilities(f"{_CONV}.cg_conv.CGConv")
+def _cg_conv(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
+    dim = hyperparameters.get("dim", 0)
+    return _conv(isinstance(dim, int) and not isinstance(dim, bool) and dim > 0)
+
+
+@register_capabilities(
+    f"{_CONV}.nn_conv.NNConv",
+    f"{_CONV}.gmm_conv.GMMConv",
+    f"{_CONV}.spline_conv.SplineConv",
+    f"{_CONV}.heat_conv.HEATConv",
+)
+def _edge_feature_conv(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
+    return _conv(True)
 
 
 @register_capabilities(f"{_PYG}.attentive_fp.AttentiveFP")
@@ -142,6 +191,12 @@ def _embedding_model(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
     # Graph autoencoders (GAE, VGAE, ARGA, ARGVA subclass GAE) learn one embedding per node for
     # link prediction; they are not property predictors.
     return ModelCapabilities(outputs=(_NODE_EMBEDDING,))
+
+
+# The embeddings come from `encode(*args, **kwargs)`, which passes its inputs to `self.encoder`
+# (autoencoder.py); VGAE's samples them (reparametrization) where its forward returns the
+# encoder's (mu, logstd).
+register_entry_point(f"{_PYG}.autoencoder.GAE", EntryPoint("encode", inputs_from="encoder"))
 
 
 # --- refusals: classes that cannot serve a task MILIA offers (PyG 2.8.1 docs and source) ---------
@@ -265,6 +320,13 @@ def _attract_repel(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
         outputs=(_NODE_FEATURES,),
         refusals={task: reason for task in (*NODE_TASKS, *GRAPH_TASKS)},
     )
+
+
+# `encode(x, *args, **kwargs)` reads the node features only and returns the attract and repel
+# embeddings (attract_repel.py); the attract embeddings are decoded.
+register_entry_point(
+    f"{_PYG}.attract_repel.ARLinkPredictor", EntryPoint("encode", inputs=("x",), output=0)
+)
 
 
 # --- representations (input of the prediction head; PyG 2.8.1 source) ---------------------------

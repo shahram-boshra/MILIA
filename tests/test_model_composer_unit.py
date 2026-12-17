@@ -36,6 +36,9 @@ import pytest
 import torch
 import torch.nn as nn
 
+from milia_pipeline.models.call_plan import refresh_call_plans
+from milia_pipeline.models.capabilities import ModelCapabilities, OutputSpec, attach_capabilities
+
 # ==============================================================================
 # CRITICAL: Mock problematic imports to prevent ModuleNotFoundError
 # ==============================================================================
@@ -215,7 +218,7 @@ class SimpleModel(nn.Module):
         super().__init__()
         self.linear = nn.Linear(in_channels, out_channels)
 
-    def forward(self, x, edge_index=None, edge_attr=None, batch=None, **kwargs):
+    def forward(self, x, edge_index=None, batch=None, **kwargs):
         return self.linear(x)
 
 
@@ -259,7 +262,7 @@ class PredictionModel(nn.Module):
         super().__init__()
         self.linear = nn.Linear(in_channels, out_channels)
 
-    def forward(self, x, edge_index=None, edge_attr=None, batch=None, **kwargs):
+    def forward(self, x, edge_index=None, batch=None, **kwargs):
         return self.linear(x)
 
 
@@ -1711,181 +1714,107 @@ class TestEdgeCases:
 # =============================================================================
 
 
-class TestParallelEnsembleInternalMethods:
-    """Test internal methods of ParallelEnsemble."""
+class TestMemberCallPlans:
+    """Each member is called with the inputs its own call plan names, resolved once."""
 
-    def test_is_graph_level_task_true(self, sample_models):
-        """Test _is_graph_level_task returns True for graph tasks."""
+    class GCNLike(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = nn.Linear(10, 10)
+            self.seen = None
+
+        def forward(self, x, edge_index, batch=None):
+            self.seen = {"x", "edge_index"} | ({"batch"} if batch is not None else set())
+            return self.linear(x)
+
+    class GATLike(nn.Module):
+        def __init__(self, uses_edges: bool):
+            super().__init__()
+            self.linear = nn.Linear(10, 10)
+            self.seen = None
+            attach_capabilities(
+                self,
+                ModelCapabilities(
+                    outputs=(OutputSpec("features", "node", "features"),),
+                    accepts_edge_attr=uses_edges,
+                ),
+            )
+
+        def forward(self, x, edge_index, edge_attr=None, batch=None):
+            self.seen = edge_attr is not None
+            return self.linear(x)
+
+    class Toy3D(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = nn.Linear(3, 10)
+
+        def forward(self, z, pos, batch=None):
+            return self.linear(pos)
+
+    def test_each_member_gets_only_what_its_plan_names(self, sample_input):
+        gcn, gat = self.GCNLike(), self.GATLike(uses_edges=True)
         ensemble = ParallelEnsemble(
-            models=sample_models,
-            weights=[0.33, 0.33, 0.34],
+            models=[gcn, gat], weights=[0.5, 0.5], fusion="mean", task_type="node_regression"
+        )
+        ensemble(**sample_input)
+        assert gcn.seen == {"x", "edge_index", "batch"}
+        assert gat.seen is True
+        assert ensemble.milia_call_plan().inputs == (
+            "x",
+            "edge_index",
+            "edge_attr",
+            "batch",
+            "num_graphs",
+        )
+
+    def test_a_network_built_without_edge_features_gets_none(self, sample_input):
+        gat = self.GATLike(uses_edges=False)
+        ParallelEnsemble(models=[gat], weights=[1.0], fusion="mean", task_type="node_regression")(
+            **sample_input
+        )
+        assert gat.seen is False
+
+    def test_a_3d_member_gets_atomic_numbers_and_positions(self, sample_input):
+        inputs = {**sample_input, "z": torch.randint(1, 9, (20,)), "pos": torch.randn(20, 3)}
+        ensemble = ParallelEnsemble(
+            models=[self.GCNLike(), self.Toy3D()],
+            weights=[0.5, 0.5],
             fusion="mean",
-            task_type="graph_regression",
+            task_type="node_regression",
         )
+        assert ensemble(**inputs).shape == (20, 10)
+        with pytest.raises(ValueError, match="the data has no 'z'"):
+            ensemble(**sample_input)
 
-        assert ensemble._is_graph_level_task() is True
-
-        ensemble2 = ParallelEnsemble(
-            models=sample_models,
-            weights=[0.33, 0.33, 0.34],
-            fusion="mean",
-            task_type="graph_classification",
+    def test_later_stages_take_the_previous_output_as_node_features(self, sample_input):
+        stack = SequentialStack([self.Toy3D(), self.GCNLike()], task_type="node_regression")
+        assert stack.milia_call_plan().inputs == (
+            "z",
+            "pos",
+            "edge_index",
+            "batch",
+            "num_graphs",
         )
+        out = stack(
+            edge_index=sample_input["edge_index"],
+            batch=sample_input["batch"],
+            z=torch.randint(1, 9, (20,)),
+            pos=torch.randn(20, 3),
+        )
+        assert out.shape == (20, 10)
 
-        assert ensemble2._is_graph_level_task() is True
-
-    def test_is_graph_level_task_false(self, sample_models):
-        """Test _is_graph_level_task returns False for non-graph tasks."""
+    def test_plans_are_resolved_again_when_capabilities_change(self, sample_input):
+        gat = self.GATLike(uses_edges=True)
         ensemble = ParallelEnsemble(
-            models=sample_models,
-            weights=[0.33, 0.33, 0.34],
-            fusion="mean",
-            task_type="node_classification",
+            models=[gat], weights=[1.0], fusion="mean", task_type="node_regression"
         )
-
-        assert ensemble._is_graph_level_task() is False
-
-        ensemble2 = ParallelEnsemble(
-            models=sample_models,
-            weights=[0.33, 0.33, 0.34],
-            fusion="mean",
-            task_type="link_prediction",
+        assert ensemble.member_plans[0].takes("edge_attr")
+        attach_capabilities(
+            gat, ModelCapabilities(outputs=(OutputSpec("features", "node", "features"),))
         )
-
-        assert ensemble2._is_graph_level_task() is False
-
-    def test_is_graph_level_task_none(self, sample_models):
-        """Test _is_graph_level_task returns False when task_type is None."""
-        ensemble = ParallelEnsemble(
-            models=sample_models, weights=[0.33, 0.33, 0.34], fusion="mean", task_type=None
-        )
-
-        assert ensemble._is_graph_level_task() is False
-
-    def test_get_innermost_model_unwrapped(self, simple_model):
-        """Test _get_innermost_model with unwrapped model."""
-        ensemble = ParallelEnsemble(
-            models=[simple_model], weights=[1.0], fusion="mean", task_type="graph_regression"
-        )
-
-        inner = ensemble._get_innermost_model(simple_model)
-        assert inner is simple_model
-
-    def test_get_innermost_model_wrapped(self, simple_model):
-        """Test _get_innermost_model with wrapped model."""
-
-        # Create a simple wrapper
-        class ModelWrapper(nn.Module):
-            def __init__(self, model):
-                super().__init__()
-                self.model = model
-
-            def forward(self, x):
-                return self.model(x)
-
-        wrapped = ModelWrapper(simple_model)
-
-        ensemble = ParallelEnsemble(
-            models=[wrapped], weights=[1.0], fusion="mean", task_type="graph_regression"
-        )
-
-        inner = ensemble._get_innermost_model(wrapped)
-        assert inner is simple_model
-
-    def test_get_innermost_model_double_wrapped(self, simple_model):
-        """Test _get_innermost_model with double-wrapped model."""
-
-        class ModelWrapper(nn.Module):
-            def __init__(self, model):
-                super().__init__()
-                self.model = model
-
-            def forward(self, x):
-                return self.model(x)
-
-        wrapped1 = ModelWrapper(simple_model)
-        wrapped2 = ModelWrapper(wrapped1)
-
-        ensemble = ParallelEnsemble(
-            models=[wrapped2], weights=[1.0], fusion="mean", task_type="graph_regression"
-        )
-
-        inner = ensemble._get_innermost_model(wrapped2)
-        assert inner is simple_model
-
-    def test_model_supports_edge_attr_default(self, simple_model):
-        """Test _model_supports_edge_attr returns True for unknown models."""
-        ensemble = ParallelEnsemble(
-            models=[simple_model], weights=[1.0], fusion="mean", task_type="graph_regression"
-        )
-
-        # SimpleModel doesn't have supports_edge_attr attribute
-        # Should default to True for unknown models
-        result = ensemble._model_supports_edge_attr(simple_model)
-        assert isinstance(result, bool)
-
-
-class TestSequentialStackInternalMethods:
-    """Test internal methods of SequentialStack."""
-
-    def test_is_graph_level_task_true(self, sample_models):
-        """Test _is_graph_level_task returns True for graph tasks."""
-        stack = SequentialStack(models=sample_models[:2], task_type="graph_regression")
-
-        assert stack._is_graph_level_task() is True
-
-    def test_is_graph_level_task_false(self, sample_models):
-        """Test _is_graph_level_task returns False for non-graph tasks."""
-        stack = SequentialStack(models=sample_models[:2], task_type="node_classification")
-
-        assert stack._is_graph_level_task() is False
-
-    def test_is_graph_level_task_none(self, sample_models):
-        """Test _is_graph_level_task returns False when task_type is None."""
-        stack = SequentialStack(models=sample_models[:2], task_type=None)
-
-        assert stack._is_graph_level_task() is False
-
-    def test_is_3d_model_false(self, simple_model, sample_models):
-        """Test _is_3d_model returns False for standard models."""
-        stack = SequentialStack(models=sample_models[:2], task_type="graph_regression")
-
-        # SimpleModel doesn't have z, pos parameters
-        result = stack._is_3d_model(simple_model)
-        assert result is False
-
-    def test_is_3d_model_true(self, sample_models):
-        """Test _is_3d_model returns True for 3D models."""
-
-        # Create a mock 3D model with z, pos signature
-        class Mock3DModel(nn.Module):
-            def forward(self, z, pos, batch=None):
-                return z
-
-        model_3d = Mock3DModel()
-
-        stack = SequentialStack(models=sample_models[:2], task_type="graph_regression")
-
-        result = stack._is_3d_model(model_3d)
-        assert result is True
-
-    def test_get_innermost_model(self, simple_model, sample_models):
-        """Test _get_innermost_model unwraps correctly."""
-
-        class ModelWrapper(nn.Module):
-            def __init__(self, model):
-                super().__init__()
-                self.model = model
-
-            def forward(self, x):
-                return self.model(x)
-
-        wrapped = ModelWrapper(simple_model)
-
-        stack = SequentialStack(models=sample_models[:2], task_type="graph_regression")
-
-        inner = stack._get_innermost_model(wrapped)
-        assert inner is simple_model
+        refresh_call_plans(ensemble)
+        assert not ensemble.member_plans[0].takes("edge_attr")
 
 
 class TestVotingFusionModes:
@@ -1930,314 +1859,14 @@ class TestVotingFusionModes:
         # In eval mode, output should be one-hot (hard voting)
 
 
-class TestDataBatchExtraction:
-    """Test DataBatch detection and tensor extraction."""
-
-    def test_parallel_ensemble_databatch_extraction(self, sample_models, sample_input):
-        """Test ParallelEnsemble extracts tensors from DataBatch-like objects."""
-        ensemble = ParallelEnsemble(
-            models=sample_models,
-            weights=[0.33, 0.33, 0.34],
-            fusion="mean",
-            task_type="graph_regression",
-        )
-
-        # Create a mock DataBatch-like object
-        class MockDataBatch:
-            def __init__(self, x, edge_index, edge_attr, batch):
-                self.x = x
-                self.edge_index = edge_index
-                self.edge_attr = edge_attr
-                self.batch = batch
-
-        data_batch = MockDataBatch(
-            x=sample_input["x"],
-            edge_index=sample_input["edge_index"],
-            edge_attr=sample_input["edge_attr"],
-            batch=sample_input["batch"],
-        )
-
-        # Call with DataBatch as first argument
-        output = ensemble(data_batch)
-
-        assert isinstance(output, torch.Tensor)
-
-    def test_sequential_stack_databatch_extraction(self, sample_models, sample_input):
-        """Test SequentialStack extracts tensors from DataBatch-like objects."""
-        stack = SequentialStack(models=sample_models[:2], task_type="graph_regression")
-
-        # Create a mock DataBatch-like object
-        class MockDataBatch:
-            def __init__(self, x, edge_index, edge_attr, batch):
-                self.x = x
-                self.edge_index = edge_index
-                self.edge_attr = edge_attr
-                self.batch = batch
-
-        data_batch = MockDataBatch(
-            x=sample_input["x"],
-            edge_index=sample_input["edge_index"],
-            edge_attr=sample_input["edge_attr"],
-            batch=sample_input["batch"],
-        )
-
-        # Call with DataBatch as first argument
-        output = stack(data_batch)
-
-        assert isinstance(output, torch.Tensor)
-
-    def test_hierarchical_databatch_extraction(self, sample_models, sample_input):
-        """Test HierarchicalComposition extracts tensors from DataBatch-like objects."""
-        levels_dict = {
-            0: [ModelSpec(model=sample_models[0], weight=1.0)],
-            1: [ModelSpec(model=sample_models[1], weight=1.0)],
-        }
-
-        hierarchy = HierarchicalComposition(
-            levels_dict=levels_dict, fusion="mean", task_type="graph_regression"
-        )
-
-        # Create a mock DataBatch-like object
-        class MockDataBatch:
-            def __init__(self, x, edge_index, edge_attr, batch):
-                self.x = x
-                self.edge_index = edge_index
-                self.edge_attr = edge_attr
-                self.batch = batch
-
-        data_batch = MockDataBatch(
-            x=sample_input["x"],
-            edge_index=sample_input["edge_index"],
-            edge_attr=sample_input["edge_attr"],
-            batch=sample_input["batch"],
-        )
-
-        # Call with DataBatch as first argument
-        output = hierarchy(data_batch)
-
-        assert isinstance(output, torch.Tensor)
-
-
 # =============================================================================
 # 3D MODEL SUPPORT TESTS
 # =============================================================================
 
 
-class Test3DModelSupport:
-    """Test 3D model (SchNet, DimeNet) support in ensembles."""
-
-    def test_is_3d_model_detection_in_parallel_ensemble(self, sample_models):
-        """Test that ParallelEnsemble can detect 3D models via signature introspection."""
-
-        # Create a mock 3D model with z, pos signature
-        class Mock3DModel(nn.Module):
-            def forward(self, z, pos, batch=None):
-                # Return tensor based on z shape
-                return z.float().unsqueeze(-1) if z.dim() == 1 else z.float()
-
-        model_3d = Mock3DModel()
-
-        ensemble = ParallelEnsemble(
-            models=[model_3d], weights=[1.0], fusion="mean", task_type="graph_regression"
-        )
-
-        # Access internal method for testing
-        inner = ensemble._get_innermost_model(model_3d)
-        import inspect
-
-        sig = inspect.signature(inner.forward)
-        param_names = [name for name in sig.parameters if name != "self"]
-
-        # Verify 3D signature detection
-        assert "z" in param_names
-        assert "pos" in param_names
-
-    def test_call_model_with_3d_signature(self, sample_models):
-        """Test _call_model_with_signature handles 3D models correctly."""
-
-        class Mock3DModel(nn.Module):
-            def forward(self, z, pos, batch=None):
-                # Simple output: sum of atomic numbers
-                return z.float().unsqueeze(-1) if z.dim() == 1 else z.float()
-
-        model_3d = Mock3DModel()
-
-        ensemble = ParallelEnsemble(
-            models=[model_3d], weights=[1.0], fusion="mean", task_type="graph_regression"
-        )
-
-        # Prepare 3D model inputs
-        z = torch.tensor([6, 8, 1, 1], dtype=torch.long)  # C, O, H, H
-        pos = torch.randn(4, 3)  # 4 atoms, 3D coords
-        batch = torch.zeros(4, dtype=torch.long)
-
-        # This should work with kwargs containing z and pos
-        output = ensemble._call_model_with_signature(
-            model=model_3d,
-            x=torch.randn(4, 10),  # Not used for 3D models
-            edge_index=None,
-            edge_attr=None,
-            batch=batch,
-            edge_label_index=None,
-            z=z,
-            pos=pos,
-        )
-
-        assert isinstance(output, torch.Tensor)
-
-    def test_3d_model_missing_z_pos_raises_error(self, sample_models):
-        """Test that 3D models raise error when z/pos not provided."""
-
-        class Mock3DModel(nn.Module):
-            def forward(self, z, pos, batch=None):
-                return z.float().unsqueeze(-1)
-
-        model_3d = Mock3DModel()
-
-        ensemble = ParallelEnsemble(
-            models=[model_3d], weights=[1.0], fusion="mean", task_type="graph_regression"
-        )
-
-        # Should raise ValueError when z and pos not in kwargs
-        with pytest.raises(ValueError, match="requires 'z' and 'pos'"):
-            ensemble._call_model_with_signature(
-                model=model_3d,
-                x=torch.randn(4, 10),
-                edge_index=None,
-                edge_attr=None,
-                batch=None,
-                edge_label_index=None,
-                # Missing z and pos!
-            )
-
-    def test_databatch_3d_data_extraction(self, sample_models, sample_input):
-        """Test DataBatch extraction includes z and pos for 3D models."""
-        ensemble = ParallelEnsemble(
-            models=sample_models,
-            weights=[0.33, 0.33, 0.34],
-            fusion="mean",
-            task_type="graph_regression",
-        )
-
-        # Create a mock DataBatch-like object with 3D data
-        class MockDataBatch3D:
-            def __init__(self, x, edge_index, batch, z, pos):
-                self.x = x
-                self.edge_index = edge_index
-                self.batch = batch
-                self.z = z
-                self.pos = pos
-
-        z = torch.tensor([6, 8, 1, 1], dtype=torch.long)
-        pos = torch.randn(4, 3)
-
-        data_batch = MockDataBatch3D(
-            x=sample_input["x"][:4],
-            edge_index=sample_input["edge_index"][:, :10],
-            batch=torch.zeros(4, dtype=torch.long),
-            z=z,
-            pos=pos,
-        )
-
-        # Should process without error
-        output = ensemble(data_batch)
-        assert isinstance(output, torch.Tensor)
-
-
 # =============================================================================
 # EDGE ATTRIBUTE SUPPORT TESTS
 # =============================================================================
-
-
-class TestEdgeAttrSupport:
-    """Test edge attribute compatibility handling."""
-
-    def test_model_supports_edge_attr_with_attribute(self, sample_models):
-        """Test edge attr support detection for models with attribute."""
-
-        # Create model with supports_edge_attr attribute
-        class GATLikeModel(nn.Module):
-            supports_edge_attr = True
-
-            def forward(self, x, edge_index, edge_attr=None, batch=None):
-                return x
-
-        class GCNLikeModel(nn.Module):
-            supports_edge_attr = False
-
-            def forward(self, x, edge_index, batch=None):
-                return x
-
-        ensemble = ParallelEnsemble(
-            models=[GATLikeModel()], weights=[1.0], fusion="mean", task_type="graph_regression"
-        )
-
-        gat = GATLikeModel()
-        gcn = GCNLikeModel()
-
-        assert ensemble._model_supports_edge_attr(gat) is True
-        assert ensemble._model_supports_edge_attr(gcn) is False
-
-    def test_edge_attr_skipped_for_unsupported_model(self, sample_input):
-        """Test that edge_attr is skipped for models that don't support it."""
-
-        # Create model that explicitly doesn't support edge_attr
-        class GCNLikeModel(nn.Module):
-            supports_edge_attr = False
-
-            def __init__(self):
-                super().__init__()
-                self.linear = nn.Linear(10, 10)
-
-            def forward(self, x, edge_index, batch=None):
-                return self.linear(x)
-
-        model = GCNLikeModel()
-
-        ensemble = ParallelEnsemble(
-            models=[model], weights=[1.0], fusion="mean", task_type="graph_regression"
-        )
-
-        # Should handle edge_attr gracefully by skipping it
-        output = ensemble(
-            sample_input["x"],
-            sample_input["edge_index"],
-            sample_input["edge_attr"],  # Multi-dimensional edge_attr
-            sample_input["batch"],
-        )
-
-        assert isinstance(output, torch.Tensor)
-
-    def test_edge_attr_1d_passes_through(self, sample_input):
-        """Test that 1D edge_attr (edge weights) passes through."""
-
-        class ModelWith1DEdgeWeight(nn.Module):
-            supports_edge_attr = False  # Doesn't support multi-dim
-
-            def __init__(self):
-                super().__init__()
-                self.linear = nn.Linear(10, 10)
-
-            def forward(self, x, edge_index, edge_weight=None, batch=None):
-                return self.linear(x)
-
-        model = ModelWith1DEdgeWeight()
-
-        ensemble = ParallelEnsemble(
-            models=[model], weights=[1.0], fusion="mean", task_type="graph_regression"
-        )
-
-        # 1D edge weights should be handled differently
-        edge_weight_1d = torch.ones(30)  # 1D tensor
-
-        output = ensemble(
-            sample_input["x"],
-            sample_input["edge_index"],
-            edge_weight_1d,  # 1D edge weights
-            sample_input["batch"],
-        )
-
-        assert isinstance(output, torch.Tensor)
 
 
 # =============================================================================
@@ -2473,7 +2102,7 @@ class TestAutoencoderSupport:
         ensemble = ParallelEnsemble(
             models=[UndeclaredTuple()], weights=[1.0], fusion="mean", task_type="graph_regression"
         )
-        with pytest.raises(Exception, match="UndeclaredTuple.forward returned a tuple of 2"):
+        with pytest.raises(Exception, match="UndeclaredTuple returned a tuple of 2"):
             ensemble(sample_input["x"], sample_input["edge_index"], batch=sample_input["batch"])
 
 
@@ -2547,14 +2176,15 @@ class TestGlobalPooling:
         models = [SimpleModel(), SimpleModel()]
 
         ensemble = ParallelEnsemble(
-            models=models, weights=[0.5, 0.5], fusion="mean", task_type="graph_regression"
+            models=models,
+            weights=[0.5, 0.5],
+            fusion="mean",
+            task_type="graph_regression",
+            pooling_method="mean",
         )
 
         output = ensemble(
-            sample_input["x"],
-            sample_input["edge_index"],
-            batch=sample_input["batch"],
-            pooling_method="mean",
+            sample_input["x"], sample_input["edge_index"], batch=sample_input["batch"]
         )
 
         assert isinstance(output, torch.Tensor)
@@ -2564,14 +2194,15 @@ class TestGlobalPooling:
         models = [SimpleModel(), SimpleModel()]
 
         ensemble = ParallelEnsemble(
-            models=models, weights=[0.5, 0.5], fusion="mean", task_type="graph_regression"
+            models=models,
+            weights=[0.5, 0.5],
+            fusion="mean",
+            task_type="graph_regression",
+            pooling_method="max",
         )
 
         output = ensemble(
-            sample_input["x"],
-            sample_input["edge_index"],
-            batch=sample_input["batch"],
-            pooling_method="max",
+            sample_input["x"], sample_input["edge_index"], batch=sample_input["batch"]
         )
 
         assert isinstance(output, torch.Tensor)
@@ -2581,14 +2212,15 @@ class TestGlobalPooling:
         models = [SimpleModel(), SimpleModel()]
 
         ensemble = ParallelEnsemble(
-            models=models, weights=[0.5, 0.5], fusion="mean", task_type="graph_regression"
+            models=models,
+            weights=[0.5, 0.5],
+            fusion="mean",
+            task_type="graph_regression",
+            pooling_method="add",
         )
 
         output = ensemble(
-            sample_input["x"],
-            sample_input["edge_index"],
-            batch=sample_input["batch"],
-            pooling_method="add",
+            sample_input["x"], sample_input["edge_index"], batch=sample_input["batch"]
         )
 
         assert isinstance(output, torch.Tensor)
@@ -2756,67 +2388,6 @@ class TestPydanticV2Models:
 # =============================================================================
 
 
-class TestSignatureIntrospection:
-    """Test model signature introspection for dynamic calling."""
-
-    def test_call_model_with_full_signature(self, sample_input):
-        """Test calling model with full signature (x, edge_index, edge_attr, batch)."""
-
-        class FullSignatureModel(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.linear = nn.Linear(10, 10)
-
-            def forward(self, x, edge_index, edge_attr=None, batch=None):
-                return self.linear(x)
-
-        ensemble = ParallelEnsemble(
-            models=[FullSignatureModel()],
-            weights=[1.0],
-            fusion="mean",
-            task_type="node_classification",
-        )
-
-        output = ensemble(
-            sample_input["x"],
-            sample_input["edge_index"],
-            sample_input["edge_attr"],
-            sample_input["batch"],
-        )
-
-        assert isinstance(output, torch.Tensor)
-        assert output.shape[0] == sample_input["x"].shape[0]  # Node-level task
-
-    def test_call_model_fallback_chain(self, sample_input):
-        """Test model calling tries multiple signature strategies."""
-
-        # Model that only accepts x, edge_index
-        class MinimalSignatureModel(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.linear = nn.Linear(10, 10)
-
-            def forward(self, x, edge_index):
-                return self.linear(x)
-
-        ensemble = ParallelEnsemble(
-            models=[MinimalSignatureModel()],
-            weights=[1.0],
-            fusion="mean",
-            task_type="node_classification",
-        )
-
-        # Call with extra args - should fall back to minimal signature
-        output = ensemble(
-            sample_input["x"],
-            sample_input["edge_index"],
-            sample_input["edge_attr"],  # Extra arg
-            sample_input["batch"],  # Extra arg
-        )
-
-        assert isinstance(output, torch.Tensor)
-
-
 # =============================================================================
 # WEIGHTED FUSION NORMALIZATION TESTS
 # =============================================================================
@@ -2944,8 +2515,8 @@ class TestComprehensiveIntegration:
 # =============================================================================
 
 
-class TestSequentialStackCallModelWithSignature:
-    """Test _call_model_with_signature method in SequentialStack."""
+class TestSequentialStackMemberPlans:
+    """Each stage of a SequentialStack is called with its own plan's inputs."""
 
     def test_sequential_call_with_edge_attr(self, sample_input):
         """Test SequentialStack _call_model_with_signature with edge_attr."""
@@ -3013,8 +2584,10 @@ class TestSequentialStackCallModelWithSignature:
             pos=pos,
         )
 
-        # Should extract z and pos from batch
-        output = stack(data_batch)
+        # Called through its plan, as the Trainer and Predictor call it
+        plan = stack.milia_call_plan()
+        assert {"x", "edge_index", "batch"} <= set(plan.inputs)
+        output = plan.call(stack, data_batch)
         assert isinstance(output, torch.Tensor)
 
 
@@ -3026,31 +2599,8 @@ class TestSequentialStackCallModelWithSignature:
 class TestModelWrapperEdgeCases:
     """Test edge cases with wrapped models."""
 
-    def test_deeply_nested_wrapper(self, simple_model):
-        """Test unwrapping deeply nested model wrappers."""
-
-        class ModelWrapper(nn.Module):
-            def __init__(self, model):
-                super().__init__()
-                self.model = model
-
-            def forward(self, x):
-                return self.model(x)
-
-        # Create 5-level deep nesting
-        wrapped = simple_model
-        for _ in range(5):
-            wrapped = ModelWrapper(wrapped)
-
-        ensemble = ParallelEnsemble(
-            models=[wrapped], weights=[1.0], fusion="mean", task_type="graph_regression"
-        )
-
-        inner = ensemble._get_innermost_model(wrapped)
-        assert inner is simple_model
-
-    def test_wrapper_with_supports_edge_attr(self, simple_model):
-        """Test wrapper model inherits supports_edge_attr from inner model."""
+    def test_an_undeclared_wrapper_is_planned_from_its_own_forward(self):
+        """A plugin's wrapper is planned from its own class; it passes on what it takes."""
 
         class InnerModel(nn.Module):
             supports_edge_attr = True
@@ -3070,16 +2620,13 @@ class TestModelWrapperEdgeCases:
             def forward(self, x, edge_index, edge_attr=None, batch=None):
                 return self.model(x, edge_index, edge_attr, batch)
 
-        inner = InnerModel()
-        wrapped = ModelWrapper(inner)
-
         ensemble = ParallelEnsemble(
-            models=[wrapped], weights=[1.0], fusion="mean", task_type="graph_regression"
+            models=[ModelWrapper(InnerModel())],
+            weights=[1.0],
+            fusion="mean",
+            task_type="graph_regression",
         )
-
-        # Should detect supports_edge_attr from inner model
-        result = ensemble._model_supports_edge_attr(wrapped)
-        assert result is True
+        assert ensemble.member_plans[0].inputs == ("x", "edge_index", "edge_attr", "batch")
 
 
 # =============================================================================

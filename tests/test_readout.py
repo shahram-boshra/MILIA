@@ -194,9 +194,14 @@ def test_a_hierarchical_ensemble_reads_out_with_its_readout_at_its_last_level():
 
     composer = ModelComposer(task_type="graph_regression").set_readout("add")
     composer.set_strategy("hierarchical")
+
+    class PerNode(torch.nn.Linear):
+        def forward(self, x):
+            return super().forward(x)
+
     for level in (0, 1):
         composer.models.append(
-            ModelSpec(model=torch.nn.Linear(FEATURES, FEATURES), level=level, weight=1.0)
+            ModelSpec(model=PerNode(FEATURES, FEATURES), level=level, weight=1.0)
         )
     composed = composer.build()
     assert composed.pooling_method == "add"

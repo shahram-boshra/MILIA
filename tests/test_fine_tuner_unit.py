@@ -43,6 +43,12 @@ import torch
 import torch.nn as nn
 
 # Import the module under test
+from milia_pipeline.models.capabilities import (
+    ModelCapabilities,
+    OutputSpec,
+    RepresentationSpec,
+    attach_capabilities,
+)
 from milia_pipeline.models.post_training.transfer_learning.fine_tuner import (
     FineTuner,
     FreezeStrategy,
@@ -54,6 +60,20 @@ from milia_pipeline.models.post_training.transfer_learning.fine_tuner import (
 # =============================================================================
 # TEST FIXTURES
 # =============================================================================
+
+
+def _declared(model: nn.Module, head: str) -> nn.Module:
+    """``model`` with its representation declared at the input of its head ``head``: the
+    structure FreezeStrategy.ENCODER reads (the encoder computes the representation)."""
+    attach_capabilities(
+        model,
+        ModelCapabilities(
+            outputs=(OutputSpec("features", "node", "features"),),
+            uses_graph_structure=False,
+            representation=RepresentationSpec(head, "input", "node"),
+        ),
+    )
+    return model
 
 
 @pytest.fixture
@@ -102,7 +122,7 @@ def simple_linear_model():
             x = torch.relu(self.fc1(x))
             return self.fc2(x)
 
-    return SimpleModel()
+    return _declared(SimpleModel(), "fc2")
 
 
 @pytest.fixture
@@ -123,7 +143,7 @@ def multi_layer_model():
             x = torch.relu(self.message_layer(x))
             return self.fc_out(x)
 
-    return MultiLayerModel()
+    return _declared(MultiLayerModel(), "fc_out")
 
 
 @pytest.fixture
@@ -152,7 +172,7 @@ def gnn_like_model():
             x = torch.relu(self.aggr_layer(x))
             return self.output(x)
 
-    return GNNLikeModel()
+    return _declared(GNNLikeModel(), "output")
 
 
 @pytest.fixture
@@ -177,7 +197,7 @@ def nested_model():
             x = self.encoder(x)
             return self.decoder(x)
 
-    return NestedModel()
+    return _declared(NestedModel(), "decoder")
 
 
 @pytest.fixture
@@ -203,7 +223,7 @@ def model_with_conv_names():
             x = self.aggr_block(x)
             return self.head(x)
 
-    return ConvModel()
+    return _declared(ConvModel(), "head")
 
 
 @pytest.fixture
@@ -1096,31 +1116,46 @@ class TestFreezeEncoderLayers:
             if "head" in name.lower():
                 assert param.requires_grad, f"{name} should be trainable"
 
-    def test_freeze_encoder_layers_case_insensitive(self, basic_hyper_parameters, working_root_dir):
-        """Test _freeze_encoder_layers is case insensitive."""
+    def test_freeze_encoder_layers_reads_structure_not_names(
+        self, basic_hyper_parameters, working_root_dir
+    ):
+        """The declared representation decides, whatever the layers are called."""
 
-        class MixedCaseModel(nn.Module):
+        class Unnamed(nn.Module):
             def __init__(self):
                 super().__init__()
-                self.CONV_layer = nn.Linear(16, 32)
-                self.Message_Layer = nn.Linear(32, 32)
-                self.output = nn.Linear(32, 1)
+                self.a = nn.Linear(16, 32)
+                self.b = nn.Linear(32, 32)
+                self.c = nn.Linear(32, 1)
 
             def forward(self, x):
-                x = self.CONV_layer(x)
-                x = self.Message_Layer(x)
-                return self.output(x)
+                return self.c(self.b(self.a(x)))
 
-        model = MixedCaseModel()
+        model = _declared(Unnamed(), "c")
         fine_tuner = FineTuner(
             model=model, hyper_parameters=basic_hyper_parameters, working_root_dir=working_root_dir
         )
-
         fine_tuner._freeze_encoder_layers(model)
+        frozen = {n for n, p in model.named_parameters() if not p.requires_grad}
+        assert frozen == {"a.weight", "a.bias", "b.weight", "b.bias"}
 
-        for name, param in model.named_parameters():
-            if "conv" in name.lower() or "message" in name.lower():
-                assert not param.requires_grad
+    def test_a_model_without_a_declared_representation_is_refused(
+        self, basic_hyper_parameters, working_root_dir
+    ):
+        class Undeclared(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.conv = nn.Linear(4, 4)
+
+            def forward(self, x):
+                return self.conv(x)
+
+        model = Undeclared()
+        fine_tuner = FineTuner(
+            model=model, hyper_parameters=basic_hyper_parameters, working_root_dir=working_root_dir
+        )
+        with pytest.raises(ValueError, match="needs the model's representation"):
+            fine_tuner._freeze_encoder_layers(model)
 
 
 # =============================================================================
@@ -1715,21 +1750,31 @@ class TestEdgeCasesAndErrorHandling:
         # Output dimensions should remain unchanged
         assert result.fc2.out_features == original_out
 
-    def test_freeze_encoder_layers_with_no_matching_layers(
-        self, simple_linear_model, basic_hyper_parameters, working_root_dir
-    ):
-        """Test _freeze_encoder_layers with no encoder-like layers."""
-        fine_tuner = FineTuner(
-            model=simple_linear_model,
-            hyper_parameters=basic_hyper_parameters,
-            working_root_dir=working_root_dir,
+    def test_freezing_every_parameter_is_refused(self, basic_hyper_parameters, working_root_dir):
+        """A representation computed by every parameter leaves nothing to fine-tune."""
+
+        class OneLayer(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.fc = nn.Linear(4, 4)
+
+            def forward(self, x):
+                return self.fc(x)
+
+        model = OneLayer()
+        attach_capabilities(
+            model,
+            ModelCapabilities(
+                outputs=(OutputSpec("features", "node", "features"),),
+                uses_graph_structure=False,
+                representation=RepresentationSpec("fc", "output", "node"),
+            ),
         )
-
-        fine_tuner._freeze_encoder_layers(simple_linear_model)
-
-        # All parameters should be trainable (no conv/message/etc layers)
-        for param in simple_linear_model.parameters():
-            assert param.requires_grad
+        fine_tuner = FineTuner(
+            model=model, hyper_parameters=basic_hyper_parameters, working_root_dir=working_root_dir
+        )
+        with pytest.raises(ValueError, match="leaves nothing to train"):
+            fine_tuner._freeze_encoder_layers(model)
 
     def test_prepare_multiple_times(
         self, simple_linear_model, basic_hyper_parameters, working_root_dir
@@ -1786,7 +1831,7 @@ class TestEdgeCasesAndErrorHandling:
                 x = self.bn1(x)
                 return self.fc_out(x)
 
-        model = ModelWithBN()
+        model = _declared(ModelWithBN(), "fc_out")
         fine_tuner = FineTuner(
             model=model, hyper_parameters=basic_hyper_parameters, working_root_dir=working_root_dir
         )

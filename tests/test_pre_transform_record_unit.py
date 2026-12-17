@@ -307,7 +307,11 @@ class TestTrainingToServing:
 def test_trainer_save_checkpoint_writes_the_record(tmp_path):
     from milia_pipeline.models.training.trainer import Trainer
 
-    model = nn.Linear(2, 1)
+    class PerNode(nn.Linear):
+        def forward(self, x):
+            return super().forward(x)
+
+    model = PerNode(2, 1)
     trainer = Trainer(
         model=model,
         train_loader=[Data(x=torch.zeros(1, 2))],

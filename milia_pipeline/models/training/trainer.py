@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import contextlib
 import copy
-import inspect
 import logging
 import re
 from collections import defaultdict
@@ -39,7 +38,7 @@ from torch.utils.data import DataLoader, Subset
 from torch_geometric.data import Batch, Data
 
 from milia_pipeline.exceptions import CheckpointError, TrainingError
-from milia_pipeline.models._batch_input import consumes_batch, position_kwargs, position_routing
+from milia_pipeline.models.call_plan import CallPlan, call_plan
 from milia_pipeline.models.capabilities import (
     CLASSIFICATION_TASKS,
     LABEL_TASKS,
@@ -244,12 +243,11 @@ class Trainer:
                          When provided by HPOManager, enables trial pruning and metric
                          reporting during optimization. This callback is automatically
                          appended to the callbacks list.
-            model_info: Model metadata dictionary (optional). When provided, contains
-                       model capability information used for intelligent forward pass:
-                       - uses_edge_features: Whether model is configured to use edge features
-                       - requires_edge_features: Whether model requires edge features
-                       - detected_edge_params: Edge dimension parameters found in schema
-                       If not provided, Trainer will try forward without edge_attr first.
+            model_info: Model metadata dictionary (optional): the task type, target selection
+                       and output width the targets are read with, and the records
+                       checkpoints carry. The Trainer records the model's call plan in it
+                       (``call_plan``, and ``uses_edge_features`` read from it); the plan, not
+                       this dictionary, decides the inputs the model is called with.
             metrics: Dictionary mapping metric names to metric modules (optional).
                     When provided via MetricsRegistry.get_metrics_for_task(), enables
                     automatic computation of evaluation metrics (MSE, MAE, R2, etc.)
@@ -331,7 +329,6 @@ class Trainer:
 
         # Store model metadata for intelligent forward pass
         self.model_info = model_info or {}
-        self._uses_edge_features = self.model_info.get("uses_edge_features", None)
 
         # Store task type for intelligent target handling (Phase 2: edge-level tasks)
         self._task_type = self.model_info.get("task_type", None)
@@ -398,8 +395,14 @@ class Trainer:
         # Move model to device
         self.model = self.model.to(self.device)
         logger.info(f"Model moved to device: {self.device}")
-        # Atomic numbers and positions: the declared rule the Predictor applies too, resolved once
-        self._position_routing = position_routing(self.model)
+        # How the model is called: its call plan, the one the Predictor reads too, resolved once
+        # for a module (a stand-in without one is resolved at its first forward pass). Its
+        # checkpoints record it, and whether it takes edge features is read from it.
+        self._call_plan: CallPlan | None = None
+        if isinstance(getattr(self.model, "_modules", None), dict):
+            self._call_plan = call_plan(self.model)
+            self.model_info["call_plan"] = self._call_plan.to_record()
+            self.model_info["uses_edge_features"] = self._call_plan.takes("edge_attr")
 
         # NEW: Move metrics to device
         for name, metric in self.metrics.items():
@@ -1322,311 +1325,16 @@ class Trainer:
         return results
 
     # =========================================================================
-    # DYNAMIC FORWARD SIGNATURE INTROSPECTION
-    # =========================================================================
-    # DYNAMIC: Introspects model.forward() at runtime to determine parameters
-    # PRODUCTION-READY: Caches signature for performance, handles edge cases
-    # FUTURE-PROOF: Works with ANY PyG model regardless of forward signature
+    # FORWARD PASS: THE MODEL'S CALL PLAN
     # =========================================================================
 
-    def _get_forward_signature_params(self) -> list[str]:
-        """
-        Get the parameter names of the model's forward method.
-
-        Uses Python's inspect.signature to dynamically introspect the forward
-        method. This enables support for models with non-standard signatures
-        like SchNet(z, pos, batch) or DimeNet(z, pos, batch).
-
-        Results are cached in self._forward_params for performance.
-
-        Returns:
-            List of parameter names (excluding 'self')
-
-        Example:
-            >>> # For SchNet: forward(self, z, pos, batch=None)
-            >>> params = trainer._get_forward_signature_params()
-            >>> print(params)
-            ['z', 'pos', 'batch']
-
-            >>> # For GCN: forward(self, x, edge_index, edge_weight=None, batch=None)
-            >>> params = trainer._get_forward_signature_params()
-            >>> print(params)
-            ['x', 'edge_index', 'edge_weight', 'batch']
-        """
-        # Return cached result if available
-        if hasattr(self, "_forward_params") and self._forward_params is not None:
-            return self._forward_params
-
-        try:
-            # Get the actual model (unwrap wrapper if needed)
-            model = self.model
-
-            # Handle wrapper models (GraphLevelModelWrapper, EdgeLevelModelWrapper)
-            if hasattr(model, "model"):
-                inner_model = model.model
-                logger.debug(f"Unwrapped model: {type(inner_model).__name__}")
-            else:
-                inner_model = model
-                logger.debug(f"Using model directly: {type(inner_model).__name__}")
-
-            # Get forward method signature
-            sig = inspect.signature(inner_model.forward)
-            params = [name for name in sig.parameters if name != "self"]
-            # The module called is the wrapper: its own named inputs are passed too (an
-            # edge-level wrapper decodes edge_label_index, the pairs a link prediction is
-            # scored on; without it, it would decode the message-passing edges)
-            if inner_model is not model:
-                for name, parameter in inspect.signature(model.forward).parameters.items():
-                    if name not in params and parameter.kind not in (
-                        inspect.Parameter.VAR_POSITIONAL,
-                        inspect.Parameter.VAR_KEYWORD,
-                    ):
-                        params.append(name)
-
-            # Cache the result
-            self._forward_params = params
-
-            # Log at INFO level for visibility during debugging
-            if params:
-                logger.info(
-                    f"Introspected forward signature for {type(inner_model).__name__}: {params}"
-                )
-            else:
-                logger.warning(
-                    f"Empty forward signature introspected for {type(inner_model).__name__}"
-                )
-
-            return params
-
-        except Exception as e:
-            logger.warning(f"Could not introspect forward signature: {e}")
-            self._forward_params = None
-            return []
-
-    def _num_graphs_kwargs(self, batch: Data | Batch) -> dict[str, int]:
-        """``{"num_graphs": n}`` for MILIA models that declare ``accepts_num_graphs`` (PA-1d).
-
-        ``Batch.num_graphs`` is a Python int set at collation, so passing it lets graph-level
-        wrappers and ensembles pool with ``size=`` instead of PyG inferring it from the batch
-        vector (a device→host sync). Plain PyG models never receive the keyword.
-        """
-        # Explicit opt-in: the CLASS must declare the marker (`is True`), so proxies whose every
-        # attribute is truthy (e.g. mocks) never receive the keyword; the count must be an int.
-        # The compiled wrapper (OptimizedModule) forwards calls to the original, so the marker is
-        # read from the unwrapped module's class (PA-1e).
-        if getattr(type(self.unwrapped_model), "accepts_num_graphs", False) is not True:
-            return {}
-        num_graphs = getattr(batch, "num_graphs", None)
-        return {"num_graphs": num_graphs} if isinstance(num_graphs, int) else {}
-
-    def _batch_kwargs(self, batch: Data | Batch) -> dict[str, torch.Tensor]:
-        """``{"batch": batch.batch}`` for a model whose class declares ``consumes_batch`` (F73).
-
-        The graph-level wrapper pools node outputs per graph with this vector; it forwards it to
-        the model it wraps only if that model accepts it. Read from the unwrapped module's class,
-        as for ``accepts_num_graphs`` (PA-1e).
-        """
-        if not consumes_batch(self.unwrapped_model):
-            return {}
-        vector = getattr(batch, "batch", None)
-        return {"batch": vector} if isinstance(vector, torch.Tensor) else {}
-
-    @staticmethod
-    def _call_forward_strategies(
-        strategies: list[tuple[str, Any]],
-        context: str,
-        before_call: Callable[[], None] | None = None,
-    ) -> torch.Tensor:
-        """Run forward calling conventions in order; fall back ONLY when a call does not fit (PA-5).
-
-        ``before_call`` runs before each attempt (a representation recorder's ``reset``), so what
-        a failed attempt recorded before its ``TypeError`` does not count for the one that runs.
-
-        A ``TypeError`` is what Python raises when arguments do not match a callable's signature —
-        the case these conventions exist for (variadic wrappers whose signature cannot be
-        introspected). Any other exception was raised by a model that *accepted* the call (shape
-        or compile errors, OOM, ...) and propagates immediately with its own traceback instead of
-        being masked by later attempts. If every convention raises ``TypeError``, one
-        ``TrainingError`` lists each attempt and chains the first (preferred) one (PEP 3134).
-        """
-        attempts: list[tuple[str, TypeError]] = []
-        for name, call in strategies:
-            if before_call is not None:
-                before_call()
-            try:
-                return call()
-            except TypeError as e:
-                logger.debug(f"Forward convention '{name}' did not fit: {e}")
-                attempts.append((name, e))
-        tried = "; ".join(f"({i}) {name}: {err}" for i, (name, err) in enumerate(attempts, 1))
-        raise TrainingError(
-            f"Forward pass failed ({context}): no calling convention matched. Tried: {tried}"
-        ) from attempts[0][1]
-
-    def _forward_with_dynamic_signature(
-        self,
-        batch: Data | Batch,
-        model: nn.Module | None = None,
-        before_call: Callable[[], None] | None = None,
-    ) -> torch.Tensor | None:
-        """
-        Execute forward pass using dynamically introspected signature.
-
-        Maps batch attributes to forward parameters based on introspected
-        signature. This enables support for models with non-standard signatures
-        like SchNet(z, pos, batch) or DimeNet(z, pos, batch).
-
-        DYNAMIC: Uses inspect.signature to determine required parameters
-        PRODUCTION-READY: Gracefully returns None if dynamic call fails
-        FUTURE-PROOF: Works with any model forward signature
-
-        Args:
-            batch: PyG Data or Batch object
-            model: The module to call (``None``: ``self.model``).
-            before_call: Run just before the call (see ``_call_forward_strategies``).
-
-        Returns:
-            Model output tensor, or None if dynamic forward fails
-
-        Example:
-            >>> # For SchNet with batch containing z, pos, batch attributes
-            >>> out = trainer._forward_with_dynamic_signature(batch)
-            >>> # Calls: model(z=batch.z, pos=batch.pos, batch=batch.batch)
-        """
-        model = self.model if model is None else model
-        forward_params = self._get_forward_signature_params()
-
-        if not forward_params:
-            logger.debug(
-                "Dynamic forward: No forward parameters introspected, skipping dynamic approach"
-            )
-            return None
-
-        # Build kwargs by matching batch attributes to forward parameters
-        kwargs = {}
-
-        # Map common parameter name variations
-        # Key: forward param name -> Value: list of batch attribute names to try
-        param_mappings = {
-            "batch": ["batch"],
-            "x": ["x", "node_features"],
-            "edge_index": ["edge_index"],
-            "edge_attr": ["edge_attr", "edge_features"],
-            "edge_weight": ["edge_weight", "edge_attr"],
-            "edge_label_index": ["edge_label_index"],
-        }
-
-        # Determine if edge_attr should be included based on model_info
-        # If uses_edge_features is explicitly False, skip edge_attr even if
-        # the model signature accepts it (avoids passing edge_attr to models
-        # like ensembles whose inner models don't support it)
-        skip_edge_attr = self._uses_edge_features is False
-
-        for param in forward_params:
-            # Skip edge_attr if model doesn't use edge features
-            if skip_edge_attr and param in ("edge_attr", "edge_weight"):
-                continue
-            # Atomic numbers and positions follow the declared rule below, never the signature
-            if param in ("z", "pos"):
-                continue
-
-            # Check if parameter has known mappings
-            if param in param_mappings:
-                for attr_name in param_mappings[param]:
-                    if hasattr(batch, attr_name):
-                        value = getattr(batch, attr_name)
-                        if value is not None:
-                            kwargs[param] = value
-                            break
-            else:
-                # Direct attribute match
-                if hasattr(batch, param):
-                    value = getattr(batch, param)
-                    if value is not None:
-                        kwargs[param] = value
-
-        # Atomic numbers and positions: the declared rule shared with the Predictor
-        # (`_batch_input.position_kwargs`): passed when a network inside requires them (an
-        # ensemble with a 3D member included), refused before the call when the data lacks them
-        kwargs.update(position_kwargs(self._position_routing, batch))
-
-        # Verify we have all required parameters
-        try:
-            sig = inspect.signature(
-                model.forward if not hasattr(model, "model") else model.model.forward
-            )
-            for param_name, param in sig.parameters.items():
-                if param_name == "self":
-                    continue
-                # Skip variadic parameters (*args, **kwargs) - they are not required
-                if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
-                    continue
-                # Skip edge_attr check if we intentionally excluded it
-                if skip_edge_attr and param_name in ("edge_attr", "edge_weight"):
-                    continue
-                # Check if required parameter is missing
-                if param.default is inspect.Parameter.empty and param_name not in kwargs:
-                    logger.debug(
-                        f"Dynamic forward: Required parameter '{param_name}' not found in batch. "
-                        f"kwargs has: {list(kwargs.keys())}"
-                    )
-                    return None
-        except Exception as e:
-            logger.warning(f"Dynamic forward: Signature validation failed: {e}")
-
-        # PA-1d: graph count for MILIA wrappers/ensembles (consumed by the outer model)
-        kwargs.update(self._num_graphs_kwargs(batch))
-        # F73: the batch vector for a model that pools by graph, even if the model it wraps (whose
-        # signature built `kwargs`) takes none
-        kwargs.update(self._batch_kwargs(batch))
-
-        # Try the dynamic forward call
-        try:
-            # Log kwargs being passed to model (DEBUG level for production)
-            logger.debug(f"[DIAGNOSTIC] Dynamic forward kwargs: {list(kwargs.keys())}")
-            if "edge_attr" in kwargs:
-                ea = kwargs["edge_attr"]
-                logger.debug(
-                    f"[DIAGNOSTIC] edge_attr in kwargs: shape={list(ea.shape) if ea is not None else None}"
-                )
-            else:
-                logger.debug("[DIAGNOSTIC] edge_attr NOT in kwargs (correct for ensembles)")
-
-            if before_call is not None:
-                before_call()
-            return model(**kwargs)
-        except TypeError as e:
-            # PA-5: only a calling-convention mismatch hands over to the standard strategies;
-            # errors raised inside a model that accepted the call propagate unmasked.
-            # =====================================================================
-            # FIX 28: Dynamic Forward Fallback Logging
-            # =====================================================================
-            # ISSUE: Dynamic forward failure was logged at ERROR level for EVERY
-            # batch, creating hundreds of misleading error logs when training
-            # actually works fine via the fallback path.
-            #
-            # ROOT CAUSE: Models with variadic signatures (*args, **kwargs) like
-            # GAE, VGAE, and wrappers (EdgeLevelModelWrapper) cannot have their
-            # parameters matched by the dynamic introspection approach. The
-            # introspected signature shows ['args', 'kwargs'] which doesn't map
-            # to concrete batch attributes. The fallback to standard forward
-            # strategies (positional arguments) handles these cases correctly.
-            #
-            # FIX: Log at DEBUG level (not ERROR) since this is expected fallback
-            # behavior for models with variadic signatures. Only log once per
-            # training session to reduce noise.
-            #
-            # DYNAMIC: Uses instance flag to track if already logged
-            # PRODUCTION-READY: Reduces log noise while preserving diagnostics
-            # FUTURE-PROOF: Works with any model signature pattern
-            # =====================================================================
-            if not getattr(self, "_dynamic_forward_fallback_logged", False):
-                logger.debug(
-                    f"Dynamic forward not applicable for {type(model).__name__}, "
-                    f"using standard forward strategies. Reason: {e}"
-                )
-                self._dynamic_forward_fallback_logged = True
-            return None
+    @property
+    def call_plan(self) -> CallPlan:
+        """How the model is called (``models/call_plan.py``), resolved once: when the Trainer is
+        built for a module, else at the first forward pass."""
+        if self._call_plan is None:
+            self._call_plan = call_plan(self.model)
+        return self._call_plan
 
     def _forward_pass(
         self,
@@ -1635,251 +1343,29 @@ class Trainer:
         before_call: Callable[[], None] | None = None,
     ) -> torch.Tensor:
         """
-        Execute forward pass through model.
+        One forward pass: the model called with the inputs its call plan names, by keyword.
 
-        DYNAMIC: First tries introspected signature, then falls back to
-        standard signatures. This enables support for ANY PyG model.
-
-        Strategy order:
-        1. Dynamic signature-based call (introspects model.forward())
-        2. Standard GNN signature: model(x, edge_index, batch=batch)
-        3. Edge feature models: model(x, edge_index, edge_attr, batch=batch)
-        4. Batch object: model(batch)
-
-        This approach handles:
-        - Standard GNN models (GCN, GraphSAGE, GIN) - strategy 2
-        - Edge feature models (NNConv, AttentiveFP) - strategy 3
-        - 3D molecular models (SchNet, DimeNet) - strategy 1 (z, pos, batch)
-        - Any model with non-standard signature - strategy 1
-        - Link prediction tasks: passes edge_label_index when needed
+        The plan is the one every caller reads (the ``Predictor``, the wrappers and compositions
+        for each member, export), so training and serving call the model alike. Data without an
+        input the plan names is refused before the call (``ValueError`` naming it); any error the
+        model raises propagates unchanged.
 
         Args:
             batch: PyG Data or Batch object
             model: The module to call (``None``: ``self.model``). The applicability-domain passes
                 give the eager module, where the representation hooks sit
                 (``models/representation.py``).
-            before_call: Run before each calling convention is tried (a representation
-                recorder's ``reset``), so only the attempt that runs is recorded.
+            before_call: Run just before the call (a representation recorder's ``reset``).
 
         Returns:
-            Model output tensor
-
-        Raises:
-            TrainingError: If all forward signature attempts fail
+            The model's primary output
         """
         model = self.model if model is None else model
-        # =====================================================================
-        # STRATEGY 0: DYNAMIC SIGNATURE-BASED FORWARD (PRIORITY)
-        # =====================================================================
-        # Try dynamic introspection first - handles SchNet, DimeNet, etc.
-        # This is the most future-proof approach as it works with any signature
-        # =====================================================================
-        result = self._forward_with_dynamic_signature(batch, model, before_call)
-        if result is not None:
-            return result
-
-        # =====================================================================
-        # FALLBACK: STANDARD FORWARD STRATEGIES
-        # =====================================================================
-        # If dynamic signature fails, fall back to standard approaches
-        # =====================================================================
-        has_batch = hasattr(batch, "batch") and batch.batch is not None
-        has_edge_attr = hasattr(batch, "edge_attr") and batch.edge_attr is not None
-        has_edge_label_index = (
-            hasattr(batch, "edge_label_index") and batch.edge_label_index is not None
-        )
-
-        # Determine whether to use edge features based on model configuration
-        use_edge_features = self._should_use_edge_features(has_edge_attr)
-
-        # Try the appropriate forward signature
-        if use_edge_features and has_edge_attr:
-            # Model is configured to use edge features
-            return self._forward_with_edge_features(
-                batch, has_batch, has_edge_label_index, model=model, before_call=before_call
-            )
-        else:
-            # Model doesn't use edge features, or no edge_attr in data
-            return self._forward_without_edge_features(
-                batch,
-                has_batch,
-                has_edge_attr,
-                has_edge_label_index,
-                model=model,
-                before_call=before_call,
-            )
-
-    def _should_use_edge_features(self, has_edge_attr: bool) -> bool:
-        """
-        Determine whether to pass edge_attr to the model.
-
-        Decision logic:
-        1. If model_info says uses_edge_features=True, use them (if available)
-        2. If model_info says uses_edge_features=False, don't use them
-        3. If unknown (None), default to False (safer for most models)
-
-        Args:
-            has_edge_attr: Whether batch has edge_attr attribute
-
-        Returns:
-            True if edge features should be passed to model
-        """
-        if not has_edge_attr:
-            # No edge features in data, can't use them
-            return False
-
-        if self._uses_edge_features is True:
-            # Model is configured to use edge features
-            return True
-        elif self._uses_edge_features is False:
-            # Model explicitly does not use edge features
-            return False
-        else:
-            # Unknown (None) - default to not using edge features
-            # This is the safer default as most models (GCN, GraphSAGE)
-            # don't support multi-dimensional edge_attr
-            logger.debug("No model_info provided, defaulting to not using edge features")
-            return False
-
-    def _forward_with_edge_features(
-        self,
-        batch: Data | Batch,
-        has_batch: bool,
-        has_edge_label_index: bool = False,
-        *,
-        model: nn.Module | None = None,
-        before_call: Callable[[], None] | None = None,
-    ) -> torch.Tensor:
-        """
-        Execute forward pass WITH edge features.
-
-        Tries multiple signatures for models that use edge features:
-        1. Positional: model(x, edge_index, edge_attr, batch=batch)
-        2. Keyword: model(x, edge_index, edge_attr=edge_attr, batch=batch)
-        3. Fallback without edge_attr (in case of misconfiguration)
-        4. Final fallback: model(batch)
-
-        For link prediction tasks (when edge_label_index exists):
-        - Passes edge_label_index to model for correct edge decoding
-        - EdgeLevelModelWrapper uses this to decode only labeled edges
-
-        For heterogeneous ensembles (containing 3D models like SchNet):
-        - Passes z and pos in kwargs so ensemble can forward to 3D models
-
-        Args:
-            batch: PyG Data or Batch object
-            has_batch: Whether batch object has batch assignment
-            has_edge_label_index: Whether batch has edge_label_index (link prediction)
-
-        Returns:
-            Model output tensor
-        """
-        # Build kwargs for optional parameters (PA-1d: graph count for MILIA wrappers/ensembles)
-        extra_kwargs = self._num_graphs_kwargs(batch)
-
-        # Link prediction support
-        if has_edge_label_index:
-            extra_kwargs["edge_label_index"] = batch.edge_label_index
-
-        # Atomic numbers and positions: the declared rule shared with the Predictor
-        extra_kwargs.update(position_kwargs(self._position_routing, batch))
-
-        # Calling conventions in preference order; the runner falls back only on a signature
-        # mismatch (TypeError) and surfaces any other error unmasked (PA-5 / F44).
-        batch_kw = {"batch": batch.batch} if has_batch else {}
-        model = self.model if model is None else model
-        strategies: list[tuple[str, Any]] = [
-            (
-                "positional edge_attr",
-                lambda: model(
-                    batch.x, batch.edge_index, batch.edge_attr, **batch_kw, **extra_kwargs
-                ),
-            ),
-            (
-                "keyword edge_attr",
-                lambda: model(
-                    batch.x, batch.edge_index, edge_attr=batch.edge_attr, **batch_kw, **extra_kwargs
-                ),
-            ),
-            (  # misconfiguration recovery
-                "no edge_attr",
-                lambda: model(batch.x, batch.edge_index, **batch_kw, **extra_kwargs),
-            ),
-            ("batch object", lambda: model(batch)),
-        ]
-        return self._call_forward_strategies(
-            strategies, "model configured for edge features", before_call
-        )
-
-    def _forward_without_edge_features(
-        self,
-        batch: Data | Batch,
-        has_batch: bool,
-        has_edge_attr: bool,
-        has_edge_label_index: bool = False,
-        *,
-        model: nn.Module | None = None,
-        before_call: Callable[[], None] | None = None,
-    ) -> torch.Tensor:
-        """
-        Execute forward pass WITHOUT edge features.
-
-        Primary path for most GNN models (GCN, GraphSAGE, GIN, etc.)
-
-        Tries:
-        1. Basic: model(x, edge_index, batch=batch)
-        2. With edge_attr as fallback (if model actually needs it)
-        3. Final fallback: model(batch)
-
-        For link prediction tasks (when edge_label_index exists):
-        - Passes edge_label_index to model for correct edge decoding
-        - EdgeLevelModelWrapper uses this to decode only labeled edges
-
-        For heterogeneous ensembles (containing 3D models like SchNet):
-        - Passes z and pos in kwargs so ensemble can forward to 3D models
-
-        Args:
-            batch: PyG Data or Batch object
-            has_batch: Whether batch object has batch assignment
-            has_edge_attr: Whether edge_attr exists in batch
-            has_edge_label_index: Whether batch has edge_label_index (link prediction)
-
-        Returns:
-            Model output tensor
-        """
-        # Build kwargs for optional parameters (PA-1d: graph count for MILIA wrappers/ensembles)
-        extra_kwargs = self._num_graphs_kwargs(batch)
-
-        # Link prediction support
-        if has_edge_label_index:
-            extra_kwargs["edge_label_index"] = batch.edge_label_index
-
-        # Atomic numbers and positions: the declared rule shared with the Predictor
-        extra_kwargs.update(position_kwargs(self._position_routing, batch))
-
-        # Calling conventions in preference order; the runner falls back only on a signature
-        # mismatch (TypeError) and surfaces any other error unmasked (PA-5 / F44).
-        batch_kw = {"batch": batch.batch} if has_batch else {}
-        model = self.model if model is None else model
-        strategies: list[tuple[str, Any]] = [
-            (
-                "basic signature",
-                lambda: model(batch.x, batch.edge_index, **batch_kw, **extra_kwargs),
-            )
-        ]
-        if has_edge_attr:  # model might need edge_attr despite metadata
-            strategies.append(
-                (
-                    "with edge_attr",
-                    lambda: model(
-                        batch.x, batch.edge_index, batch.edge_attr, **batch_kw, **extra_kwargs
-                    ),
-                )
-            )
-        strategies.append(("batch object", lambda: model(batch)))
-        return self._call_forward_strategies(
-            strategies, "model not using edge features", before_call
-        )
+        plan = self.call_plan
+        kwargs = plan.kwargs(batch)
+        if before_call is not None:
+            before_call()
+        return plan.select(plan.method(model)(**kwargs))
 
     def _is_edge_level_task(self) -> bool:
         """

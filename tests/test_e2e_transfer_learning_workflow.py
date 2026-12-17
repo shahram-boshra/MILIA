@@ -31,6 +31,13 @@ import torch.nn as nn
 from torch_geometric.data import Batch, Data
 from torch_geometric.loader import DataLoader
 
+from milia_pipeline.models.capabilities import (
+    ModelCapabilities,
+    OutputSpec,
+    RepresentationSpec,
+    attach_capabilities,
+)
+
 # ---------------------------------------------------------------------------
 # Add project root to Python path
 # ---------------------------------------------------------------------------
@@ -126,6 +133,15 @@ class _SimpleGraphModel(nn.Module):
         super().__init__()
         self.encoder = _SimpleGNNEncoder(in_channels, hidden_channels)
         self.head = nn.Linear(hidden_channels, out_channels)
+        # Built with its capabilities: the molecule embedding before the head is its
+        # representation, so fine-tuning freezes the encoder and trains the head
+        attach_capabilities(
+            self,
+            ModelCapabilities(
+                outputs=(OutputSpec("property", "graph", "property"),),
+                representation=RepresentationSpec("head", "input", "graph"),
+            ),
+        )
 
     def forward(
         self,
