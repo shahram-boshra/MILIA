@@ -2,10 +2,9 @@
 
 A refusal is a declaration (``ModelCapabilities.refusals``): the registry stops offering the task,
 the factory, the HPO candidate list and the configuration validation name the reason, and a
-plugin manifest cannot list a task its class refuses. The completeness check enumerates the
-registry at run time (PyG discovery, plugins, ``register_model``): every (model, task) the registry
-offers builds with a sample graph and predicts one row per atom, molecule or bond, so a class added
-by a future PyG release cannot be offered for every task unverified.
+plugin manifest cannot list a task its class refuses. That every (model, task) the registry offers
+builds and predicts one row per atom, molecule, bond or link pair is checked by the contract matrix
+(``test_contract_model_calls.py``), which enumerates the registry at run time.
 """
 
 from __future__ import annotations
@@ -13,12 +12,8 @@ from __future__ import annotations
 import argparse
 
 import pytest
-import torch
-import torch_geometric.typing as pyg_typing
-from torch_geometric.data import Batch
 
 from milia_pipeline.exceptions import ModelValidationError, PluginModelError
-from milia_pipeline.models._batch_input import position_routing
 from milia_pipeline.models.capabilities import (
     EVERY_TASK,
     TASK_TYPES,
@@ -26,109 +21,13 @@ from milia_pipeline.models.capabilities import (
     ModelCapabilityError,
     OutputSpec,
     get_model_capabilities,
-    output_level,
     refusal_reason,
     supported_tasks,
 )
 from milia_pipeline.models.factory.model_factory import ModelFactory
 from milia_pipeline.models.hpo.search_spaces.search_space_builder import SearchSpaceBuilder
-from milia_pipeline.models.post_training import convert_to_pyg
-from milia_pipeline.models.post_training.inference.predictor import Predictor
 
 _FACTORY = ModelFactory()
-
-# The scalar settings a user gives in the configuration for models whose constructor requires them
-# (the probe gives them to every model; each takes the ones it has)
-_CONFIGURATION = {
-    "hidden_channels": 16,
-    "out_channels": 2,
-    "num_layers": 2,
-    "num_timesteps": 2,
-    "depth": 2,
-    "mode": "cat",
-    "alpha": 0.9,
-}
-_TASK_SETTINGS = {
-    "graph_classification": {"out_channels": 3, "num_classes": 3},
-    "node_classification": {"out_channels": 3, "num_classes": 3},
-    "edge_classification": {"num_classes": 3},
-}
-# Known defects of models MILIA serves, each with its backlog row (never silenced)
-_KNOWN = {
-    ("VGAE", "node_embedding"): "F159: the encoder returns (mu, logstd)",
-    ("ARGVA", "node_embedding"): "F159: the encoder returns (mu, logstd)",
-}
-
-
-def _molecules():
-    graphs = [convert_to_pyg(s, format="smiles") for s in ("CCO", "c1ccccc1O", "CC(=O)O")]
-    gen = torch.Generator().manual_seed(0)
-    for graph in graphs:
-        graph.z = torch.randint(1, 9, (graph.num_nodes,), generator=gen)
-        graph.pos = torch.randn(graph.num_nodes, 3, generator=gen) * 1.5
-        graph.edge_y = torch.randn(graph.edge_index.size(1), 1, generator=gen)
-    return graphs
-
-
-def _rows(task: str, batch: Batch) -> int:
-    level = output_level(task) or "node"
-    return {"graph": batch.num_graphs, "node": batch.num_nodes, "edge": batch.edge_index.size(1)}[
-        level
-    ]
-
-
-def _offered_pairs():
-    registry = _FACTORY.registry
-    for name in sorted(registry.list_available_models()):
-        for task in registry.get_metadata(name).supported_tasks:
-            yield name, task
-
-
-def test_every_offered_model_and_task_builds_and_predicts():
-    """Read at run time; a model offered a task it cannot serve fails here (declare a refusal)."""
-    graphs = _molecules()
-    batch = Batch.from_data_list(graphs)
-    hyperparameters = {**_CONFIGURATION, "in_channels": graphs[0].x.size(1)}
-    failures, checked, known, needs_radius = [], [], [], []
-    for name, task in _offered_pairs():
-        model_class = _FACTORY.registry.get_model(name)
-        if (
-            get_model_capabilities(model_class, {}).requires_positions
-            and not pyg_typing.WITH_RADIUS
-        ):
-            needs_radius.append((name, task))
-            continue
-        settings = {**hyperparameters, **_TASK_SETTINGS.get(task, {})}
-        if _FACTORY.registry.get_metadata(name).hyperparameters.get("edge_dim", {}).get("required"):
-            # A model whose constructor requires edge_dim gets the data's edge-feature width, as
-            # its configuration must give it (AttentiveFP; the registry default does not fit)
-            settings["edge_dim"] = graphs[0].edge_attr.size(1)
-        try:
-            torch.manual_seed(0)
-            model = _FACTORY.create_model(name, settings, task, graphs[0])
-            predictor = object.__new__(Predictor)
-            predictor.model = model.eval()
-            predictor._position_routing = position_routing(model)
-            with torch.no_grad():
-                out = predictor._forward(batch)
-            good = torch.is_tensor(out) and out.dim() >= 1 and out.size(0) == _rows(task, batch)
-            outcome = None if good else f"output {getattr(out, 'shape', type(out).__name__)}"
-        except Exception as error:  # every failure is reported, with its pair
-            outcome = f"{type(error).__name__}: {str(error).splitlines()[0][:160]}"
-        if (name, task) in _KNOWN:
-            known.append((name, task, outcome))
-        elif outcome is not None:
-            failures.append((name, task, outcome))
-        else:
-            checked.append((name, task))
-
-    assert not failures, "\n".join(f"{n} {t}: {o}" for n, t, o in failures)
-    # A known defect that passes now: remove it from _KNOWN (its row is done)
-    assert all(outcome is not None for _, _, outcome in known), known
-    assert {("GCN", "graph_regression"), ("GAE", "link_prediction")} <= set(checked)
-    if not pyg_typing.WITH_RADIUS:
-        assert {name for name, _ in needs_radius} >= {"SchNet", "ViSNet"}
-
 
 _REFUSED = {
     "InnerProductDecoder": TASK_TYPES,

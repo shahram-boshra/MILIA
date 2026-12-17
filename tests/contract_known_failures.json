@@ -1,0 +1,2189 @@
+{
+  "known_failures": {
+    "custom/layers/edge_classification/plain::deepcopy": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "custom/layers/edge_classification/plain::export_onnx": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "custom/layers/edge_classification/plain::export_pt2": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "custom/layers/edge_classification/plain::predict": {
+      "owner": "F169",
+      "raises": "AssertionError",
+      "reason": "output (14, 16), expected 24 rows"
+    },
+    "custom/layers/edge_classification/plain::reload": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "custom/layers/edge_classification/plain::serve_equal": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "custom/layers/edge_regression/plain::deepcopy": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "custom/layers/edge_regression/plain::export_onnx": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "custom/layers/edge_regression/plain::export_pt2": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "custom/layers/edge_regression/plain::predict": {
+      "owner": "F169",
+      "raises": "AssertionError",
+      "reason": "output (14, 16), expected 24 rows"
+    },
+    "custom/layers/edge_regression/plain::reload": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "custom/layers/edge_regression/plain::serve_equal": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "custom/layers/graph_classification/plain::deepcopy": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "custom/layers/graph_classification/plain::export_onnx": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "custom/layers/graph_classification/plain::export_pt2": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "custom/layers/graph_classification/plain::predict": {
+      "owner": "F169",
+      "raises": "AssertionError",
+      "reason": "output (3, 16), expected 3 columns"
+    },
+    "custom/layers/graph_classification/plain::reload": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "custom/layers/graph_classification/plain::serve_equal": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "custom/layers/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle '_thread.RLock' object"
+    },
+    "custom/layers/graph_regression/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: Unsupported context manager; strict=False: Error in forward pass at layer 3 (global_mean_pool): (Caused by: (_export/non_stri"
+    },
+    "custom/layers/graph_regression/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: Unsupported context manager; strict=False: Error in forward pass at layer 3 (global_mean_pool): (Caused by: (_export/non_stri"
+    },
+    "custom/layers/link_prediction/plain::deepcopy": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "custom/layers/link_prediction/plain::export_onnx": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "custom/layers/link_prediction/plain::export_pt2": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "custom/layers/link_prediction/plain::predict": {
+      "owner": "F169",
+      "raises": "AssertionError",
+      "reason": "output (14, 16), expected 12 rows"
+    },
+    "custom/layers/link_prediction/plain::reload": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "custom/layers/link_prediction/plain::serve_equal": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "custom/layers/node_classification/plain::deepcopy": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "custom/layers/node_classification/plain::export_onnx": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "custom/layers/node_classification/plain::export_pt2": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "custom/layers/node_classification/plain::predict": {
+      "owner": "F169",
+      "raises": "AssertionError",
+      "reason": "output (14, 16), expected 3 columns"
+    },
+    "custom/layers/node_classification/plain::reload": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "custom/layers/node_classification/plain::serve_equal": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "custom/layers/node_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle '_thread.RLock' object"
+    },
+    "ensemble/hierarchical/edge/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/hierarchical/edge/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/hierarchical/shipped/edge_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/hierarchical/shipped/edge_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/hierarchical/shipped/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/hierarchical/shipped/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/hierarchical/shipped/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/hierarchical/shipped/node_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/hierarchical/shipped/node_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/parallel/edge/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/parallel/edge/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/parallel/shipped/edge_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/parallel/shipped/edge_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/parallel/shipped/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/parallel/shipped/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/parallel/shipped/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/parallel/shipped/node_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/parallel/shipped/node_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/sequential/edge/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/sequential/edge/graph_classification/plain::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "ensemble/sequential/edge/graph_classification/plain::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "ensemble/sequential/edge/graph_classification/plain::reload": {
+      "owner": "F168",
+      "raises": "RuntimeError",
+      "reason": "Error(s) in loading state_dict for SequentialStack:"
+    },
+    "ensemble/sequential/edge/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/sequential/edge/graph_regression/plain::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "ensemble/sequential/edge/graph_regression/plain::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "ensemble/sequential/edge/graph_regression/plain::reload": {
+      "owner": "F168",
+      "raises": "RuntimeError",
+      "reason": "Error(s) in loading state_dict for SequentialStack:"
+    },
+    "ensemble/sequential/shipped/edge_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/sequential/shipped/edge_classification/plain::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "ensemble/sequential/shipped/edge_classification/plain::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "ensemble/sequential/shipped/edge_classification/plain::reload": {
+      "owner": "F168",
+      "raises": "RuntimeError",
+      "reason": "Error(s) in loading state_dict for SequentialStack:"
+    },
+    "ensemble/sequential/shipped/edge_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/sequential/shipped/edge_regression/plain::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "ensemble/sequential/shipped/edge_regression/plain::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "ensemble/sequential/shipped/edge_regression/plain::reload": {
+      "owner": "F168",
+      "raises": "RuntimeError",
+      "reason": "Error(s) in loading state_dict for SequentialStack:"
+    },
+    "ensemble/sequential/shipped/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/sequential/shipped/graph_classification/plain::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "ensemble/sequential/shipped/graph_classification/plain::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "ensemble/sequential/shipped/graph_classification/plain::reload": {
+      "owner": "F168",
+      "raises": "RuntimeError",
+      "reason": "Error(s) in loading state_dict for SequentialStack:"
+    },
+    "ensemble/sequential/shipped/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/sequential/shipped/graph_regression/plain::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "ensemble/sequential/shipped/graph_regression/plain::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "ensemble/sequential/shipped/graph_regression/plain::reload": {
+      "owner": "F168",
+      "raises": "RuntimeError",
+      "reason": "Error(s) in loading state_dict for SequentialStack:"
+    },
+    "ensemble/sequential/shipped/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/sequential/shipped/link_prediction/plain::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "ensemble/sequential/shipped/link_prediction/plain::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "ensemble/sequential/shipped/link_prediction/plain::reload": {
+      "owner": "F168",
+      "raises": "RuntimeError",
+      "reason": "Error(s) in loading state_dict for SequentialStack:"
+    },
+    "ensemble/sequential/shipped/node_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/sequential/shipped/node_classification/plain::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "ensemble/sequential/shipped/node_classification/plain::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "ensemble/sequential/shipped/node_classification/plain::reload": {
+      "owner": "F168",
+      "raises": "RuntimeError",
+      "reason": "Error(s) in loading state_dict for SequentialStack:"
+    },
+    "ensemble/sequential/shipped/node_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "ensemble/sequential/shipped/node_regression/plain::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "ensemble/sequential/shipped/node_regression/plain::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "ensemble/sequential/shipped/node_regression/plain::reload": {
+      "owner": "F168",
+      "raises": "RuntimeError",
+      "reason": "Error(s) in loading state_dict for SequentialStack:"
+    },
+    "model/ARGA/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/ARGA/link_prediction/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: The size of tensor a (3*s95 + 3*u1) must match the size of tensor b "
+    },
+    "model/ARGA/link_prediction/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: The size of tensor a (3*s95 + 3*u1) must match the size of tensor b "
+    },
+    "model/ARGA/link_prediction/plain::train_step": {
+      "owner": "F170",
+      "raises": "AssertionError",
+      "reason": "6 parameters take no part in the loss, e.g. model.discriminator.lin1.weight, model.discriminator.lin1.bias, model.discriminator.lin2.weight"
+    },
+    "model/ARGA/node_embedding/plain::deepcopy": {
+      "owner": "F169",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/ARGA/node_embedding/plain::train_step": {
+      "owner": "F169",
+      "raises": "AssertionError",
+      "reason": "6 parameters take no part in the loss, e.g. discriminator.lin1.weight, discriminator.lin1.bias, discriminator.lin2.weight"
+    },
+    "model/ARGVA/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/ARGVA/link_prediction/plain::train_step": {
+      "owner": "F170",
+      "raises": "AssertionError",
+      "reason": "6 parameters take no part in the loss, e.g. model.discriminator.lin1.weight, model.discriminator.lin1.bias, model.discriminator.lin2.weight"
+    },
+    "model/ARGVA/node_embedding/plain::deepcopy": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "model/ARGVA/node_embedding/plain::export_onnx": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/ARGVA/node_embedding/plain::export_pt2": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/ARGVA/node_embedding/plain::predict": {
+      "owner": "F169",
+      "raises": "AssertionError",
+      "reason": "Predictor output is tuple, not a tensor"
+    },
+    "model/ARGVA/node_embedding/plain::reload": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "model/ARGVA/node_embedding/plain::serve_equal": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "model/ARGVA/node_embedding/plain::train_step": {
+      "owner": "F169",
+      "raises": "AssertionError",
+      "reason": "8 parameters take no part in the loss, e.g. encoder.conv_logstd.bias, encoder.conv_logstd.lin.weight, discriminator.lin1.weight"
+    },
+    "model/ARLinkPredictor/edge_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/ARLinkPredictor/edge_classification/plain::train_step": {
+      "owner": "F170",
+      "raises": "AssertionError",
+      "reason": "2 parameters take no part in the loss, e.g. model.lin_repel.weight, model.lin_repel.bias"
+    },
+    "model/ARLinkPredictor/edge_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/ARLinkPredictor/edge_regression/plain::train_step": {
+      "owner": "F170",
+      "raises": "AssertionError",
+      "reason": "2 parameters take no part in the loss, e.g. model.lin_repel.weight, model.lin_repel.bias"
+    },
+    "model/ARLinkPredictor/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/ARLinkPredictor/link_prediction/plain::train_step": {
+      "owner": "F170",
+      "raises": "AssertionError",
+      "reason": "2 parameters take no part in the loss, e.g. model.lin_repel.weight, model.lin_repel.bias"
+    },
+    "model/AttentiveFP/graph_classification/edge_dim::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/AttentiveFP/graph_regression/edge_dim::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/DimeNet/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/DimeNet/graph_classification/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: cdist only supports floating-point dtypes, X1 got: torch.int64)"
+    },
+    "model/DimeNet/graph_classification/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: cdist only supports floating-point dtypes, X1 got: torch.int64)"
+    },
+    "model/DimeNet/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/DimeNet/graph_regression/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: cdist only supports floating-point dtypes, X1 got: torch.int64)"
+    },
+    "model/DimeNet/graph_regression/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: cdist only supports floating-point dtypes, X1 got: torch.int64)"
+    },
+    "model/DimeNetPlusPlus/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/DimeNetPlusPlus/graph_classification/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: cdist only supports floating-point dtypes, X1 got: torch.int64)"
+    },
+    "model/DimeNetPlusPlus/graph_classification/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: cdist only supports floating-point dtypes, X1 got: torch.int64)"
+    },
+    "model/DimeNetPlusPlus/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/DimeNetPlusPlus/graph_regression/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: cdist only supports floating-point dtypes, X1 got: torch.int64)"
+    },
+    "model/DimeNetPlusPlus/graph_regression/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: cdist only supports floating-point dtypes, X1 got: torch.int64)"
+    },
+    "model/EdgeCNN/edge_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/EdgeCNN/edge_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/EdgeCNN/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/EdgeCNN/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/EdgeCNN/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/EdgeCNN/node_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/EdgeCNN/node_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/ExampleGNN/edge_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/ExampleGNN/edge_classification/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/ExampleGNN/edge_classification/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/ExampleGNN/edge_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/ExampleGNN/edge_regression/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/ExampleGNN/edge_regression/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/ExampleGNN/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/ExampleGNN/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/ExampleGNN/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/ExampleGNN/link_prediction/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/ExampleGNN/link_prediction/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/ExampleGNN/node_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/ExampleGNN/node_classification/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: ExampleGNN.forward() got an unexpected keyword argument 'ed"
+    },
+    "model/ExampleGNN/node_classification/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: ExampleGNN.forward() got an unexpected keyword argument 'ed"
+    },
+    "model/ExampleGNN/node_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/ExampleGNN/node_regression/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: ExampleGNN.forward() got an unexpected keyword argument 'ed"
+    },
+    "model/ExampleGNN/node_regression/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: ExampleGNN.forward() got an unexpected keyword argument 'ed"
+    },
+    "model/GAE/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GAE/link_prediction/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: The size of tensor a (3*s95 + 3*u1) must match the size of tensor b "
+    },
+    "model/GAE/link_prediction/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: The size of tensor a (3*s95 + 3*u1) must match the size of tensor b "
+    },
+    "model/GAE/node_embedding/plain::deepcopy": {
+      "owner": "F169",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GAT/edge_classification/edge_dim::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GAT/edge_classification/edge_dim::train_step": {
+      "owner": "F167",
+      "raises": "AssertionError",
+      "reason": "4 parameters take no part in the loss, e.g. model.convs.0.att_edge, model.convs.0.lin_edge.weight, model.convs.1.att_edge"
+    },
+    "model/GAT/edge_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GAT/edge_regression/edge_dim::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GAT/edge_regression/edge_dim::train_step": {
+      "owner": "F167",
+      "raises": "AssertionError",
+      "reason": "4 parameters take no part in the loss, e.g. model.convs.0.att_edge, model.convs.0.lin_edge.weight, model.convs.1.att_edge"
+    },
+    "model/GAT/edge_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GAT/graph_classification/edge_dim::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GAT/graph_classification/edge_dim::serve_equal": {
+      "owner": "F167",
+      "raises": "AssertionError",
+      "reason": "Trainer and Predictor: outputs differ (largest difference 0.0494)"
+    },
+    "model/GAT/graph_classification/edge_dim::train_step": {
+      "owner": "F167",
+      "raises": "AssertionError",
+      "reason": "4 parameters take no part in the loss, e.g. model.convs.0.att_edge, model.convs.0.lin_edge.weight, model.convs.1.att_edge"
+    },
+    "model/GAT/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GAT/graph_regression/edge_dim::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GAT/graph_regression/edge_dim::serve_equal": {
+      "owner": "F167",
+      "raises": "AssertionError",
+      "reason": "Trainer and Predictor: outputs differ (largest difference 0.0662)"
+    },
+    "model/GAT/graph_regression/edge_dim::train_step": {
+      "owner": "F167",
+      "raises": "AssertionError",
+      "reason": "4 parameters take no part in the loss, e.g. model.convs.0.att_edge, model.convs.0.lin_edge.weight, model.convs.1.att_edge"
+    },
+    "model/GAT/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GAT/link_prediction/edge_dim::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GAT/link_prediction/edge_dim::train_step": {
+      "owner": "F167",
+      "raises": "AssertionError",
+      "reason": "4 parameters take no part in the loss, e.g. model.convs.0.att_edge, model.convs.0.lin_edge.weight, model.convs.1.att_edge"
+    },
+    "model/GAT/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GAT/node_classification/edge_dim::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GAT/node_classification/edge_dim::serve_equal": {
+      "owner": "F167",
+      "raises": "AssertionError",
+      "reason": "Trainer and Predictor: outputs differ (largest difference 0.105)"
+    },
+    "model/GAT/node_classification/edge_dim::train_step": {
+      "owner": "F167",
+      "raises": "AssertionError",
+      "reason": "4 parameters take no part in the loss, e.g. convs.0.att_edge, convs.0.lin_edge.weight, convs.1.att_edge"
+    },
+    "model/GAT/node_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GAT/node_regression/edge_dim::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GAT/node_regression/edge_dim::serve_equal": {
+      "owner": "F167",
+      "raises": "AssertionError",
+      "reason": "Trainer and Predictor: outputs differ (largest difference 0.0933)"
+    },
+    "model/GAT/node_regression/edge_dim::train_step": {
+      "owner": "F167",
+      "raises": "AssertionError",
+      "reason": "4 parameters take no part in the loss, e.g. convs.0.att_edge, convs.0.lin_edge.weight, convs.1.att_edge"
+    },
+    "model/GAT/node_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GCN/edge_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GCN/edge_classification/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: The size of tensor a (3*s95 + 3*u1) must match the size of tensor b "
+    },
+    "model/GCN/edge_classification/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: The size of tensor a (3*s95 + 3*u1) must match the size of tensor b "
+    },
+    "model/GCN/edge_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GCN/edge_regression/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: The size of tensor a (3*s95 + 3*u1) must match the size of tensor b "
+    },
+    "model/GCN/edge_regression/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: The size of tensor a (3*s95 + 3*u1) must match the size of tensor b "
+    },
+    "model/GCN/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GCN/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GCN/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GCN/link_prediction/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: The size of tensor a (3*s95 + 3*u1) must match the size of tensor b "
+    },
+    "model/GCN/link_prediction/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: The size of tensor a (3*s95 + 3*u1) must match the size of tensor b "
+    },
+    "model/GCN/node_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GCN/node_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GIN/edge_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GIN/edge_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GIN/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GIN/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GIN/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GIN/node_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GIN/node_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GNNFF/node_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GNNFF/node_regression/plain::export_onnx": {
+      "owner": "F172",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: GNNFF.forward() got an unexpected keyword argument 'edge_at"
+    },
+    "model/GNNFF/node_regression/plain::export_pt2": {
+      "owner": "F172",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: GNNFF.forward() got an unexpected keyword argument 'edge_at"
+    },
+    "model/GraphSAGE/edge_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GraphSAGE/edge_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GraphSAGE/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GraphSAGE/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GraphSAGE/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GraphSAGE/node_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GraphSAGE/node_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GraphUNet/edge_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GraphUNet/edge_classification/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Could not guard on data-dependent expression Eq(u3, 1) (unh"
+    },
+    "model/GraphUNet/edge_classification/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Could not guard on data-dependent expression Eq(u3, 1) (unh"
+    },
+    "model/GraphUNet/edge_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GraphUNet/edge_regression/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Could not guard on data-dependent expression Eq(u3, 1) (unh"
+    },
+    "model/GraphUNet/edge_regression/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Could not guard on data-dependent expression Eq(u3, 1) (unh"
+    },
+    "model/GraphUNet/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GraphUNet/graph_classification/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: Data-dependent branching; strict=False: Could not guard on data-dependent expression Eq(u3, 1) (unhinted: Eq(u3, 1)).  (Size-"
+    },
+    "model/GraphUNet/graph_classification/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: Data-dependent branching; strict=False: Could not guard on data-dependent expression Eq(u3, 1) (unhinted: Eq(u3, 1)).  (Size-"
+    },
+    "model/GraphUNet/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GraphUNet/graph_regression/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: Data-dependent branching; strict=False: Could not guard on data-dependent expression Eq(u3, 1) (unhinted: Eq(u3, 1)).  (Size-"
+    },
+    "model/GraphUNet/graph_regression/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: Data-dependent branching; strict=False: Could not guard on data-dependent expression Eq(u3, 1) (unhinted: Eq(u3, 1)).  (Size-"
+    },
+    "model/GraphUNet/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GraphUNet/link_prediction/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Could not guard on data-dependent expression Eq(u3, 1) (unh"
+    },
+    "model/GraphUNet/link_prediction/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Could not guard on data-dependent expression Eq(u3, 1) (unh"
+    },
+    "model/GraphUNet/node_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GraphUNet/node_classification/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: GraphUNet.forward() got an unexpected keyword argument 'edg"
+    },
+    "model/GraphUNet/node_classification/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: GraphUNet.forward() got an unexpected keyword argument 'edg"
+    },
+    "model/GraphUNet/node_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/GraphUNet/node_regression/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: GraphUNet.forward() got an unexpected keyword argument 'edg"
+    },
+    "model/GraphUNet/node_regression/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: GraphUNet.forward() got an unexpected keyword argument 'edg"
+    },
+    "model/MLP/edge_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/MLP/edge_classification/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/MLP/edge_classification/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/MLP/edge_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/MLP/edge_regression/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/MLP/edge_regression/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/MLP/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/MLP/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/MLP/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/MLP/link_prediction/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/MLP/link_prediction/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/MLP/node_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/MLP/node_classification/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: MLP.forward() got an unexpected keyword argument 'edge_attr"
+    },
+    "model/MLP/node_classification/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: MLP.forward() got an unexpected keyword argument 'edge_attr"
+    },
+    "model/MLP/node_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/MLP/node_regression/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: MLP.forward() got an unexpected keyword argument 'edge_attr"
+    },
+    "model/MLP/node_regression/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: MLP.forward() got an unexpected keyword argument 'edge_attr"
+    },
+    "model/NeuralFingerprint/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/NeuralFingerprint/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PMLP/edge_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PMLP/edge_classification/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/PMLP/edge_classification/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/PMLP/edge_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PMLP/edge_regression/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/PMLP/edge_regression/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/PMLP/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PMLP/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PMLP/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PMLP/link_prediction/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/PMLP/link_prediction/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/PMLP/node_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PMLP/node_classification/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: PMLP.forward() got an unexpected keyword argument 'edge_att"
+    },
+    "model/PMLP/node_classification/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: PMLP.forward() got an unexpected keyword argument 'edge_att"
+    },
+    "model/PMLP/node_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PMLP/node_regression/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: PMLP.forward() got an unexpected keyword argument 'edge_att"
+    },
+    "model/PMLP/node_regression/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: PMLP.forward() got an unexpected keyword argument 'edge_att"
+    },
+    "model/PNA/edge_classification/edge_dim::build": {
+      "owner": "F167",
+      "raises": "RuntimeError",
+      "reason": "mat1 and mat2 shapes cannot be multiplied (4x12 and 18x6)"
+    },
+    "model/PNA/edge_classification/edge_dim::deepcopy": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "model/PNA/edge_classification/edge_dim::export_onnx": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/edge_classification/edge_dim::export_pt2": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/edge_classification/edge_dim::predict": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after build"
+    },
+    "model/PNA/edge_classification/edge_dim::reload": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "model/PNA/edge_classification/edge_dim::serve_equal": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "model/PNA/edge_classification/edge_dim::train_step": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after build"
+    },
+    "model/PNA/edge_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PNA/edge_classification/plain::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/edge_classification/plain::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/edge_classification/plain::reload": {
+      "owner": "F168",
+      "raises": "milia_pipeline.exceptions.ModelInstantiationError",
+      "reason": "Failed to instantiate model 'PNA': PNAConv.__init__() missing 1 required positional argument: 'deg'"
+    },
+    "model/PNA/edge_regression/edge_dim::build": {
+      "owner": "F167",
+      "raises": "RuntimeError",
+      "reason": "mat1 and mat2 shapes cannot be multiplied (4x12 and 18x6)"
+    },
+    "model/PNA/edge_regression/edge_dim::deepcopy": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "model/PNA/edge_regression/edge_dim::export_onnx": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/edge_regression/edge_dim::export_pt2": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/edge_regression/edge_dim::predict": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after build"
+    },
+    "model/PNA/edge_regression/edge_dim::reload": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "model/PNA/edge_regression/edge_dim::serve_equal": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "model/PNA/edge_regression/edge_dim::train_step": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after build"
+    },
+    "model/PNA/edge_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PNA/edge_regression/plain::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/edge_regression/plain::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/edge_regression/plain::reload": {
+      "owner": "F168",
+      "raises": "milia_pipeline.exceptions.ModelInstantiationError",
+      "reason": "Failed to instantiate model 'PNA': PNAConv.__init__() missing 1 required positional argument: 'deg'"
+    },
+    "model/PNA/graph_classification/edge_dim::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PNA/graph_classification/edge_dim::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/graph_classification/edge_dim::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/graph_classification/edge_dim::reload": {
+      "owner": "F168",
+      "raises": "milia_pipeline.exceptions.ModelInstantiationError",
+      "reason": "Failed to instantiate model 'PNA': PNAConv.__init__() missing 1 required positional argument: 'deg'"
+    },
+    "model/PNA/graph_classification/edge_dim::serve_equal": {
+      "owner": "F167",
+      "raises": "RuntimeError",
+      "reason": "mat1 and mat2 shapes cannot be multiplied (24x12 and 18x6)"
+    },
+    "model/PNA/graph_classification/edge_dim::train_step": {
+      "owner": "F167",
+      "raises": "RuntimeError",
+      "reason": "mat1 and mat2 shapes cannot be multiplied (24x12 and 18x6)"
+    },
+    "model/PNA/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PNA/graph_classification/plain::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/graph_classification/plain::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/graph_classification/plain::reload": {
+      "owner": "F168",
+      "raises": "milia_pipeline.exceptions.ModelInstantiationError",
+      "reason": "Failed to instantiate model 'PNA': PNAConv.__init__() missing 1 required positional argument: 'deg'"
+    },
+    "model/PNA/graph_regression/edge_dim::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PNA/graph_regression/edge_dim::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/graph_regression/edge_dim::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/graph_regression/edge_dim::reload": {
+      "owner": "F168",
+      "raises": "milia_pipeline.exceptions.ModelInstantiationError",
+      "reason": "Failed to instantiate model 'PNA': PNAConv.__init__() missing 1 required positional argument: 'deg'"
+    },
+    "model/PNA/graph_regression/edge_dim::serve_equal": {
+      "owner": "F167",
+      "raises": "RuntimeError",
+      "reason": "mat1 and mat2 shapes cannot be multiplied (24x12 and 18x6)"
+    },
+    "model/PNA/graph_regression/edge_dim::train_step": {
+      "owner": "F167",
+      "raises": "RuntimeError",
+      "reason": "mat1 and mat2 shapes cannot be multiplied (24x12 and 18x6)"
+    },
+    "model/PNA/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PNA/graph_regression/plain::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/graph_regression/plain::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/graph_regression/plain::reload": {
+      "owner": "F168",
+      "raises": "milia_pipeline.exceptions.ModelInstantiationError",
+      "reason": "Failed to instantiate model 'PNA': PNAConv.__init__() missing 1 required positional argument: 'deg'"
+    },
+    "model/PNA/link_prediction/edge_dim::build": {
+      "owner": "F167",
+      "raises": "RuntimeError",
+      "reason": "mat1 and mat2 shapes cannot be multiplied (4x12 and 18x6)"
+    },
+    "model/PNA/link_prediction/edge_dim::deepcopy": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "model/PNA/link_prediction/edge_dim::export_onnx": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/link_prediction/edge_dim::export_pt2": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/link_prediction/edge_dim::predict": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after build"
+    },
+    "model/PNA/link_prediction/edge_dim::reload": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "model/PNA/link_prediction/edge_dim::serve_equal": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "model/PNA/link_prediction/edge_dim::train_step": {
+      "owner": "F167",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after build"
+    },
+    "model/PNA/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PNA/link_prediction/plain::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/link_prediction/plain::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/link_prediction/plain::reload": {
+      "owner": "F168",
+      "raises": "milia_pipeline.exceptions.ModelInstantiationError",
+      "reason": "Failed to instantiate model 'PNA': PNAConv.__init__() missing 1 required positional argument: 'deg'"
+    },
+    "model/PNA/node_classification/edge_dim::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PNA/node_classification/edge_dim::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/node_classification/edge_dim::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/node_classification/edge_dim::reload": {
+      "owner": "F168",
+      "raises": "milia_pipeline.exceptions.ModelInstantiationError",
+      "reason": "Failed to instantiate model 'PNA': PNAConv.__init__() missing 1 required positional argument: 'deg'"
+    },
+    "model/PNA/node_classification/edge_dim::serve_equal": {
+      "owner": "F167",
+      "raises": "RuntimeError",
+      "reason": "mat1 and mat2 shapes cannot be multiplied (24x12 and 18x6)"
+    },
+    "model/PNA/node_classification/edge_dim::train_step": {
+      "owner": "F167",
+      "raises": "RuntimeError",
+      "reason": "mat1 and mat2 shapes cannot be multiplied (24x12 and 18x6)"
+    },
+    "model/PNA/node_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PNA/node_classification/plain::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/node_classification/plain::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/node_classification/plain::reload": {
+      "owner": "F168",
+      "raises": "milia_pipeline.exceptions.ModelInstantiationError",
+      "reason": "Failed to instantiate model 'PNA': PNAConv.__init__() missing 1 required positional argument: 'deg'"
+    },
+    "model/PNA/node_regression/edge_dim::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PNA/node_regression/edge_dim::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/node_regression/edge_dim::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/node_regression/edge_dim::reload": {
+      "owner": "F168",
+      "raises": "milia_pipeline.exceptions.ModelInstantiationError",
+      "reason": "Failed to instantiate model 'PNA': PNAConv.__init__() missing 1 required positional argument: 'deg'"
+    },
+    "model/PNA/node_regression/edge_dim::serve_equal": {
+      "owner": "F167",
+      "raises": "RuntimeError",
+      "reason": "mat1 and mat2 shapes cannot be multiplied (24x12 and 18x6)"
+    },
+    "model/PNA/node_regression/edge_dim::train_step": {
+      "owner": "F167",
+      "raises": "RuntimeError",
+      "reason": "mat1 and mat2 shapes cannot be multiplied (24x12 and 18x6)"
+    },
+    "model/PNA/node_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/PNA/node_regression/plain::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/node_regression/plain::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/PNA/node_regression/plain::reload": {
+      "owner": "F168",
+      "raises": "milia_pipeline.exceptions.ModelInstantiationError",
+      "reason": "Failed to instantiate model 'PNA': PNAConv.__init__() missing 1 required positional argument: 'deg'"
+    },
+    "model/Polynormer/edge_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/Polynormer/edge_classification/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Polynormer.forward() missing 2 required positional argument"
+    },
+    "model/Polynormer/edge_classification/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Polynormer.forward() missing 2 required positional argument"
+    },
+    "model/Polynormer/edge_classification/plain::train_step": {
+      "owner": "F170",
+      "raises": "AssertionError",
+      "reason": "24 parameters take no part in the loss, e.g. model.lin_in.weight, model.lin_in.bias, model.ln.weight"
+    },
+    "model/Polynormer/edge_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/Polynormer/edge_regression/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Polynormer.forward() missing 2 required positional argument"
+    },
+    "model/Polynormer/edge_regression/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Polynormer.forward() missing 2 required positional argument"
+    },
+    "model/Polynormer/edge_regression/plain::train_step": {
+      "owner": "F170",
+      "raises": "AssertionError",
+      "reason": "24 parameters take no part in the loss, e.g. model.lin_in.weight, model.lin_in.bias, model.ln.weight"
+    },
+    "model/Polynormer/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/Polynormer/graph_classification/plain::train_step": {
+      "owner": "F170",
+      "raises": "AssertionError",
+      "reason": "24 parameters take no part in the loss, e.g. model.lin_in.weight, model.lin_in.bias, model.ln.weight"
+    },
+    "model/Polynormer/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/Polynormer/graph_regression/plain::train_step": {
+      "owner": "F170",
+      "raises": "AssertionError",
+      "reason": "24 parameters take no part in the loss, e.g. model.lin_in.weight, model.lin_in.bias, model.ln.weight"
+    },
+    "model/Polynormer/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/Polynormer/link_prediction/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Polynormer.forward() missing 2 required positional argument"
+    },
+    "model/Polynormer/link_prediction/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Polynormer.forward() missing 2 required positional argument"
+    },
+    "model/Polynormer/link_prediction/plain::train_step": {
+      "owner": "F170",
+      "raises": "AssertionError",
+      "reason": "24 parameters take no part in the loss, e.g. model.lin_in.weight, model.lin_in.bias, model.ln.weight"
+    },
+    "model/Polynormer/node_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/Polynormer/node_classification/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Polynormer.forward() got an unexpected keyword argument 'ed"
+    },
+    "model/Polynormer/node_classification/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Polynormer.forward() got an unexpected keyword argument 'ed"
+    },
+    "model/Polynormer/node_classification/plain::train_step": {
+      "owner": "F170",
+      "raises": "AssertionError",
+      "reason": "24 parameters take no part in the loss, e.g. lin_in.weight, lin_in.bias, ln.weight"
+    },
+    "model/Polynormer/node_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/Polynormer/node_regression/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Polynormer.forward() got an unexpected keyword argument 'ed"
+    },
+    "model/Polynormer/node_regression/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Polynormer.forward() got an unexpected keyword argument 'ed"
+    },
+    "model/Polynormer/node_regression/plain::train_step": {
+      "owner": "F170",
+      "raises": "AssertionError",
+      "reason": "24 parameters take no part in the loss, e.g. lin_in.weight, lin_in.bias, ln.weight"
+    },
+    "model/RECT_L/edge_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/RECT_L/edge_classification/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/RECT_L/edge_classification/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/RECT_L/edge_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/RECT_L/edge_regression/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/RECT_L/edge_regression/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/RECT_L/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/RECT_L/graph_classification/plain::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/RECT_L/graph_classification/plain::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/RECT_L/graph_classification/plain::reload": {
+      "owner": "F168",
+      "raises": "milia_pipeline.exceptions.ModelInstantiationError",
+      "reason": "'RECT_L' declares no output width (OutputSpec.width) and takes no out_channels, and no sample_data was given to measure it, so the projection to out_channels=3 cannot be built before training; declare"
+    },
+    "model/RECT_L/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/RECT_L/graph_regression/plain::export_onnx": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/RECT_L/graph_regression/plain::export_pt2": {
+      "owner": "F168",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/RECT_L/graph_regression/plain::reload": {
+      "owner": "F168",
+      "raises": "milia_pipeline.exceptions.ModelInstantiationError",
+      "reason": "'RECT_L' declares no output width (OutputSpec.width) and takes no out_channels, and no sample_data was given to measure it, so the projection to out_channels=2 cannot be built before training; declare"
+    },
+    "model/RECT_L/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/RECT_L/link_prediction/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/RECT_L/link_prediction/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: Unexpected key _export_root.model.model, expected _export_r"
+    },
+    "model/RECT_L/node_classification/plain::deepcopy": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "model/RECT_L/node_classification/plain::export_onnx": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/RECT_L/node_classification/plain::export_pt2": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/RECT_L/node_classification/plain::predict": {
+      "owner": "F169",
+      "raises": "AssertionError",
+      "reason": "output (14, 6), expected 3 columns"
+    },
+    "model/RECT_L/node_classification/plain::reload": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "model/RECT_L/node_classification/plain::serve_equal": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "model/RECT_L/node_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/RECT_L/node_regression/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: RECT_L.forward() got an unexpected keyword argument 'edge_a"
+    },
+    "model/RECT_L/node_regression/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: RECT_L.forward() got an unexpected keyword argument 'edge_a"
+    },
+    "model/SGFormer/edge_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/SGFormer/edge_classification/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: SGFormer.forward() missing 2 required positional arguments:"
+    },
+    "model/SGFormer/edge_classification/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: SGFormer.forward() missing 2 required positional arguments:"
+    },
+    "model/SGFormer/edge_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/SGFormer/edge_regression/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: SGFormer.forward() missing 2 required positional arguments:"
+    },
+    "model/SGFormer/edge_regression/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: SGFormer.forward() missing 2 required positional arguments:"
+    },
+    "model/SGFormer/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/SGFormer/graph_classification/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: <class 'AssertionError'>: should have been constant, but got u1*(u0 + 1)"
+    },
+    "model/SGFormer/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/SGFormer/graph_regression/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: <class 'AssertionError'>: should have been constant, but got u1*(u0 + 1)"
+    },
+    "model/SGFormer/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/SGFormer/link_prediction/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: SGFormer.forward() missing 2 required positional arguments:"
+    },
+    "model/SGFormer/link_prediction/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: SGFormer.forward() missing 2 required positional arguments:"
+    },
+    "model/SGFormer/node_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/SGFormer/node_classification/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: SGFormer.forward() got an unexpected keyword argument 'edge"
+    },
+    "model/SGFormer/node_classification/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: SGFormer.forward() got an unexpected keyword argument 'edge"
+    },
+    "model/SGFormer/node_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/SGFormer/node_regression/plain::export_onnx": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: SGFormer.forward() got an unexpected keyword argument 'edge"
+    },
+    "model/SGFormer/node_regression/plain::export_pt2": {
+      "owner": "F167",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: SGFormer.forward() got an unexpected keyword argument 'edge"
+    },
+    "model/SchNet/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/SchNet/graph_classification/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: cdist only supports floating-point dtypes, X1 got: torch.int64)"
+    },
+    "model/SchNet/graph_classification/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: cdist only supports floating-point dtypes, X1 got: torch.int64)"
+    },
+    "model/SchNet/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/SchNet/graph_regression/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: cdist only supports floating-point dtypes, X1 got: torch.int64)"
+    },
+    "model/SchNet/graph_regression/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: cdist only supports floating-point dtypes, X1 got: torch.int64)"
+    },
+    "model/VGAE/link_prediction/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/VGAE/node_embedding/plain::deepcopy": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "model/VGAE/node_embedding/plain::export_onnx": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/VGAE/node_embedding/plain::export_pt2": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after reload"
+    },
+    "model/VGAE/node_embedding/plain::predict": {
+      "owner": "F169",
+      "raises": "AssertionError",
+      "reason": "Predictor output is tuple, not a tensor"
+    },
+    "model/VGAE/node_embedding/plain::reload": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "model/VGAE/node_embedding/plain::serve_equal": {
+      "owner": "F169",
+      "raises": "contract_baseline.AfterFailure",
+      "reason": "after predict"
+    },
+    "model/VGAE/node_embedding/plain::train_step": {
+      "owner": "F169",
+      "raises": "AssertionError",
+      "reason": "2 parameters take no part in the loss, e.g. encoder.conv_logstd.bias, encoder.conv_logstd.lin.weight"
+    },
+    "model/ViSNet/graph_classification/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/ViSNet/graph_classification/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: cdist only supports floating-point dtypes, X1 got: torch.int64)"
+    },
+    "model/ViSNet/graph_classification/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: cdist only supports floating-point dtypes, X1 got: torch.int64)"
+    },
+    "model/ViSNet/graph_regression/plain::deepcopy": {
+      "owner": "F165",
+      "raises": "TypeError",
+      "reason": "cannot pickle 'mappingproxy' object"
+    },
+    "model/ViSNet/graph_regression/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: cdist only supports floating-point dtypes, X1 got: torch.int64)"
+    },
+    "model/ViSNet/graph_regression/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: cdist only supports floating-point dtypes, X1 got: torch.int64)"
+    },
+    "task/graph_classification/transfer": {
+      "owner": "F167",
+      "raises": "AssertionError",
+      "reason": "the encoder is frozen and the rest trains"
+    },
+    "task/graph_regression/transfer": {
+      "owner": "F167",
+      "raises": "AssertionError",
+      "reason": "the encoder is frozen and the rest trains"
+    },
+    "task/link_prediction/hpo": {
+      "owner": "F166",
+      "raises": "AssertionError",
+      "reason": "HPO exited 1: DataLoader iteration error: 'edge_label'"
+    },
+    "task/link_prediction/standard": {
+      "owner": "F166",
+      "raises": "AssertionError",
+      "reason": "standard training exited 1: Training failed: 'edge_label'"
+    },
+    "task/link_prediction/transfer": {
+      "owner": "F166",
+      "raises": "AssertionError",
+      "reason": "standard training exited 1: Training failed: 'edge_label'"
+    },
+    "task/node_classification/hpo": {
+      "owner": "F169",
+      "raises": "AssertionError",
+      "reason": "HPO exited 1: Error in training batch 0: node_classification: the model output has shape [175, 32] and the target [175] (torch.int64); the data has 10 classes"
+    },
+    "task/node_classification/transfer": {
+      "owner": "F167",
+      "raises": "AssertionError",
+      "reason": "the encoder is frozen and the rest trains"
+    },
+    "task/node_regression/hpo": {
+      "owner": "F169",
+      "raises": "AssertionError",
+      "reason": "HPO exited 1: Error in training batch 0: node_regression: the model output has shape [173, 32] and the target [173, 1] (torch.float32); they are compared element by element"
+    },
+    "task/node_regression/transfer": {
+      "owner": "F167",
+      "raises": "AssertionError",
+      "reason": "the encoder is frozen and the rest trains"
+    }
+  }
+}
