@@ -24,6 +24,7 @@ from typing import Any
 # CONDITIONAL IMPORTS WITH FALLBACK
 # =============================================================================
 # Import DataCompatibilityError
+from milia_pipeline.datasets.target_columns import absorb_target_names, merged_target_columns
 from milia_pipeline.exceptions import DataCompatibilityError
 from milia_pipeline.models.factory.target_selection_config import (
     SelectionMode,
@@ -297,7 +298,25 @@ class TaskDataPreparer:
         # =========================================================================
         # Resolve target selection config if provided
         # =========================================================================
-        if target_selection_config is not None and TARGET_SELECTION_AVAILABLE:
+        # The dataset's target column names (``<attr>_property_names``) are held by the dataset,
+        # never by its molecules, where PyG would take a list as an edge or node attribute: any
+        # still carried is taken off here, before a transform sees it, and every split's names
+        # are bound to the target selection that the handlers, the factory and the run
+        # information read.
+        columns = merged_target_columns(train_data, val_data, test_data)
+        given_selection = target_selection_config is not None
+        if target_selection_config is None and TARGET_SELECTION_AVAILABLE:
+            # The default selection (all targets) the handlers would create: created here so the
+            # names are bound to it; it is resolved where a handler needs it, as before
+            target_selection_config = TargetSelectionConfig.from_config(None)
+        if target_selection_config is not None:
+            bound = getattr(target_selection_config, "column_names", None)
+            target_selection_config.column_names = {
+                **(bound if isinstance(bound, Mapping) else {}),
+                **columns,
+            }
+
+        if given_selection and TARGET_SELECTION_AVAILABLE:
             # Get sample data for shape validation
             sample = (
                 train_data[0]
@@ -899,7 +918,7 @@ class TaskDataPreparer:
         """Single-label classification targets of any level: one column, class indices [0, C).
 
         The column is the one the target selection names (graph targets: resolved here against
-        ``y_property_names``; node and edge targets: already extracted by their level's
+        the dataset's names for ``y``; node and edge targets: already extracted by their level's
         preparation); a selection of another width, or several columns and no selection, is
         refused, naming the columns. Integer targets are the classes (``C`` = largest + 1, the
         range ``CrossEntropyLoss`` takes); float targets are discretized into bins (``discretize_settings``:
@@ -932,9 +951,9 @@ class TaskDataPreparer:
             )
 
         if level == "graph":
-            names = cls._column_names(sample, attr)
             total = target.numel()
             selection = cls._resolved_selection(task_type, sample, target_selection_config)
+            names = cls._column_names(selection, attr)
             if selection.mode != SelectionMode.ALL:
                 selection.resolve(available_names=names, total_count=total)
                 chosen = selection.resolved_indices
@@ -1030,8 +1049,8 @@ class TaskDataPreparer:
     ) -> list[int] | None:
         """The source columns the target selection names (``None``: all of them).
 
-        Resolved against the source's own columns and their names
-        (``<source_attr>_property_names``), by properties, indices or range alike; a 1-D source
+        Resolved against the source's own columns and the dataset's names for them (bound to the
+        selection at entry), by properties, indices or range alike; a 1-D source
         (one value per atom or bond) is one column.
         """
         if target_selection_config.mode == SelectionMode.ALL:
@@ -1039,7 +1058,7 @@ class TaskDataPreparer:
         if target_selection_config.resolved_indices is None:
             source = getattr(sample, source_attr)
             target_selection_config.resolve(
-                available_names=cls._column_names(sample, source_attr),
+                available_names=cls._column_names(target_selection_config, source_attr),
                 total_count=source.size(-1) if source.dim() > 1 else 1,
             )
         return target_selection_config.resolved_indices
@@ -1055,10 +1074,10 @@ class TaskDataPreparer:
         return target_selection_config
 
     @staticmethod
-    def _column_names(sample: Any, source_attr: str) -> list[str] | None:
-        """The column names a dataset stores for ``source_attr`` (``<attr>_property_names``)."""
-        names = getattr(sample, f"{source_attr}_property_names", None)
-        return list(names) if isinstance(names, (list, tuple)) and names else None
+    def _column_names(target_selection_config: Any, source_attr: str) -> list[str] | None:
+        """The dataset's column names for ``source_attr``, bound to the selection at entry."""
+        names = (getattr(target_selection_config, "column_names", None) or {}).get(source_attr)
+        return list(names) if names else None
 
     @classmethod
     def _extract_targets_from_source(
@@ -1202,10 +1221,17 @@ class TaskDataPreparer:
 
         Returns:
             List of transformed Data objects
+
+        Raises:
+            DataCompatibilityError: The transform failed for a molecule (never kept untransformed).
         """
         transformed = []
+        names: dict[str, tuple[str, ...]] = {}
 
         for i, data in enumerate(subset):
+            # No molecule reaches a PyG transform with its target names as a list, which PyG
+            # takes for an edge or node attribute (they are the dataset's: target_columns)
+            absorb_target_names(data, names, f"molecule {i} of the {split_name} split")
             try:
                 # RandomLinkSplit returns (train, val, test) tuple
                 # We take the first element since we already have graph-level splits
@@ -1215,11 +1241,12 @@ class TaskDataPreparer:
                 else:
                     transformed.append(result)
             except Exception as e:
-                logger.warning(
-                    f"Transform failed for graph {i} in {split_name} split: {e}. "
-                    f"Keeping original data."
-                )
-                transformed.append(data)
+                # An untransformed molecule would reach training without what the task needs
+                # (link prediction: its edge_label pairs), and fail there for another reason
+                raise DataCompatibilityError(
+                    f"{transform.__class__.__name__} failed for molecule {i} of the "
+                    f"{split_name} split: {e}"
+                ) from e
 
         logger.debug(f"Applied transform to {len(transformed)} graphs in {split_name} split")
         return transformed

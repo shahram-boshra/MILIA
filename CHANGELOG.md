@@ -545,6 +545,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Link prediction no longer fails on molecules with as many bonds as targets, and a failed data preparation stops
+  the run. Each molecule carried the names of its target columns as lists (`y_property_names`,
+  `node_y_property_names`); PyG takes a list attribute whose length equals a molecule's bond (atom) count for a
+  per-bond (per-atom) attribute, so `RandomLinkSplit` failed on such molecules, the failure was logged as
+  "Keeping original data" and training later stopped with `KeyError 'edge_label'`. The names are now the
+  dataset's: taken off each molecule as soon as it is converted, before any pre-transform, written once to
+  `target_columns.json` beside the processed file, held in `miliaDataset.target_columns`, and bound by data
+  preparation to the target selection that the factory and the run information read. A dataset processed
+  before has its names taken off its molecules when it loads (no reprocessing); molecules built in memory and
+  given to training keep their names through every split, HPO trial, fold and final model. A molecule that names
+  its columns unlike the rest of its dataset is refused, and a transform that fails for a molecule stops data
+  preparation, naming the molecule and the split, instead of keeping it untransformed.
+
 - A built model can be deep-copied again (`copy.deepcopy`, as `torch.optim.swa_utils.AveragedModel` does for SWA
   and EMA, and distillation for its student). Since task refusals were added, `ModelCapabilities` kept them as a
   read-only `MappingProxyType`, which cannot be copied or pickled, so copying any model built by the factory failed

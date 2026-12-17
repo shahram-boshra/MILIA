@@ -778,18 +778,13 @@ class TestResolveSourceAuto:
         assert result == TargetSource.Y
 
     def test_node_level_graph_targets_of_matching_length_are_not_node_targets(self):
-        """NODE level: graph targets in Y (declared by y_property_names) are never read as
+        """NODE level: graph targets in Y (the dataset names Y's columns) are never read as
         per-atom targets, even when there are as many as atoms."""
         import torch
         from torch_geometric.data import Data
 
-        data = Data(
-            x=torch.randn(3, 4),
-            y=torch.tensor([1.0, 2.0, 3.0]),
-            y_property_names=["a", "b", "c"],
-            node_y=torch.randn(3, 2),
-        )
-        config = TargetSelectionConfig()
+        data = Data(x=torch.randn(3, 4), y=torch.tensor([1.0, 2.0, 3.0]), node_y=torch.randn(3, 2))
+        config = TargetSelectionConfig(column_names={"y": ("a", "b", "c")})
         assert config._resolve_source_auto(TargetLevel.NODE, "node_regression", data) == (
             TargetSource.NODE_Y
         )

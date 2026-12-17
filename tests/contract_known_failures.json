@@ -1380,20 +1380,10 @@
       "raises": "AssertionError",
       "reason": "the encoder is frozen and the rest trains"
     },
-    "task/link_prediction/hpo": {
-      "owner": "F166",
-      "raises": "AssertionError",
-      "reason": "HPO exited 1: DataLoader iteration error: 'edge_label'"
-    },
-    "task/link_prediction/standard": {
-      "owner": "F166",
-      "raises": "AssertionError",
-      "reason": "standard training exited 1: Training failed: 'edge_label'"
-    },
     "task/link_prediction/transfer": {
-      "owner": "F166",
+      "owner": "F167",
       "raises": "AssertionError",
-      "reason": "standard training exited 1: Training failed: 'edge_label'"
+      "reason": "the encoder is frozen and the rest trains"
     },
     "task/node_classification/hpo": {
       "owner": "F169",

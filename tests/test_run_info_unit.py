@@ -37,16 +37,17 @@ def test_example_smiles_uses_smiles_then_inchi_and_stops_at_five():
     assert example_smiles(graphs) == ["C", "CCO", "C", "CC", "CCC"]
 
 
-def test_target_names_come_from_the_data_or_the_selection():
-    sample = Data(y_property_names=["Etot", "U0", "gap"])
-    assert target_names_for(None, sample) == ["Etot", "U0", "gap"]
-    assert target_names_for({"resolved_names": ["gap"]}, sample) == ["gap"]
-    assert target_names_for({"resolved_names": None, "resolved_indices": [0, 2]}, sample) == [
+def test_target_names_come_from_the_dataset_or_the_selection():
+    columns = {"y": ("Etot", "U0", "gap")}  # the dataset's target column names
+    assert target_names_for(None, columns) == ["Etot", "U0", "gap"]
+    assert target_names_for({"resolved_names": ["gap"]}, columns) == ["gap"]
+    assert target_names_for({"resolved_names": None, "resolved_indices": [0, 2]}, columns) == [
         "Etot",
         "gap",
     ]
-    assert target_names_for({"resolved_indices": [5]}, sample) is None
-    assert target_names_for(None, Data()) is None
+    assert target_names_for({"resolved_indices": [5]}, columns) is None
+    assert target_names_for(None, {}) is None
+    assert target_names_for(None, None) is None
 
 
 def test_collect_records_the_run_and_drops_names_that_do_not_fit():

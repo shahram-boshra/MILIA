@@ -1875,20 +1875,16 @@ class TestApplyTransformToSubset:
         assert len(result) == 3
         assert all(r is mock_train for r in result)
 
-    def test_apply_transform_handles_exceptions(self, mock_logger):
-        """Test that exceptions during transform are handled gracefully."""
+    def test_a_failed_transform_is_refused_never_kept_untransformed(self, mock_logger):
+        """An untransformed molecule would reach training without what the task needs (link
+        prediction: its edge_label pairs) and fail there for another reason."""
         mock_transform = Mock()
         mock_transform.side_effect = RuntimeError("Transform failed")
 
         data = [MockPyGData(x=torch.randn(10, 5)) for _ in range(3)]
 
-        result = TaskDataPreparer._apply_transform_to_subset(
-            data, mock_transform, mock_logger, "train"
-        )
-
-        # Should return original data and log warning
-        assert len(result) == 3
-        mock_logger.warning.assert_called()
+        with pytest.raises(DataCompatibilityError, match="molecule 0 of the train split"):
+            TaskDataPreparer._apply_transform_to_subset(data, mock_transform, mock_logger, "train")
 
 
 # =============================================================================

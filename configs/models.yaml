@@ -81,10 +81,10 @@ models:
       # - "auto": by the task's level and what the data declares, never by a shape that
       #           happens to match: graph -> y; node -> node_y; edge -> edge_y (else edge_value);
       #           link prediction -> edge_label. y serves a node or edge task only when the data
-      #           declares no graph targets (no y_property_names; PyG's node labels in y)
+      #           names no graph target columns (PyG's node labels in y)
       # - "y": Standard target attribute
       # - "node_y": Per-atom targets (data_config.property_selection.<dataset>.
-      #             node_targets_to_include; column names in node_y_property_names)
+      #             node_targets_to_include; column names in the dataset's target_columns.json)
       # - "edge_label": Edge labels (for link prediction)
       # - "edge_y": Edge targets (for edge regression)
       # - "<custom>": Any custom attribute name that is not a model input
@@ -148,7 +148,7 @@ models:
       #   target_selection:
       #     target_level: "auto"         # → inferred as "node"
       #     target_source: "node_y"      # → per-atom targets, never in x
-      #     properties: ["forces[0]", "forces[1]", "forces[2]"]   # names from node_y_property_names
+      #     properties: ["forces[0]", "forces[1]", "forces[2]"]   # names from target_columns.json
       #
       # EXAMPLE 4: Edge/bond property prediction
       #   task_type: "edge_regression"

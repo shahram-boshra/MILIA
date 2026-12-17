@@ -3823,6 +3823,12 @@ def _run_standard_training(
     logger.info("=" * 60)
 
     try:
+        # The dataset holds its target column names (a processed miliaDataset does); molecules
+        # built in memory have theirs taken off once, here, so every split finds them
+        from milia_pipeline.datasets.target_columns import holding_target_columns
+
+        dataset = holding_target_columns(dataset)
+
         # 1. Get configuration
         models_config = config.get("models", {})
         selection = models_config.get("selection", {})
@@ -3924,11 +3930,10 @@ def _run_standard_training(
         target_selection_raw = models_config.get("selection", {}).get("target_selection", None)
         target_selection_config = None
 
-        if (
-            target_selection_raw is not None
-            and TARGET_SELECTION_AVAILABLE
-            and TargetSelectionConfig is not None
-        ):
+        # Always one selection (all targets when none is configured), as in HPO: data
+        # preparation binds the dataset's target column names to it, and the factory and the
+        # run information read them there
+        if TARGET_SELECTION_AVAILABLE and TargetSelectionConfig is not None:
             target_selection_config = TargetSelectionConfig.from_config(target_selection_raw)
             logger.info(
                 f"Target selection configured: level={target_selection_config.config_level}, source={target_selection_config.config_source}"
@@ -4183,7 +4188,7 @@ def _run_standard_training(
 
         target_names = target_names_for(
             model_info.get("target_selection"),
-            train_data[0] if len(train_data) > 0 else dataset[0],
+            getattr(target_selection_config, "column_names", None),
             task_type=task_type,
         )
         run_info = collect_run_info(
@@ -4686,6 +4691,12 @@ def _run_hpo_training(
         return 1
 
     try:
+        # The dataset holds its target column names, so every trial, fold and the final model
+        # find them (molecules built in memory have theirs taken off once, here)
+        from milia_pipeline.datasets.target_columns import holding_target_columns
+
+        dataset = holding_target_columns(dataset)
+
         # 1-3. HPOConfig from YAML + CLI overrides (shared with --hpo-init, P2-3e)
         models_config = config.get("models", {})
         hpo_config, mode, model_name, task_type = _build_hpo_config(args, logger, config)

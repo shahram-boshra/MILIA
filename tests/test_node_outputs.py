@@ -2,8 +2,8 @@
 
 * ``output_level`` reads what one output row describes from the task type's prefix, and refuses
   to guess an unknown one.
-* ``run_info.target_names_for`` names a node-level model's outputs from its per-atom targets
-  (``node_y_property_names``), not from the graph targets.
+* ``run_info.target_names_for`` names a node-level model's outputs from the dataset's names of
+  its per-atom target columns (``node_y``), not from the graph targets.
 * A node-level model is calibrated per molecule: a molecule's score is its largest atom score, so
   ``n`` counts molecules (the exchangeable units) and the calibration records ``scope``.
 * ``--predict`` files of a node-level model: CSV one row per atom, JSON one entry per molecule.
@@ -53,31 +53,26 @@ def test_output_level_reads_the_task_prefix(task_type, level):
 # ----------------------------------------------------------------------------- target names
 
 
-def _sample(**attrs):
-    data = Data(x=torch.zeros(3, 1))
-    data.y_property_names = ["Etot", "gap"]
-    data.node_y_property_names = ["Qmulliken"]
-    for key, value in attrs.items():
-        setattr(data, key, value)
-    return data
+# The dataset's names of its target columns (target_columns), as data preparation binds them
+COLUMNS = {"y": ("Etot", "gap"), "node_y": ("Qmulliken",)}
 
 
 def test_a_node_level_model_is_named_by_its_per_atom_targets():
-    assert target_names_for(None, _sample(), task_type="node_regression") == ["Qmulliken"]
-    assert target_names_for(None, _sample(), task_type="graph_regression") == ["Etot", "gap"]
-    assert target_names_for(None, _sample()) == ["Etot", "gap"]
+    assert target_names_for(None, COLUMNS, task_type="node_regression") == ["Qmulliken"]
+    assert target_names_for(None, COLUMNS, task_type="graph_regression") == ["Etot", "gap"]
+    assert target_names_for(None, COLUMNS) == ["Etot", "gap"]
 
 
 def test_the_selection_source_and_names_decide_first():
     selection = {"resolved_source_attr": "node_y", "resolved_indices": [0]}
-    assert target_names_for(selection, _sample(), task_type="graph_regression") == ["Qmulliken"]
+    assert target_names_for(selection, COLUMNS, task_type="graph_regression") == ["Qmulliken"]
     named = {"resolved_names": ["q"], "resolved_source_attr": None}
-    assert target_names_for(named, _sample(), task_type="edge_regression") == ["q"]
+    assert target_names_for(named, COLUMNS, task_type="edge_regression") == ["q"]
 
 
 def test_an_edge_level_or_unknown_task_without_a_source_has_no_names():
-    assert target_names_for(None, _sample(), task_type="edge_regression") is None
-    assert target_names_for(None, _sample(), task_type="regression") is None
+    assert target_names_for(None, COLUMNS, task_type="edge_regression") is None
+    assert target_names_for(None, COLUMNS, task_type="regression") is None
 
 
 # ----------------------------------------------------------------------------- calibration

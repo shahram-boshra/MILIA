@@ -105,6 +105,13 @@ from milia_pipeline.datasets.processed_io import (
     save_chunk,
     save_processed,
 )
+from milia_pipeline.datasets.target_columns import (
+    absorb_target_names,
+    combine_target_columns,
+    detach_collated_target_names,
+    read_target_columns,
+    write_target_columns,
+)
 from milia_pipeline.exceptions import (
     ConfigurationError,
     DataProcessingError,
@@ -699,6 +706,11 @@ class miliaDataset(InMemoryDataset):
         else:
             self.logger.debug("Using global dataset configuration fallback")
 
+        # The dataset's target column names (target_columns): processing fills them from each
+        # molecule it converts; loading reads them beside the processed file
+        self._processing_target_columns: dict[str, tuple[str, ...]] = {}
+        self.target_columns: dict[str, tuple[str, ...]] = {}
+
         # Initialize parent class AFTER setting paths that depend on raw_dir/processed_dir
         super().__init__(
             root,
@@ -736,6 +748,7 @@ class miliaDataset(InMemoryDataset):
                     self.data, self.slices = load_processed(processed_file_path)
                 self.logger.info(f"Dataset data and slices loaded from {processed_file_path}.")
                 self._check_descriptor_provenance(processed_file_path)
+                self.target_columns = self._load_target_columns(processed_file_path)
             except Exception as e:
                 self.logger.error(f"Error during manual load of {processed_file_path}: {e}")
                 raise DataProcessingError(
@@ -3801,6 +3814,24 @@ class miliaDataset(InMemoryDataset):
         )
         self.logger.info(f"Descriptor provenance saved to {sidecar}")
 
+    def _load_target_columns(self, processed_file_path: str) -> dict[str, tuple[str, ...]]:
+        """The dataset's target column names, read beside the processed file.
+
+        A file processed before the names were kept beside it holds them on every molecule
+        (``<attr>_property_names``): they are taken off the loaded store here, so no molecule
+        carries them and no reprocessing is needed (``target_columns``).
+        """
+        carried = detach_collated_target_names(self._data, self.slices)
+        stored = read_target_columns(Path(processed_file_path).parent)
+        if carried and stored is None:
+            self.logger.info(
+                f"{processed_file_path}: target column names taken off its molecules "
+                f"(processed before they were kept beside the file): {sorted(carried)}"
+            )
+        return combine_target_columns(
+            ("the processed file's molecules", carried), ("target_columns.json", stored or {})
+        )
+
     def _check_descriptor_provenance(self, processed_path: str | Path) -> None:
         """Warn when the loaded file's descriptors were computed another way than this MILIA's."""
         from milia_pipeline.descriptors.descriptor_calculator import descriptor_provenance
@@ -5537,6 +5568,12 @@ class miliaDataset(InMemoryDataset):
                     skipped_count += 1
                     continue
 
+                # The target column names are the dataset's: taken off the molecule before any
+                # transform, which would take a list as an edge or node attribute (target_columns)
+                absorb_target_names(
+                    pyg_data, self._processing_target_columns, f"Molecule {i} ({original_inchi})"
+                )
+
                 # Apply PyG Pre-transforms FIRST (ML/DL best practice)
                 if self.pre_transform is not None:
                     try:
@@ -7015,6 +7052,9 @@ class miliaDataset(InMemoryDataset):
                     try:
                         # InMemoryDataset.save layout, read back with weights_only=True
                         save_processed(data, slices, processed_path)
+                        # The target column names, once, beside the processed file
+                        self.target_columns = dict(self._processing_target_columns)
+                        write_target_columns(processed_path.parent, self.target_columns)
                         self.logger.info(f"Consolidated processed data saved to {processed_path}")
                         self.logger.info("Processing complete.")
 
@@ -7184,6 +7224,7 @@ class miliaDataset(InMemoryDataset):
         """
         try:
             self.logger.info("Starting miliaDataset processing (chunked mode)...")
+            self._processing_target_columns = {}
             if not self._processing_config.scalar_graph_targets:
                 self.logger.warning(
                     f"No scalar graph targets configured for {self._dataset_config.dataset_type} dataset"

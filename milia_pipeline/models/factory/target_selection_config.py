@@ -156,6 +156,11 @@ class TargetSelectionConfig(BaseModel):
     strict: bool = True
     raw_config: dict[str, Any] = Field(default_factory=dict)
 
+    # The dataset's target column names per attribute (``target_columns``: ``y`` → graph
+    # target names, ``node_y`` → per-atom ones), bound by data preparation; the dataset holds
+    # them, not its molecules (``milia_pipeline.datasets.target_columns``)
+    column_names: dict[str, tuple[str, ...]] = Field(default_factory=dict)
+
     # Resolved values (populated after resolution against dataset)
     resolved_indices: list[int] | None = None
     resolved_names: list[str] | None = None
@@ -481,7 +486,7 @@ class TargetSelectionConfig(BaseModel):
         Logic:
         1. Graph level: Y. Link prediction: EDGE_LABEL.
         2. Node level: NODE_Y; edge level: EDGE_Y, else EDGE_VALUE, when the data has it, or
-           when the data declares graph targets in Y (``y_property_names``)
+           when the dataset names graph target columns in Y (``column_names["y"]``)
         3. Otherwise (no declared node or edge targets, no graph targets): Y when it has one row
            per node (edge), PyG's convention for node labels in Y; else the level's attribute
 
@@ -501,8 +506,8 @@ class TargetSelectionConfig(BaseModel):
         # Node and edge targets come from the attribute the data declares for them, never from
         # a shape that happens to match: a molecule with as many atoms (or bonds) as it has
         # graph targets would otherwise have its graph targets read as per-atom (per-bond)
-        # targets. `y` serves a node or edge task only when the data declares no graph targets
-        # (no `y_property_names`: PyG's convention for node labels in `y`, e.g. Cora).
+        # targets. `y` serves a node or edge task only when the dataset names no graph target
+        # columns (PyG's convention for node labels in `y`, e.g. Cora).
         if data_sample is not None and level in (TargetLevel.NODE, TargetLevel.EDGE):
             declared = (
                 (TargetSource.NODE_Y,)
@@ -512,7 +517,7 @@ class TargetSelectionConfig(BaseModel):
             for source in declared:
                 if getattr(data_sample, source.value, None) is not None:
                     return source
-            if getattr(data_sample, "y_property_names", None):
+            if self.column_names.get("y"):
                 return declared[0]  # y holds graph targets; the preparer refuses a missing source
 
         # No data sample: the level's own attribute (y for graph targets)
@@ -615,10 +620,10 @@ class TargetSelectionConfig(BaseModel):
         if available_names is None:
             if self.strict:
                 raise ConfigurationError(
-                    message="Cannot use property-based selection: dataset has no property names (y_property_names)",
+                    message="Cannot use property-based selection: the dataset names no target columns",
                     config_key="target_selection.properties",
                     actual_value=str(self.properties),
-                    expected_value="Use 'indices' instead, or ensure dataset has y_property_names",
+                    expected_value="Use 'indices' instead, or a dataset that names its target columns",
                 )
             else:
                 logger.warning(

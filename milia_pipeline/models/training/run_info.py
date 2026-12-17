@@ -19,7 +19,7 @@ import json
 import logging
 import platform
 import subprocess
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -159,12 +159,15 @@ def _smiles_from_inchi(inchi: Any) -> str | None:
 
 
 def target_names_for(
-    selection: dict[str, Any] | None, sample: Any, task_type: str | None = None
+    selection: dict[str, Any] | None,
+    columns: Mapping[str, Sequence[str]] | None,
+    task_type: str | None = None,
 ) -> list[str] | None:
     """Names of the model's outputs, in order, or ``None`` when the run cannot tell.
 
-    The dataset stores the names of each target attribute's columns on each molecule
-    (``<attr>_property_names``: ``y`` for graph targets, ``node_y`` for per-atom targets). The
+    ``columns`` are the dataset's names of each target attribute's columns (``target_columns``:
+    ``y`` for graph targets, ``node_y`` for per-atom targets), as data preparation bound them to
+    the target selection; the dataset holds them, not its molecules. The
     targets come from the selection's ``resolved_source_attr``, else from the attribute training
     reads for the task's output level (graph: ``y``, node: ``node_y``); an edge-level task without
     a resolved source has no known names. A target selection (``TargetSelectionConfig.to_dict()``)
@@ -177,8 +180,8 @@ def target_names_for(
     )
     if source is None and not (selection or {}).get("resolved_names"):
         return None
-    available = getattr(sample, f"{source}_property_names", None) if source else None
-    available = list(available) if isinstance(available, list | tuple) and available else None
+    available = (columns or {}).get(source) if source else None
+    available = list(available) if available else None
     if not selection:
         return available
     if selection.get("resolved_names"):

@@ -1277,8 +1277,8 @@ def _target_source_columns(ts_config: Any, sample_data: Any) -> tuple[list[str] 
     The attribute is the one the selection resolved for its task (``resolved_source_attr``, set
     by ``resolve_for_task`` in the data preparation: ``edge_y`` for an edge regression, as the
     trainer reads it), else the configured ``target_source`` (``y`` for ``auto``); a model input
-    attribute is refused (``refuse_input_attribute_as_target``). Names come from
-    ``<attr>_property_names`` (``y_property_names``, ``node_y_property_names``).
+    attribute is refused (``refuse_input_attribute_as_target``). Names are the dataset's, bound
+    to the selection by data preparation (``column_names``: ``y``, ``node_y``).
 
     Returns:
         ``(names or None, column count or None when the attribute is absent)``.
@@ -1290,8 +1290,8 @@ def _target_source_columns(ts_config: Any, sample_data: Any) -> tuple[list[str] 
         "y" if source == "auto" else source
     )
     refuse_input_attribute_as_target(source_attr)
-    names = getattr(sample_data, f"{source_attr}_property_names", None)
-    available_names = list(names) if isinstance(names, (list, tuple)) and names else None
+    names = (getattr(ts_config, "column_names", None) or {}).get(source_attr)
+    available_names = list(names) if names else None
     tensor = getattr(sample_data, source_attr, None)
     total_count = None
     if isinstance(tensor, torch.Tensor) and tensor.dim() > 0:
