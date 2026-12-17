@@ -255,6 +255,24 @@ class ModelCapabilities:
             tuple(task for task in _TASKS[key] if refusal_reason(self, task) is None),
         )
 
+    def __getstate__(self) -> dict[str, object]:
+        """The state ``copy`` and ``pickle`` carry: ``refusals`` as a plain dict.
+
+        ``refusals`` is kept as a read-only ``MappingProxyType`` view, which cannot be copied or
+        pickled. A model carrying these capabilities must stay deep-copyable (``AveragedModel`` for
+        SWA and EMA, distillation's student), so its state travels as a dict and the read-only
+        view is restored on arrival.
+        """
+        state = dict(self.__dict__)
+        state["refusals"] = dict(self.refusals)
+        return state
+
+    def __setstate__(self, state: dict[str, object]) -> None:
+        state = dict(state)
+        state["refusals"] = MappingProxyType(dict(state["refusals"]))
+        # A frozen dataclass: the restored state is written past the frozen ``__setattr__``
+        self.__dict__.update(state)
+
     @property
     def primary(self) -> OutputSpec:
         """The output MILIA trains on and predicts."""

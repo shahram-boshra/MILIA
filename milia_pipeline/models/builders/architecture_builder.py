@@ -734,26 +734,29 @@ class CustomArchitecture(nn.Module):
         self.name = name
         self.layer_configs = layers
         self.residual_connections = residual_connections
-        self.registry = registry
 
-        # Build layers
-        self._build_layers()
+        # Build layers. Each layer's metadata is resolved here, once, and kept with the layer: the
+        # module holds no reference to the process-wide layer registry (whose lock cannot be
+        # copied), so a built architecture stays deep-copyable.
+        self._build_layers(registry)
 
         # Projection layers will be created dynamically on first forward pass
         # This is truly dynamic - no assumptions about channels
         self.projections = nn.ModuleDict()
         self._projections_initialized = False
 
-    def _build_layers(self):
-        """Build all layers from configurations."""
+    def _build_layers(self, registry: LayerRegistry) -> None:
+        """Build all layers from configurations, with each layer's metadata."""
         self.layers_list = nn.ModuleList()
+        self.layer_metadata: list = []
 
         for layer_config in self.layer_configs:
             # Get layer class
-            layer_class = self.registry.get_layer(layer_config.type)
+            layer_class = registry.get_layer(layer_config.type)
 
-            # Get metadata for better error messages
-            metadata = self.registry.get_layer_metadata(layer_config.type)
+            # Metadata decides how forward calls the layer, and names it in errors
+            metadata = registry.get_layer_metadata(layer_config.type)
+            self.layer_metadata.append(metadata)
 
             # Instantiate layer
             try:
@@ -855,11 +858,9 @@ class CustomArchitecture(nn.Module):
 
         # Forward through layers
         current = x
-        for i, (layer, config) in enumerate(
-            zip(self.layers_list, self.layer_configs, strict=False)
+        for i, (layer, config, metadata) in enumerate(
+            zip(self.layers_list, self.layer_configs, self.layer_metadata, strict=True)
         ):
-            metadata = self.registry.get_layer_metadata(config.type)
-
             # Apply layer based on its requirements
             try:
                 # Handle functional layers (pooling, aggregation, etc.) - pass all available arguments

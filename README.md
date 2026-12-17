@@ -365,6 +365,10 @@ Every artifact MILIA produces lands under `working_root_dir`. With the example v
 
 Input paths (`--model-path`, `--test-path`) are looked up first as given, relative to the current directory, then under `working_root_dir`; `--model-path` is also looked up by file name in `{working_root_dir}/checkpoints/`. So `--test-path test_data/molecules.csv` reads the bundled sample from the checkout (or `/app` in the Docker image), and `--model-path ./checkpoints/best.pt` finds the trained checkpoint from any directory. A path that is not found lists every location checked. Output paths such as `--preds-path` are always written under `working_root_dir`.
 
+### Saving and copying a model
+
+A checkpoint (`best.pt`, `epoch=*.pt`) holds the model's state dict with the recipe MILIA rebuilds the model from (model name, hyperparameters and task), and is read back with `--predict`, `Predictor.from_checkpoint` or `ModelLoader`. Saving a whole model object with `pickle` or `torch.save(model)` is not supported: prediction heads and some encoders are classes MILIA creates while it builds the model, which a pickle cannot find again when it is loaded. PyTorch recommends saving the state dict for the same reason (a pickled model is bound to the exact classes and module layout it was saved with). A built model can be copied in memory with `copy.deepcopy`, as `torch.optim.swa_utils.AveragedModel` does for SWA and EMA.
+
 ### Serving a trained model
 
 A trained checkpoint becomes a self-contained serving image. The `aws`, `gcp`, `azure` and `container` deployment targets write a package (`model.pt`; `deployment.json` with its SHA-256, the model's signature, an input example, its validation and test metrics and its lineage; and `MODEL_CARD.md`, the same for people) and a `Dockerfile` built on the published MILIA image, which carries the `serve` extra (FastAPI, Uvicorn):

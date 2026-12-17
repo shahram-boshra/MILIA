@@ -545,6 +545,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A built model can be deep-copied again (`copy.deepcopy`, as `torch.optim.swa_utils.AveragedModel` does for SWA
+  and EMA, and distillation for its student). Since task refusals were added, `ModelCapabilities` kept them as a
+  read-only `MappingProxyType`, which cannot be copied or pickled, so copying any model built by the factory failed
+  with `cannot pickle 'mappingproxy' object`; the capabilities now copy and pickle with the view restored. A custom
+  architecture kept a reference to the process-wide layer registry (`cannot pickle '_thread.RLock' object`); it now
+  resolves each layer's metadata when it is built. Saving a whole model with `pickle` or `torch.save(model)` is not
+  supported: MILIA saves the state dict with the recipe to rebuild the model (see the README, "Saving and copying a
+  model").
+
 - A model is offered only the tasks it can serve. Layers, decoders, label-propagation and embedding models in PyG's
   registry (InnerProductDecoder, LabelPropagation, CorrectAndSmooth, MaskLabel, SignedGCN, LPFormer, GPSE,
   GPSENodeEncoder, DeepGCNLayer, JumpingKnowledge, HeteroJumpingKnowledge, GroupAddRev, MetaLayer, LINKX, LightGCN,

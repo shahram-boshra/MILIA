@@ -8,6 +8,11 @@ model's outputs fails here instead of producing wrong rows in training.
 
 from __future__ import annotations
 
+import copy
+import dataclasses
+import pickle
+from types import MappingProxyType
+
 import pytest
 import torch
 import torch.nn as nn
@@ -262,3 +267,24 @@ def test_factory_rejects_a_task_the_model_cannot_serve(molecules):
             task_type="node_classification",
             sample_data=molecules[0],
         )
+
+
+@pytest.mark.parametrize(
+    "duplicate",
+    [copy.copy, copy.deepcopy, lambda value: pickle.loads(pickle.dumps(value))],
+    ids=["copy", "deepcopy", "pickle"],
+)
+def test_capabilities_copy_and_pickle_with_their_refusals_read_only(duplicate):
+    """``AveragedModel`` (SWA, EMA) and distillation deep-copy a model and its capabilities."""
+    capabilities = ModelCapabilities(
+        outputs=(GRAPH_PROPERTY,), refusals={"graph_classification": "outputs one value"}
+    )
+    twin = duplicate(capabilities)
+    assert twin == capabilities
+    assert supported_tasks(twin) == supported_tasks(capabilities)
+    assert isinstance(twin.refusals, MappingProxyType)
+    assert dict(twin.refusals) == {"graph_classification": "outputs one value"}
+    with pytest.raises(TypeError):
+        twin.refusals["graph_regression"] = "added"
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        twin.head = "pool"
