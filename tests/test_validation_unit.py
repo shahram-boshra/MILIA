@@ -891,18 +891,16 @@ class TestValidateTaskCompatibility:
         assert "global_max_pool" in warning_text
 
     def test_unknown_task_type_no_errors(self):
-        """Test that unknown task types don't cause errors."""
-        validator = ArchitectureValidator()
+        """An unknown task type is refused, naming the known ones (models/task_spec.py)."""
+        from milia_pipeline.models.task_spec import UnknownTaskError
 
+        validator = ArchitectureValidator()
         layers = [
             LayerConfig(type="GCNConv", out_channels=64),
             LayerConfig(type="Linear", params={"out_features": 1}),
         ]
-
-        result = validator.validate_task_compatibility(layers=layers, task_type="some_unknown_task")
-
-        # Should not raise errors for unknown task types
-        assert isinstance(result, dict)
+        with pytest.raises(UnknownTaskError, match="some_unknown_task"):
+            validator.validate_task_compatibility(layers=layers, task_type="some_unknown_task")
 
     def test_case_insensitive_task_type(self):
         """Test that task type checking is case-insensitive."""

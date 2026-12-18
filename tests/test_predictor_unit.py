@@ -52,6 +52,7 @@ from milia_pipeline.models.post_training.inference.predictor import (
     Predictor,
     predict,
 )
+from milia_pipeline.models.task_spec import UnknownTaskError
 
 # =============================================================================
 # TEST FIXTURES
@@ -816,7 +817,7 @@ class TestPredictorPostprocess:
             model=mock_model,
             working_root_dir=working_root_dir,
             device=cpu_device,
-            task_type="classification",
+            task_type="graph_classification",
         )
 
         result = predictor._postprocess(output, simple_pyg_data)
@@ -827,36 +828,34 @@ class TestPredictorPostprocess:
     def test_postprocess_no_argmax_for_1d_classification_output(
         self, mock_model, simple_pyg_data, cpu_device, working_root_dir
     ):
-        """Test _postprocess does not apply argmax if output is 1D."""
-        output = torch.tensor([0.5, 0.3, 0.7])  # 1D tensor
+        """A binary task's one logit per row gives its label (probability 0.5 or more: 1)."""
+        output = torch.tensor([0.5, -0.3, 0.7])  # 1D logits
         predictor = Predictor(
             model=mock_model,
             working_root_dir=working_root_dir,
             device=cpu_device,
-            task_type="classification",
+            task_type="link_prediction",
         )
 
         result = predictor._postprocess(output, simple_pyg_data)
 
-        # Should remain unchanged since dim() is 1
-        assert torch.equal(result, output)
+        assert torch.equal(result, torch.tensor([1, 0, 1]))
 
     def test_postprocess_no_argmax_for_single_class(
         self, mock_model, simple_pyg_data, cpu_device, working_root_dir
     ):
-        """Test _postprocess does not apply argmax if only 1 class output."""
+        """A classifier with one class predicts that class for every row."""
         output = torch.tensor([[0.5], [0.3]])  # Only 1 output per sample
         predictor = Predictor(
             model=mock_model,
             working_root_dir=working_root_dir,
             device=cpu_device,
-            task_type="classification",
+            task_type="graph_classification",
         )
 
         result = predictor._postprocess(output, simple_pyg_data)
 
-        # Should remain unchanged since size(-1) is 1
-        assert torch.equal(result, output)
+        assert torch.equal(result, torch.tensor([0, 0]))
 
     def test_postprocess_case_insensitive_classification(
         self, mock_model, simple_pyg_data, cpu_device, working_root_dir
@@ -864,7 +863,7 @@ class TestPredictorPostprocess:
         """Test _postprocess handles different cases of 'classification'."""
         output = torch.tensor([[0.1, 0.9]])
 
-        for task_type in ["Classification", "CLASSIFICATION", "Graph_Classification"]:
+        for task_type in ["GRAPH_CLASSIFICATION", "Graph_Classification", "node_classification"]:
             predictor = Predictor(
                 model=mock_model,
                 working_root_dir=working_root_dir,
@@ -1347,13 +1346,10 @@ class TestClassificationTaskTypes:
     @pytest.mark.parametrize(
         "task_type",
         [
-            "classification",
             "graph_classification",
             "node_classification",
             "edge_classification",
-            "Classification",
             "GRAPH_CLASSIFICATION",
-            "multi_class_classification",
         ],
     )
     def test_various_classification_task_types(
@@ -1379,9 +1375,23 @@ class TestClassificationTaskTypes:
         assert result.dtype == torch.int64
 
     @pytest.mark.parametrize(
+        "task_type", ["classification", "regression", "multi_class_classification"]
+    )
+    def test_a_task_type_no_specification_declares_is_refused(
+        self, mock_model, cpu_device, working_root_dir, task_type
+    ):
+        """No task-name guess: an unknown task type is refused (models/task_spec.py)."""
+        with pytest.raises(UnknownTaskError, match=task_type):
+            Predictor(
+                model=mock_model,
+                working_root_dir=working_root_dir,
+                device=cpu_device,
+                task_type=task_type,
+            )
+
+    @pytest.mark.parametrize(
         "task_type",
         [
-            "regression",
             "graph_regression",
             "node_regression",
             "edge_regression",

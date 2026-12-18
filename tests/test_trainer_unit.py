@@ -59,6 +59,7 @@ from milia_pipeline.models.capabilities import (
     attach_capabilities,
 )
 from milia_pipeline.models.factory.model_factory import EdgeLevelModelWrapper
+from milia_pipeline.models.task_spec import UnknownTaskError
 from milia_pipeline.models.training.trainer import (
     CheckpointError,
     Trainer,
@@ -4025,23 +4026,20 @@ class TestTargetHandling:
         assert target.dtype == torch.float32
 
     def test_get_target_edge_regression_with_edge_value(
-        self,
-        mock_model,
-        mock_train_loader,
-        mock_optimizer,
-        mock_model_info_edge_regression,
-        mock_pyg_batch_edge_regression,
+        self, mock_model, mock_train_loader, mock_optimizer, mock_model_info_edge_regression
     ):
-        """Test _get_target returns edge_value for edge_regression."""
+        """edge_regression reads edge_y, its specification's target: edge_value is not taken."""
         trainer = Trainer(
             model=mock_model,
             train_loader=mock_train_loader,
             optimizer=mock_optimizer,
             model_info=mock_model_info_edge_regression,
         )
-        target = trainer._get_target(mock_pyg_batch_edge_regression)
-        assert target is not None
-        assert target.shape[0] == 40
+        batch = Mock(spec=Batch)
+        batch.edge_y = None
+        batch.edge_value = torch.randn(10, 1)
+        with pytest.raises(TrainingError, match="edge_y"):
+            trainer._get_target(batch)
 
     def test_get_target_graph_regression(
         self,
@@ -4447,24 +4445,18 @@ class TestEdgeClassificationTargetHandling:
     def test_get_target_edge_classification_with_edge_label_fallback(
         self, mock_model, mock_train_loader, mock_optimizer
     ):
-        """Test _get_target falls back to edge_label for edge_classification."""
-        model_info = {
-            "task_type": "edge_classification",
-            "is_classification": True,
-            "uses_edge_features": False,
-        }
+        """edge_classification reads edge_y only: an edge_label is not taken in its place."""
         trainer = Trainer(
             model=mock_model,
             train_loader=mock_train_loader,
             optimizer=mock_optimizer,
-            model_info=model_info,
+            model_info={"task_type": "edge_classification", "is_classification": True},
         )
         batch = Mock(spec=Batch)
         batch.edge_y = None
-        batch.edge_label = torch.tensor([0, 1, 1, 0])
-        batch.y = torch.randn(2, 1)
-        target = trainer._get_target(batch)
-        assert target.dtype == torch.int64
+        batch.edge_label = torch.tensor([0, 1, 2])
+        with pytest.raises(TrainingError, match="edge_y"):
+            trainer._get_target(batch)
 
     def test_get_target_edge_classification_multidim_edge_y_squeezed(
         self, mock_model, mock_train_loader, mock_optimizer
@@ -4528,28 +4520,26 @@ class TestTaskTypeEdgeCases:
     def test_is_edge_level_task_future_proof_prefix(
         self, mock_model, mock_train_loader, mock_optimizer
     ):
-        """Test _is_edge_level_task future-proof prefix matching (edge_*)."""
-        model_info = {"task_type": "edge_some_future_task"}
-        trainer = Trainer(
-            model=mock_model,
-            train_loader=mock_train_loader,
-            optimizer=mock_optimizer,
-            model_info=model_info,
-        )
-        assert trainer._is_edge_level_task() is True
+        """A task type no specification declares is refused at construction (no prefix guess)."""
+        with pytest.raises(UnknownTaskError, match="edge_some_future_task"):
+            Trainer(
+                model=mock_model,
+                train_loader=mock_train_loader,
+                optimizer=mock_optimizer,
+                model_info={"task_type": "edge_some_future_task"},
+            )
 
     def test_is_edge_level_task_link_future_proof_prefix(
         self, mock_model, mock_train_loader, mock_optimizer
     ):
-        """Test _is_edge_level_task future-proof prefix matching (link_*)."""
-        model_info = {"task_type": "link_new_task"}
-        trainer = Trainer(
-            model=mock_model,
-            train_loader=mock_train_loader,
-            optimizer=mock_optimizer,
-            model_info=model_info,
-        )
-        assert trainer._is_edge_level_task() is True
+        """A task type no specification declares is refused at construction (no prefix guess)."""
+        with pytest.raises(UnknownTaskError, match="link_new_task"):
+            Trainer(
+                model=mock_model,
+                train_loader=mock_train_loader,
+                optimizer=mock_optimizer,
+                model_info={"task_type": "link_new_task"},
+            )
 
     def test_is_edge_level_task_none(self, mock_model, mock_train_loader, mock_optimizer):
         """Test _is_edge_level_task returns False when task_type is None."""
@@ -4573,15 +4563,14 @@ class TestTaskTypeEdgeCases:
     def test_is_graph_level_task_future_proof_prefix(
         self, mock_model, mock_train_loader, mock_optimizer
     ):
-        """Test _is_graph_level_task future-proof prefix matching (graph_*)."""
-        model_info = {"task_type": "graph_some_future_task"}
-        trainer = Trainer(
-            model=mock_model,
-            train_loader=mock_train_loader,
-            optimizer=mock_optimizer,
-            model_info=model_info,
-        )
-        assert trainer._is_graph_level_task() is True
+        """A task type no specification declares is refused at construction (no prefix guess)."""
+        with pytest.raises(UnknownTaskError, match="graph_some_future_task"):
+            Trainer(
+                model=mock_model,
+                train_loader=mock_train_loader,
+                optimizer=mock_optimizer,
+                model_info={"task_type": "graph_some_future_task"},
+            )
 
     def test_is_graph_level_task_node_task_returns_false(
         self, mock_model, mock_train_loader, mock_optimizer
@@ -5293,7 +5282,7 @@ class TestGetTargetFallbacks:
     def test_get_target_link_prediction_no_edge_label_falls_back(
         self, mock_model, mock_train_loader, mock_optimizer, mock_model_info_link_prediction
     ):
-        """Test link_prediction falls back to batch.y when no edge_label."""
+        """link_prediction without edge_label is refused (batch.y is not taken in its place)."""
         trainer = Trainer(
             model=mock_model,
             train_loader=mock_train_loader,
@@ -5303,8 +5292,8 @@ class TestGetTargetFallbacks:
         batch = Mock(spec=Batch)
         batch.edge_label = None
         batch.y = torch.randn(4, 1)
-        target = trainer._get_target(batch)
-        assert torch.equal(target, batch.y)
+        with pytest.raises(TrainingError, match="edge_label"):
+            trainer._get_target(batch)
 
     def test_get_target_edge_regression_edge_y_fallback(
         self, mock_model, mock_train_loader, mock_optimizer, mock_model_info_edge_regression
@@ -5326,7 +5315,7 @@ class TestGetTargetFallbacks:
     def test_get_target_edge_regression_no_edge_targets_falls_back(
         self, mock_model, mock_train_loader, mock_optimizer, mock_model_info_edge_regression
     ):
-        """Test edge_regression falls back to batch.y when no edge targets."""
+        """edge_regression without edge_y is refused (batch.y is not taken in its place)."""
         trainer = Trainer(
             model=mock_model,
             train_loader=mock_train_loader,
@@ -5337,45 +5326,32 @@ class TestGetTargetFallbacks:
         batch.edge_value = None
         batch.edge_y = None
         batch.y = torch.randn(4, 1)
-        target = trainer._get_target(batch)
-        assert torch.equal(target, batch.y)
+        with pytest.raises(TrainingError, match="edge_y"):
+            trainer._get_target(batch)
 
     def test_get_target_unknown_edge_task_edge_label_fallback(
         self, mock_model, mock_train_loader, mock_optimizer
     ):
-        """Test unknown edge-level task falls back to edge_label."""
-        model_info = {"task_type": "edge_future_task"}
-        trainer = Trainer(
-            model=mock_model,
-            train_loader=mock_train_loader,
-            optimizer=mock_optimizer,
-            model_info=model_info,
-        )
-        batch = Mock(spec=Batch)
-        batch.edge_label = torch.tensor([1.0, 0.0, 1.0])
-        batch.edge_value = None
-        batch.y = torch.randn(2, 1)
-        target = trainer._get_target(batch)
-        assert target.dtype == torch.float32
-        assert target.shape == (3,)
+        """A task type no specification declares is refused at construction (no prefix guess)."""
+        with pytest.raises(UnknownTaskError, match="edge_future_task"):
+            Trainer(
+                model=mock_model,
+                train_loader=mock_train_loader,
+                optimizer=mock_optimizer,
+                model_info={"task_type": "edge_future_task"},
+            )
 
     def test_get_target_unknown_edge_task_edge_value_fallback(
         self, mock_model, mock_train_loader, mock_optimizer
     ):
-        """Test unknown edge-level task falls back to edge_value."""
-        model_info = {"task_type": "edge_something_new"}
-        trainer = Trainer(
-            model=mock_model,
-            train_loader=mock_train_loader,
-            optimizer=mock_optimizer,
-            model_info=model_info,
-        )
-        batch = Mock(spec=Batch)
-        batch.edge_label = None
-        batch.edge_value = torch.randn(10)
-        batch.y = torch.randn(2, 1)
-        target = trainer._get_target(batch)
-        assert torch.equal(target, batch.edge_value)
+        """A task type no specification declares is refused at construction (no prefix guess)."""
+        with pytest.raises(UnknownTaskError, match="edge_something_new"):
+            Trainer(
+                model=mock_model,
+                train_loader=mock_train_loader,
+                optimizer=mock_optimizer,
+                model_info={"task_type": "edge_something_new"},
+            )
 
 
 if __name__ == "__main__":

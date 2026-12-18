@@ -7,10 +7,8 @@ import torch
 from torch_geometric.data import Batch, Data
 
 from milia_pipeline.exceptions import DataCompatibilityError
-from milia_pipeline.models.factory.model_factory import (
-    ModelFactory,
-    _edge_regression_target_width,
-)
+from milia_pipeline.models.factory.model_factory import ModelFactory
+from milia_pipeline.models.output_width import task_output_width
 
 NUM_NODES = 5
 EDGE_INDEX = torch.tensor([[0, 1, 2, 3, 4], [1, 2, 3, 4, 0]])
@@ -29,22 +27,28 @@ def _data(**edge_fields) -> Data:
 @pytest.mark.parametrize(
     ("fields", "width"),
     [
-        # edge_y first: data preparation writes the selected edge targets there
+        # edge_y: data preparation writes the selected edge targets there (an edge_value the
+        # data may also carry is not a target of the task's specification)
         ({"edge_value": torch.randn(NUM_EDGES, 2), "edge_y": torch.randn(NUM_EDGES, 1)}, 1),
-        ({"edge_value": torch.randn(NUM_EDGES, 2)}, 2),
         ({"edge_y": torch.randn(NUM_EDGES, 1)}, 1),
+        ({"edge_y": torch.randn(NUM_EDGES, 3)}, 3),
         ({"edge_y": torch.randn(NUM_EDGES)}, 1),
-        ({}, None),  # an input (edge_attr) is never a target: no width
     ],
-    ids=["edge_y-first", "edge_value", "edge_y", "edge_y-1d", "no-edge-target"],
+    ids=["edge_y-not-edge_value", "edge_y", "edge_y-3", "edge_y-1d"],
 )
 def test_edge_regression_width_follows_the_trainer_target(fields, width):
-    assert _edge_regression_target_width(_data(**fields)) == width
+    assert task_output_width("edge_regression", _data(**fields)) == width
 
 
-def test_edge_regression_width_without_an_edge_target():
-    assert _edge_regression_target_width(None) is None
-    assert _edge_regression_target_width(Data(x=torch.randn(3, 4))) is None
+@pytest.mark.parametrize(
+    "data",
+    [None, Data(x=torch.randn(3, 4)), _data(edge_value=torch.randn(NUM_EDGES, 2)), _data()],
+    ids=["no-sample", "no-edges", "edge_value-only", "no-edge-target"],
+)
+def test_edge_regression_width_without_an_edge_target(data):
+    # An input (edge_attr) or another attribute is never a target: no width, refused
+    with pytest.raises(DataCompatibilityError, match="edge_y"):
+        task_output_width("edge_regression", data)
 
 
 def _ensemble() -> dict:

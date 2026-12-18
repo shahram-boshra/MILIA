@@ -27,6 +27,7 @@ from torch_geometric.data import Data
 
 # Import exceptions
 from milia_pipeline.exceptions import ModelError
+from milia_pipeline.models.task_spec import task_spec
 
 # Import layer registry
 from .layer_registry import (
@@ -557,7 +558,7 @@ class ArchitectureBuilder:
                     )
 
         # Check task-specific requirements
-        if "graph" in self.task_type:
+        if task_spec(self.task_type).level == "graph":
             # Graph-level tasks need pooling
             has_pooling = any(
                 self.registry.get_layer_metadata(layer.type).category == LayerCategory.POOLING

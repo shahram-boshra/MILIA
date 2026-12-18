@@ -153,6 +153,7 @@ from milia_pipeline.models._deprecations import (
     training_key_deprecation,
     warn_deprecated,
 )
+from milia_pipeline.models.task_spec import TASK_SPECS
 from milia_pipeline.path_resolution import InputPathNotFoundError, resolve_input_path
 
 # Validation system
@@ -1326,15 +1327,8 @@ class CLIManager:
             "--task-type",
             type=str,
             default=None,
-            choices=[
-                "graph_regression",
-                "graph_classification",
-                "node_regression",
-                "node_classification",
-                "link_prediction",
-                "edge_regression",
-                "edge_classification",
-            ],
+            # The specified task types (models/task_spec.py)
+            choices=list(TASK_SPECS),
             help="Task type (overrides configs/ models.selection.task_type)",
         )
 

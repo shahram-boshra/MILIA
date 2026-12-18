@@ -162,7 +162,6 @@ def test_from_checkpoint_reads_the_recorded_target_names(tmp_path):
         "graph_classification",
         "Graph_Regression",
         "node_regression",
-        "node_embedding",
         "edge_regression",
         "edge_classification",
         "link_prediction",

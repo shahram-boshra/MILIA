@@ -21,9 +21,9 @@ import torch
 import torch.nn as nn
 
 from milia_pipeline.exceptions import CheckpointError
+from milia_pipeline.models.task_spec import task_names
 
 from ...call_plan import CallPlan, call_plan, follow_edge_feature_record
-from ...capabilities import REGRESSION_TASKS
 from ...factory.model_factory import get_factory
 from ...prediction_head import as_trained_head, unheaded_networks
 from ..checkpoint.checkpoint_manager import CheckpointManager
@@ -61,9 +61,9 @@ def _as_trained_readout(
     return result
 
 
-# Tasks whose loss needs outputs of either sign and any size: regression, and link prediction
-# (its dot-product decoder scores every pair of log-probability embeddings at P >= 0.5)
-_UNBOUNDED_OUTPUT_TASKS = (*REGRESSION_TASKS, "link_prediction")
+# Tasks whose loss needs outputs of either sign and any size: regression, and binary tasks (link
+# prediction's dot-product decoder scores every pair of log-probability embeddings at P >= 0.5)
+_UNBOUNDED_OUTPUT_TASKS = (*task_names(kind="regression"), *task_names(kind="binary"))
 
 
 def _warn_bounded_output(model: nn.Module, model_name: str, task_type: str) -> None:

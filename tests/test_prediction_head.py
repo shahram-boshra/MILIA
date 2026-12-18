@@ -248,7 +248,6 @@ _FACTORY_CASES = [
     (name, task)
     for name in sorted(_REASON)
     for task in sorted(ModelFactory().registry.get_metadata(name).supported_tasks)
-    if task != "node_embedding"
 ]
 
 

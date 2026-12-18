@@ -12,7 +12,7 @@ Version: 1.1.0
 """
 
 import ast
-import contextlib
+import copy
 import functools
 import inspect
 import logging
@@ -51,7 +51,7 @@ from ..build_inputs import (
 )
 from ..call_plan import CallPlan, attach_call_plan, call_plan, combined_inputs
 from ..capabilities import (
-    REGRESSION_TASKS,
+    HEAD_TASK_WIDTH,
     attach_capabilities,
     get_model_capabilities,
     refusal_reason,
@@ -62,6 +62,7 @@ from ..output_width import (
     output_width,
     record_output_width,
     resolve_output_width,
+    task_output_width,
 )
 from ..prediction_head import (
     HEAD_KEY,
@@ -85,6 +86,7 @@ from ..registry.pyg_introspector import (
     conv_kwargs,
     validate_params_against_signature,
 )
+from ..task_spec import TASK_SPECS, task_spec
 
 # Import builders module (conditional for backward compatibility)
 try:
@@ -95,15 +97,6 @@ except ImportError:
     _BUILDERS_AVAILABLE = False
     logger_temp = logging.getLogger(__name__)
     logger_temp.debug("Builders module not available, custom/ensemble models not supported")
-
-# Import pyg_integration utilities (conditional for backward compatibility)
-try:
-    from ..utils.pyg_integration import infer_out_channels
-
-    _PYG_INTEGRATION_AVAILABLE = True
-except ImportError:
-    infer_out_channels = None
-    _PYG_INTEGRATION_AVAILABLE = False
 
 
 logger = logging.getLogger(__name__)
@@ -361,11 +354,11 @@ class GraphLevelModelWrapper(torch.nn.Module):
         Determine if current task is graph-level.
 
         Returns:
-            True if task_type starts with 'graph_' (case-insensitive)
+            True if the task's specification is graph-level
         """
         if self.task_type is None:
             return False
-        return self.task_type.lower().startswith("graph_")
+        return task_spec(self.task_type).level == "graph"
 
     def _apply_global_pooling(
         self,
@@ -516,27 +509,6 @@ class GraphLevelModelWrapper(torch.nn.Module):
 # =============================================================================
 
 
-def _edge_regression_target_width(sample_data: Data | None) -> int | None:
-    """
-    The number of edge regression targets in ``sample_data``: one output per target.
-
-    Mirrors the trainer (``Trainer._get_target``: ``edge_y``, which ``prepare_data_for_task``
-    creates from the selected columns of the edge targets, else ``edge_value``). An input
-    (``edge_attr``) is never a target, so its width is never the output width.
-
-    Returns:
-        The last dimension of the target (``1`` for a 1-D target), or ``None`` if
-        ``sample_data`` has no edge target.
-    """
-    if sample_data is None:
-        return None
-    for attribute in ("edge_y", "edge_value"):
-        target = getattr(sample_data, attribute, None)
-        if isinstance(target, torch.Tensor):
-            return int(target.size(-1)) if target.dim() >= 2 else 1
-    return None
-
-
 def _class_count(hyperparameters: dict[str, Any], task_type: str) -> int | None:
     """The width of a classification output: the number of classes.
 
@@ -546,7 +518,7 @@ def _class_count(hyperparameters: dict[str, Any], task_type: str) -> int | None:
     edge decoder turns into class logits: its ``out_channels`` is the embedding width, and the
     class count is ``num_classes`` only.
     """
-    if task_type.lower() == "edge_classification":
+    if task_spec(task_type).decodes_pairs:
         return hyperparameters.get("num_classes")
     return hyperparameters.get("out_channels") or hyperparameters.get("num_classes")
 
@@ -710,12 +682,9 @@ class EdgeLevelModelWrapper(torch.nn.Module):
         """Check if we need an MLP decoder for multi-dimensional output."""
         if self.task_type is None:
             return False
-        task_lower = self.task_type.lower()
-        # edge_regression with multi-dimensional output needs MLP
-        if task_lower == "edge_regression" and self.edge_out_channels is not None:
-            return True
-        # edge_classification needs MLP to output class logits
-        if task_lower == "edge_classification" and self.edge_out_channels is not None:
+        # Edge regression and classification output their width (values, class logits) through
+        # an MLP; link prediction scores a pair with one logit
+        if not task_spec(self.task_type).is_binary and self.edge_out_channels is not None:
             return True
         # Use MLP for specific decoder methods
         return self.decoder_method in ["concat_mlp", "hadamard_mlp"]
@@ -751,12 +720,7 @@ class EdgeLevelModelWrapper(torch.nn.Module):
         """
         if self.task_type is None:
             return False
-        task_lower = self.task_type.lower()
-        return (
-            task_lower in ["link_prediction", "edge_regression"]
-            or task_lower.startswith("link_")
-            or task_lower.startswith("edge_")
-        )
+        return task_spec(self.task_type).decodes_pairs
 
     def _decode_edges(self, z: torch.Tensor, edge_index: torch.Tensor) -> torch.Tensor:
         """
@@ -923,35 +887,31 @@ def _edge_level_wrapper(
 ) -> EdgeLevelModelWrapper:
     """The edge decoder over ``model``'s node embeddings, for a single model and an ensemble.
 
-    - output width: edge regression one per edge target (``edge_out_channels``, injected for a
-      target selection or recorded, else the target's width), edge classification the class
-      count (``num_classes``), link prediction one score per pair;
+    - output width: the task's (``output_width.task_output_width``): edge regression one per
+      edge target column (``edge_out_channels`` when configured or recorded), edge
+      classification the class count (``num_classes``), link prediction one score per pair;
     - decoder: ``decoder_method`` if set, else an MLP over the Hadamard product of the two
       embeddings for edge regression and classification, a dot product for link prediction;
     - input width: ``embedding_channels`` recorded, else measured on ``sample_data`` with the
       inputs its call plan names, as the ``Trainer`` passes them.
 
     Raises:
-        DataCompatibilityError: an edge regression without edge targets, or an edge
-            classification without a class count.
+        DataCompatibilityError: an edge regression without edge targets or a configured width,
+            or an edge classification without a class count.
+        ModelValidationError: a configured width that differs from the data's.
     """
-    task = task_type.lower()
+    # The decoder's width (output_width.task_output_width): one logit for link prediction, the
+    # class count for edge classification, the edge target columns for edge regression
+    spec = task_spec(task_type)
     edge_out_channels = None
-    if task == "edge_regression":
-        edge_out_channels = hyperparameters.get(
-            "edge_out_channels"
-        ) or _edge_regression_target_width(sample_data)
-        if edge_out_channels is None:
-            raise DataCompatibilityError(
-                "edge_regression: no edge target (edge_y or edge_value) to size the output"
-            )
-    elif task == "edge_classification":
-        edge_out_channels = _class_count(hyperparameters, task_type)
-        if edge_out_channels is None:
-            raise DataCompatibilityError(
-                "edge_classification: no class count (num_classes); the data preparation "
-                "provides it"
-            )
+    if not spec.is_binary:
+        key = "edge_out_channels" if spec.is_regression else "num_classes"
+        edge_out_channels = task_output_width(
+            task_type,
+            sample_data,
+            classes=hyperparameters.get("num_classes") if spec.is_classification else None,
+            configured=hyperparameters.get(key),
+        )
     decoder_method = hyperparameters.get("decoder_method") or (
         "dot_product" if edge_out_channels is None else "hadamard_mlp"
     )
@@ -1401,9 +1361,12 @@ class ModelFactory:
                     model_name="custom",
                 )
 
-            return _planned(
-                self._create_custom_model(hyperparameters, task_type, sample_data, device)
-            )
+            model = self._create_custom_model(hyperparameters, task_type, sample_data, device)
+            # An edge task's architecture outputs node embeddings: the pair decoder, as for a
+            # registry model
+            if task_spec(task_type).decodes_pairs and not _skip_wrapper:
+                model = _edge_level_wrapper(model, task_type, dict(hyperparameters), sample_data)
+            return _planned(model)
 
         # =====================================================================
         # PHASE 7: HANDLE ENSEMBLE MODELS
@@ -1545,8 +1508,12 @@ class ModelFactory:
         capabilities = get_model_capabilities(model_class, processed_params)
         try:
             head = head_for(capabilities, hyperparameters, name)
+            # A task-width head is added after the build, from the measured width (below)
+            declared_head = head if head not in (None, HEAD_TASK_WIDTH) else None
             build_params = (
-                headed_parameters(processed_params, name) if head is not None else processed_params
+                headed_parameters(processed_params, name)
+                if declared_head is not None
+                else processed_params
             )
         except ValueError as e:
             raise ModelInstantiationError(str(e), model_name=name) from e
@@ -1561,7 +1528,7 @@ class ModelFactory:
                 hyperparameters=build_params,
             ) from e
 
-        if head is not None:
+        if declared_head is not None:
             attach_prediction_head(
                 model, head, build_params["out_channels"], processed_params["out_channels"]
             )
@@ -1594,10 +1561,11 @@ class ModelFactory:
             None,
         )
         measured = False
+        level = task_spec(task_type).level
         if (
             width is None
             and sample_data is not None
-            and (_skip_wrapper or self._is_graph_level_task(task_type))
+            and (_skip_wrapper or level in ("graph", "node"))
         ):
             width = measure_output_width(
                 model,
@@ -1613,6 +1581,27 @@ class ModelFactory:
         )
         if measured or (recorded_width is not None and capabilities.primary.width is None):
             record_build_inputs(model, {OUTPUT_WIDTH_KEY: width})
+
+        # A node task's rows are the network's own: a network whose output width is fixed by its
+        # construction (no out_channels) and differs from the task's gets a prediction head to the
+        # task's width (capabilities.HEAD_TASK_WIDTH), recorded so its rebuild adds it again; a
+        # rebuild whose record has no head builds none
+        task_width = hyperparameters.get("out_channels")
+        rebuild = HEAD_KEY in hyperparameters
+        if (
+            level == "node"
+            and not _skip_wrapper
+            and declared_head is None
+            and isinstance(width, int)
+            and isinstance(task_width, int)
+            and width != task_width
+            and (head == HEAD_TASK_WIDTH if rebuild else True)
+        ):
+            attach_prediction_head(model, HEAD_TASK_WIDTH, width, task_width)
+            capabilities = with_head_representation(capabilities)
+            attach_capabilities(model, capabilities)
+            record_output_width(model, task_width)
+            logger.info(f"{name}: outputs {width} channels; a prediction head to {task_width}")
 
         # Wrap model for graph-level tasks
         # PyG BasicGNN models output node-level predictions [num_nodes, out_channels]
@@ -1801,23 +1790,9 @@ class ModelFactory:
             >>> print(f"out_channels: {info['out_channels']}")
             10
         """
-        # =====================================================================
-        # CLASSIFICATION FIX: Inject num_classes_override into hyperparameters
-        # BEFORE model creation so the model is built with correct output dim
-        # =====================================================================
-        is_classification = "classification" in task_type.lower()
-
-        if num_classes_override is not None and is_classification:
-            # Create a copy to avoid modifying the original. For edge
-            # classification the classes belong to the edge decoder (num_classes);
-            # the model itself outputs node embeddings.
-            hyperparameters = dict(hyperparameters)
-            key = "num_classes" if task_type.lower() == "edge_classification" else "out_channels"
-            hyperparameters[key] = num_classes_override
-            logger.info(
-                f"Classification: Injecting {key}={num_classes_override} "
-                f"from num_classes_override into hyperparameters"
-            )
+        # The task's specification (models/task_spec.py): its kind decides the output width
+        spec = task_spec(task_type)
+        is_classification = spec.is_classification
 
         # =====================================================================
         # REGRESSION TARGET SELECTION FIX: Pre-resolve and inject out_channels
@@ -1836,9 +1811,7 @@ class ModelFactory:
         original_out_channels_for_ts = None
         # A selection chooses regression targets: classification has its one column (data
         # preparation), link prediction no targets of its own (whether a bond exists)
-        selects_targets = target_selection_config is not None and task_type.lower() in (
-            REGRESSION_TASKS
-        )
+        selects_targets = target_selection_config is not None and spec.is_regression
 
         if selects_targets:
             from .target_selection_config import TargetSelectionConfig
@@ -1873,18 +1846,35 @@ class ModelFactory:
                         f"[selected: {ts_config.resolved_names or ts_config.resolved_indices}]"
                     )
 
-            # Inject the selected width for model creation: the model's output, or for an
-            # edge-level task the edge decoder's (the model outputs node embeddings)
-            if selected_out_channels is not None:
-                hyperparameters = dict(hyperparameters)
-                key = "edge_out_channels" if self._is_edge_level_task(task_type) else "out_channels"
-                hyperparameters[key] = selected_out_channels
-                logger.debug(
-                    f"Regression target selection: Injecting {key}={selected_out_channels} "
-                    f"into hyperparameters for model creation"
-                )
+        # The task's output width, decided once (output_width.task_output_width) from the task and
+        # the data: the network's out_channels, or for an edge task the pair decoder's width (the
+        # network outputs node embeddings, and its out_channels is their width). A configured
+        # width is taken only where the data cannot tell, and refused when it differs.
+        hyperparameters = dict(hyperparameters)
+        if spec.decodes_pairs:
+            width_key = {"regression": "edge_out_channels", "classification": "num_classes"}.get(
+                spec.kind
+            )
+            configured = hyperparameters.get(width_key) if width_key else None
+        else:
+            width_key = "out_channels"
+            configured = hyperparameters.get("out_channels")
+            if configured is None and is_classification:
+                configured = hyperparameters.get("num_classes")
+        width = task_output_width(
+            task_type,
+            sample_data,
+            classes=num_classes_override if is_classification else None,
+            selected=selected_out_channels,
+            configured=configured,
+        )
+        if width_key is not None:
+            hyperparameters[width_key] = width
+        if is_classification and not spec.decodes_pairs and "num_classes" in hyperparameters:
+            hyperparameters["num_classes"] = width
+        logger.debug(f"{task_type}: output width {width}")
 
-        # Create the model (now with correct out_channels for classification OR target selection)
+        # Create the model with the task's output width
         model = self.create_model(
             name=name,
             hyperparameters=hyperparameters,
@@ -1918,61 +1908,9 @@ class ModelFactory:
         # This enables intelligent target selection (batch.y vs edge_label vs edge_value)
         model_info["task_type"] = task_type
 
-        # =====================================================================
-        # Add out_channels to model_info for Trainer to use
-        # This enables dynamic target reshaping for graph-level multi-target tasks
-        # where PyG batching flattens y from [batch, targets] to [batch*targets]
-        #
-        # Strategy (in order of preference):
-        # 0. CLASSIFICATION OVERRIDE: Use num_classes_override if provided for classification
-        # 1. Read from model itself (single source of truth - model was just built with this value)
-        # 2. Read from user's explicit hyperparameters
-        # 3. Infer from sample_data (same logic as model construction)
-        # 4. Default to 1 (safe - single target is most common, and no reshape needed)
-        #
-        # Note: is_classification was already determined above before model creation
-        # =====================================================================
-        out_channels = None
-
-        # Strategy 0: CLASSIFICATION OVERRIDE - Use num_classes when targets are discretized
-        # This takes highest priority for classification tasks because:
-        # - The original data shape (e.g., y=[8] for 8 regression targets) is misleading
-        # - After discretization, we need out_channels = n_bins (num_classes)
-        # - This value comes from DiscretizeTargets config and is known before model creation
-        if num_classes_override is not None and is_classification:
-            out_channels = num_classes_override
-            logger.debug(
-                f"Classification: Using num_classes_override={num_classes_override} as out_channels"
-            )
-
-        # Strategy 1: Try to read from the model itself (most reliable for non-override cases);
-        # an edge-level model outputs its edge decoder's width (one score for link prediction)
-        if out_channels is None and isinstance(model, EdgeLevelModelWrapper):
-            out_channels = model.edge_out_channels or 1
-        if out_channels is None:
-            actual_model = model.model if hasattr(model, "model") else model
-            if hasattr(actual_model, "out_channels") and actual_model.out_channels is not None:
-                out_channels = actual_model.out_channels
-                logger.debug(f"Read out_channels={out_channels} from model attribute")
-
-        # Strategy 2: Check user's explicit hyperparameters
-        if out_channels is None:
-            explicit_out = hyperparameters.get("out_channels")
-            if explicit_out is not None:
-                out_channels = explicit_out
-                logger.debug(f"Using explicit out_channels={out_channels} from hyperparameters")
-
-        # Strategy 3: Infer from sample_data
-        if out_channels is None and sample_data is not None and infer_out_channels is not None:
-            inferred = infer_out_channels(data=sample_data, task_type=task_type, default=None)
-            if inferred is not None:
-                out_channels = inferred
-                logger.debug(f"Inferred out_channels={out_channels} from sample_data")
-
-        # Strategy 4: Safe default
-        if out_channels is None:
-            out_channels = 1
-            logger.debug("Using default out_channels=1")
+        # The task's output width (model_info["out_channels"]): the Trainer reshapes graph-level
+        # targets with it; an edge-level model's is its pair decoder's
+        out_channels = width
 
         # ====================================================================
         # TARGET SELECTION RESOLUTION
@@ -2288,25 +2226,22 @@ class ModelFactory:
                 config["in_channels"] = sample_data.x.size(-1)
                 logger.debug(f"Inferred in_channels={config['in_channels']} from sample data")
 
-            if "out_channels" not in config:
-                if infer_out_channels is not None and sample_data is not None:
-                    out_channels = infer_out_channels(
-                        data=sample_data, task_type=task_type, default=None
-                    )
-                    if out_channels is not None:
-                        config["out_channels"] = out_channels
-                        logger.debug(f"Inferred out_channels={out_channels} for custom model")
-                else:
-                    # Fallback if infer_out_channels not available
-                    if sample_data is not None:
-                        if "regression" in task_type.lower():
-                            config["out_channels"] = 1
-                        elif "classification" in task_type.lower() and hasattr(sample_data, "y"):
-                            y = sample_data.y
-                            if y.dim() > 1:
-                                config["out_channels"] = y.size(-1)
-                            else:
-                                config["out_channels"] = len(torch.unique(y))
+            # The task's output width (create_model_with_info gives it as out_channels; else
+            # decided here by the same rule). An edge task's architecture outputs node
+            # embeddings, which the pair decoder turns into edge outputs (create_model).
+            spec = task_spec(task_type)
+            if not spec.decodes_pairs:
+                config = copy.deepcopy(config)
+                hyperparameters["architecture_config"] = config
+                given = hyperparameters.get("out_channels", config.get("out_channels"))
+                config["out_channels"] = task_output_width(
+                    task_type,
+                    sample_data,
+                    classes=_class_count(hyperparameters, task_type)
+                    if spec.is_classification
+                    else None,
+                    configured=given,
+                )
 
             if "task_type" not in config:
                 config["task_type"] = task_type
@@ -2314,6 +2249,35 @@ class ModelFactory:
         # Parse config - this returns an ArchitectureBuilder with layers already added
         try:
             builder = parse_custom_architecture(config, task_type=task_type, validate=True)
+            # A node or graph task's last layer outputs the task's width: when the architecture's
+            # does not, a Linear layer to that width is appended to its layers (recorded with
+            # them, so its rebuild reproduces it); the architecture is the encoder, the layer its
+            # predictor, as for a network built with a prediction head (prediction_head.py)
+            width = config.get("out_channels") if isinstance(config, dict) else None
+            layers = getattr(builder, "layers", None)
+            last = layers[-1] if isinstance(layers, list) and layers else None
+            # The last layer's width: its declared out_channels or out_features (a Linear), else
+            # the width the builder carried through it (activations, pooling)
+            last_width = (
+                last.params.get("out_channels", last.params.get("out_features", last.out_channels))
+                if last is not None
+                else None
+            )
+            if (
+                width is not None
+                and not task_spec(task_type).decodes_pairs
+                and last is not None
+                and last_width != width
+            ):
+                config["layers"] = [
+                    *config["layers"],
+                    {"type": "Linear", "params": {"out_features": int(width)}},
+                ]
+                logger.info(
+                    f"Custom architecture: its last layer outputs {last_width}"
+                    f" channels; a Linear layer to the task's width {width} is appended"
+                )
+                builder = parse_custom_architecture(config, task_type=task_type, validate=True)
         except Exception as e:
             raise ModelInstantiationError(
                 f"Failed to parse architecture config: {e}", model_name="custom"
@@ -2546,8 +2510,9 @@ class ModelFactory:
                         # - node/graph classification would infer out_channels=1 (wrong)
                         # - edge_classification would get out_channels=num_classes in GNN (wrong)
                         # ================================================================
-                        is_classification = "classification" in task_type.lower()
-                        is_edge_classification = task_type.lower() == "edge_classification"
+                        member_spec = task_spec(task_type)
+                        is_classification = member_spec.is_classification
+                        is_edge_classification = is_classification and member_spec.decodes_pairs
 
                         # For node/graph classification: inject num_classes
                         # For edge_classification: DON'T inject - models output embeddings, not classes
@@ -2930,9 +2895,7 @@ class ModelFactory:
         # PRODUCTION-READY: Uses schema_params from dynamic introspection
         # FUTURE-PROOF: Works for any new PyG model with any signature
         # =====================================================================
-        is_edge_level_task = task_type.lower().startswith("edge_") or task_type.lower().startswith(
-            "link_"
-        )
+        is_edge_level_task = task_spec(task_type).decodes_pairs
 
         if "out_channels" in schema_params and "out_channels" not in processed:
             # For edge-level tasks, models output node embeddings for the edge
@@ -2947,35 +2910,17 @@ class ModelFactory:
                     f"Edge-level task '{task_type}': the model outputs embeddings "
                     f"(out_channels=hidden_channels), not class logits."
                 )
-            elif infer_out_channels is not None and sample_data is not None:
-                out_channels = infer_out_channels(
-                    data=sample_data, task_type=task_type, default=None
-                )
-
-                if out_channels is not None:
-                    processed["out_channels"] = out_channels
-                    logger.debug(f"Inferred out_channels={out_channels} for {task_type}")
-                else:
-                    logger.warning(
-                        f"Could not infer out_channels for task '{task_type}'. "
-                        f"Specify 'out_channels' explicitly in hyperparameters."
-                    )
             else:
-                # Fallback if infer_out_channels not available or no sample_data
-                if "regression" in task_type.lower():
-                    processed["out_channels"] = 1
-                    logger.debug("Inferred out_channels=1 for regression task (fallback)")
-                elif (
-                    "classification" in task_type.lower()
-                    and sample_data is not None
-                    and getattr(sample_data, "y", None) is not None
-                ):
-                    y = sample_data.y
-                    if y.dim() > 1:
-                        processed["out_channels"] = y.size(-1)
-                    else:
-                        with contextlib.suppress(Exception):
-                            processed["out_channels"] = len(torch.unique(y))
+                # The task's output width (output_width.task_output_width), as
+                # create_model_with_info decides it for a model built through it
+                processed["out_channels"] = task_output_width(
+                    task_type,
+                    sample_data,
+                    classes=_class_count(hyperparameters, task_type)
+                    if task_spec(task_type).is_classification
+                    else None,
+                )
+                logger.debug(f"{task_type}: out_channels={processed['out_channels']}")
 
         # =====================================================================
         # PNA-SPECIFIC PARAMETER HANDLING
@@ -3626,69 +3571,13 @@ class ModelFactory:
 
     @staticmethod
     def _is_graph_level_task(task_type: str | None) -> bool:
-        """
-        Determine if task is graph-level (requires global pooling).
-
-        Graph-level tasks expect output shape [num_graphs, features],
-        while PyG BasicGNN models output [num_nodes, features].
-
-        Args:
-            task_type: Task type string (e.g., 'graph_regression', 'node_classification')
-
-        Returns:
-            True if task_type starts with 'graph_' (case-insensitive)
-
-        Example:
-            >>> ModelFactory._is_graph_level_task('graph_regression')
-            True
-            >>> ModelFactory._is_graph_level_task('node_classification')
-            False
-            >>> ModelFactory._is_graph_level_task('GRAPH_CLASSIFICATION')
-            True
-        """
-        if task_type is None:
-            return False
-        return task_type.lower().startswith("graph_")
+        """Whether ``task_type``'s specification is graph-level (the model is pooled per graph)."""
+        return task_type is not None and task_spec(task_type).level == "graph"
 
     @staticmethod
     def _is_edge_level_task(task_type: str | None) -> bool:
-        """
-        Determine if task is edge-level (requires edge decoder).
-
-        Edge-level tasks predict properties of edges (links) rather than
-        nodes or entire graphs. These tasks require:
-        - Edge decoder to compute scores from node embeddings
-        - Edge-specific targets (edge_label, edge_value)
-
-        Args:
-            task_type: Task type string (e.g., 'link_prediction', 'edge_regression')
-
-        Returns:
-            True if task_type is an edge-level task
-
-        Example:
-            >>> ModelFactory._is_edge_level_task('link_prediction')
-            True
-            >>> ModelFactory._is_edge_level_task('edge_regression')
-            True
-            >>> ModelFactory._is_edge_level_task('graph_regression')
-            False
-            >>> ModelFactory._is_edge_level_task('node_classification')
-            False
-        """
-        if task_type is None:
-            return False
-
-        task_lower = task_type.lower()
-
-        # Explicit edge-level task types
-        edge_level_tasks = ["link_prediction", "edge_regression", "edge_classification"]
-
-        if task_lower in edge_level_tasks:
-            return True
-
-        # Future-proof: any task starting with 'link_' or 'edge_'
-        return task_lower.startswith("link_") or task_lower.startswith("edge_")
+        """Whether ``task_type``'s outputs are edges (a pair decoder over node embeddings)."""
+        return task_type is not None and task_spec(task_type).decodes_pairs
 
     def _create_autoencoder_encoder(
         self,
@@ -4103,14 +3992,7 @@ class ModelFactory:
                 "class": "CustomArchitecture",
                 "description": "Custom architecture built from configuration",
                 "category": "custom",
-                "supported_tasks": [
-                    "graph_regression",
-                    "graph_classification",
-                    "node_regression",
-                    "node_classification",
-                    "link_prediction",
-                    "edge_regression",
-                ],
+                "supported_tasks": list(TASK_SPECS),
                 "hyperparameters": {},
                 "requires_edge_features": False,
                 "requires_edge_weights": False,

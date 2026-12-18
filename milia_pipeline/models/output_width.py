@@ -18,6 +18,12 @@ this order:
 
 The resolved width is recorded on the built network (``record_output_width``) so the wrapper
 and the ensembles read it without measuring again.
+
+The width a *task* needs (``task_output_width``) is decided in one place, from the task's
+specification (``task_spec.TaskSpec.width``) and the data: one logit for a binary task, the class
+count data preparation made for a classification, and for a regression the selected target
+columns, else the target columns the sample graph carries at the task's level. A configured
+width is taken only where the data cannot tell, and refused when it differs from the data's.
 """
 
 from __future__ import annotations
@@ -28,8 +34,12 @@ from typing import Any
 import torch
 from torch import nn
 
+from milia_pipeline.exceptions import DataCompatibilityError, ModelValidationError
+from milia_pipeline.models.task_spec import TaskSpec, task_spec
+
 __all__ = [
     "built_out_channels",
+    "task_output_width",
     "measure_output_width",
     "output_width",
     "record_output_width",
@@ -107,3 +117,79 @@ def output_width(model: Any) -> int | None:
     module = getattr(model, "_orig_mod", model)
     value = vars(module).get(_WIDTH_ATTRIBUTE) if hasattr(module, "__dict__") else None
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _target_columns(spec: TaskSpec, sample: Any) -> int | None:
+    """The target columns ``sample`` carries at ``spec``'s level, or ``None`` when it carries none.
+
+    The prepared targets (``spec.target``) are read first, then the dataset's (``spec.source``);
+    a node or edge tensor counts only when it has one row per node or per edge, so a graph-level
+    ``y`` of an unprepared molecule is not taken for node targets.
+    """
+    if sample is None:
+        return None
+    rows = {
+        "node": getattr(sample, "num_nodes", None),
+        "edge": sample.edge_index.size(1)
+        if getattr(sample, "edge_index", None) is not None
+        else None,
+    }.get(spec.level)
+    for attribute in dict.fromkeys(a for a in (spec.target, spec.source) if a):
+        value = getattr(sample, attribute, None)
+        if not isinstance(value, torch.Tensor) or value.numel() == 0:
+            continue
+        if spec.level == "graph":
+            return int(value.size(-1)) if value.dim() > 1 else int(value.numel())
+        if value.dim() >= 1 and rows is not None and value.size(0) == rows:
+            return int(value.size(-1)) if value.dim() > 1 else 1
+    return None
+
+
+def task_output_width(
+    task_type: str,
+    sample: Any = None,
+    *,
+    classes: int | None = None,
+    selected: int | None = None,
+    configured: int | None = None,
+) -> int:
+    """The output width ``task_type`` needs: of the network, or of the pair decoder for an edge task.
+
+    Args:
+        sample: A sample graph as data preparation leaves it.
+        classes: The class count data preparation made (classification).
+        selected: The number of target columns a target selection chose (regression).
+        configured: The width the configuration gives (``out_channels``; for an edge task the
+            decoder's ``edge_out_channels`` or ``num_classes``).
+
+    Raises:
+        ModelValidationError: ``configured`` differs from the width the data gives.
+        DataCompatibilityError: Neither the data nor the configuration gives the width.
+    """
+    spec = task_spec(task_type)
+    if spec.width == "one":
+        return 1
+    if spec.width == "classes":
+        width, source = classes, "the class count data preparation made"
+    else:
+        width = selected if selected is not None else _target_columns(spec, sample)
+        source = "the selected target columns" if selected is not None else "the target columns"
+    if width is None:
+        if configured is None:
+            raise DataCompatibilityError(
+                f"{spec.name}: the output width is unknown: "
+                + (
+                    "no class count (data preparation provides it)"
+                    if spec.width == "classes"
+                    else f"the sample graph carries no '{spec.target}' targets at the "
+                    f"{spec.level} level"
+                ),
+                task_type=spec.name,
+            )
+        return int(configured)
+    if configured is not None and int(configured) != int(width):
+        raise ModelValidationError(
+            f"{spec.name}: the configured output width {configured} differs from {source}, "
+            f"{width}; the output width follows the task and the data, so leave it unset"
+        )
+    return int(width)

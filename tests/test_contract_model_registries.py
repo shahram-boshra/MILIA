@@ -49,6 +49,7 @@ import torch.nn as nn
 # ---------------------------------------------------------------------------
 # Module imports under test
 # ---------------------------------------------------------------------------
+from milia_pipeline.models.task_spec import TASK_SPECS
 from milia_pipeline.models.training.loss_functions import (
     FocalLoss,
     LossRegistry,
@@ -1087,17 +1088,12 @@ class TestCrossRegistryConsistency:
 
     def test_task_default_mappings_reference_valid_entries(self):
         """Default task-to-entry mappings reference entries that exist in the registry."""
-        # LossRegistry task defaults
-        for task, loss_name in LossRegistry._task_to_default_loss.items():
-            assert loss_name in LossRegistry._losses, (
-                f"LossRegistry._task_to_default_loss['{task}'] = '{loss_name}' "
-                f"but '{loss_name}' is not in the loss registry"
+        # Each task's default loss and metrics (its specification, models/task_spec.py)
+        for task, spec in TASK_SPECS.items():
+            assert spec.default_loss in LossRegistry._losses, (
+                f"{task}: default loss '{spec.default_loss}' is not in the loss registry"
             )
-
-        # MetricsRegistry task defaults
-        for task, metric_names in MetricsRegistry._task_to_default_metrics.items():
-            for mname in metric_names:
+            for mname in spec.default_metrics:
                 assert mname in MetricsRegistry._metrics, (
-                    f"MetricsRegistry._task_to_default_metrics['{task}'] references "
-                    f"'{mname}' but it is not in the metrics registry"
+                    f"{task}: default metric '{mname}' is not in the metrics registry"
                 )

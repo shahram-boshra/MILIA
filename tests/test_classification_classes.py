@@ -92,6 +92,7 @@ def test_integer_classes_record_their_target_and_no_ranges():
         "target": {"level": "graph", "attribute": "y", "column": 0, "name": "homo"},
         "count": 3,
         "kind": "integer",
+        "values": [0, 1, 2],
     }
 
 

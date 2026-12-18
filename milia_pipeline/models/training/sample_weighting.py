@@ -38,6 +38,7 @@ import torch
 from torch import nn
 
 from milia_pipeline.exceptions import ConfigurationError
+from milia_pipeline.models.task_spec import known_task, task_spec
 
 STRATEGIES = ("inverse_variance",)
 UNCERTAINTY_ATTRIBUTE = "uncertainty"
@@ -158,7 +159,8 @@ def resolve_sample_weighting(
             expected_value=expected,
         )
 
-    if (task_type or "").lower() != "graph_regression":
+    spec = task_spec(task_type) if known_task(task_type) else None
+    if spec is None or not (spec.level == "graph" and spec.is_regression):
         raise refuse(
             "the task is not graph-level regression: the uncertainty is the error bar of one "
             "molecule-level value",

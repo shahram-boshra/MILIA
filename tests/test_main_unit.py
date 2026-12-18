@@ -3065,10 +3065,12 @@ class TestLossFunctionFactory(unittest.TestCase):
         self.assertIsNotNone(result)
 
     def test_get_loss_function_default(self):
-        """Test default loss (MSE) when not specified"""
-        config = {}
-        result = _get_loss_function(config)
-        self.assertIsNotNone(result)
+        """No loss configured: the task's default loss; without a task type, refused."""
+        self.assertIsInstance(
+            _get_loss_function({}, task_type="graph_regression"), torch.nn.MSELoss
+        )
+        with self.assertRaises(ValueError):
+            _get_loss_function({})
 
     def test_get_loss_function_invalid(self):
         """Test invalid loss type raises error or returns default"""

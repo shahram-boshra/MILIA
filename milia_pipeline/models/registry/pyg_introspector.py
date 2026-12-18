@@ -1055,7 +1055,7 @@ def _infer_supported_tasks(model_class: type) -> list[str]:
       decodes node pairs with an external MLP, so the model needs no native edge features)
     - graph property: graph tasks only
     - node vector: node regression only
-    - node embedding: link prediction and node embedding
+    - node embedding: link prediction (a pair decoder scores the embeddings)
 
     Called with default hyperparameters (the registry describes the class); the factory resolves
     the capabilities again with the hyperparameters a model is built with.

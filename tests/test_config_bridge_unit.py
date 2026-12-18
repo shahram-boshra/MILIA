@@ -38,6 +38,7 @@ from pydantic import ValidationError as PydanticValidationError
 # ==============================================================================
 # Direct import of config_bridge module - this is safe because config_bridge.py
 # has its own internal import guards with try/except for optional dependencies
+from milia_pipeline.models.task_spec import TASK_SPECS
 from milia_pipeline.models.utils.config_bridge import (
     AccelerationConfig,
     CallbackConfig,
@@ -133,8 +134,8 @@ class TestTaskTypeEnum:
         assert TaskType.EDGE_REGRESSION.value == "edge_regression"
 
     def test_task_type_count(self):
-        """Test number of task types."""
-        assert len(TaskType) == 6
+        """One member per specified task type (models/task_spec.py)."""
+        assert [t.value for t in TaskType] == list(TASK_SPECS)
 
     def test_task_type_from_string(self):
         """Test creating TaskType from string."""

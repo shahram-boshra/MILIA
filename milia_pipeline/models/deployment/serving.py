@@ -78,6 +78,7 @@ from milia_pipeline.models.post_training.applicability_domain import (
     DomainResult,
 )
 from milia_pipeline.models.post_training.conformal import json_bounds, unbounded_outputs
+from milia_pipeline.models.task_spec import known_task, task_spec
 
 __all__ = [
     "DEFAULT_PACKAGE_DIR",
@@ -462,7 +463,8 @@ class PackagedPredictor:
         named pairs (the others were trained on bonds); each pair is two different atoms of the
         instance; and the built graph keeps the instance's atom order (a dataset that builds its
         molecules from an identifier may reorder them, and the pairs would name other atoms)."""
-        if (self.manifest.get("task_type") or "").lower() != "link_prediction":
+        task = self.manifest.get("task_type")
+        if not (known_task(task) and task_spec(task).splitter == "links"):
             return (
                 f"atom_pairs are scored by a link-prediction model; this "
                 f"{self.manifest.get('task_type')} model scores the molecule's bonds"

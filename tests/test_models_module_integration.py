@@ -687,7 +687,11 @@ class TestCompleteModelCreationPipeline:
                 name=model_name,
                 hyperparameters={"hidden_channels": 64 * (int(model_name[-1]) + 1)},
                 task_type="graph_regression",
-                sample_data=Data(x=torch.randn(5, 10), edge_index=torch.randint(0, 5, (2, 8))),
+                sample_data=Data(
+                    x=torch.randn(5, 10),
+                    edge_index=torch.randint(0, 5, (2, 8)),
+                    y=torch.zeros(1, 1),
+                ),
             )
             created_models.append(model)
 
@@ -907,7 +911,10 @@ class TestPerformanceIntegration:
         fresh_registry.register_model("MockGNN", mock_gnn_model, mock_model_metadata)
 
         factory = ModelFactory()
-        sample_data = Data(x=torch.randn(5, 10), edge_index=torch.randint(0, 5, (2, 8)))
+        # one graph target: the output width
+        sample_data = Data(
+            x=torch.randn(5, 10), edge_index=torch.randint(0, 5, (2, 8)), y=torch.zeros(1, 1)
+        )
 
         # Create 10 models and measure time
         start = time.time()

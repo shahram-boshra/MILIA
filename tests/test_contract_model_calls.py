@@ -51,6 +51,7 @@ from milia_pipeline.models.post_training import convert_to_pyg
 from milia_pipeline.models.post_training.inference.predictor import Predictor
 from milia_pipeline.models.registry import model_registry
 from milia_pipeline.models.registry.pyg_introspector import conv_kwargs
+from milia_pipeline.models.task_spec import task_spec
 from milia_pipeline.models.training.callbacks import ModelCheckpoint
 from milia_pipeline.models.training.data_preparation import TaskDataPreparer
 from milia_pipeline.models.training.trainer import Trainer
@@ -252,6 +253,10 @@ def _build(factory: ModelFactory, case: Case, sample: Data):
         if output_level(case.task) == "graph":  # a valid graph-level architecture pools
             layers.append({"type": "global_mean_pool", "params": {}})
         settings = {"architecture_config": {"name": "ContractCustom", "layers": layers}}
+        # The synthetic molecules carry no targets to size a regression's output: its width is
+        # configured, as for a registry model (_CONFIGURATION)
+        if task_spec(case.task).is_regression and not task_spec(case.task).decodes_pairs:
+            settings["out_channels"] = _CONFIGURATION["out_channels"]
         settings.update(classes)
         return factory.create_model_with_info("custom", settings, case.task, sample)
     strategy = case.kind.split("/")[1]

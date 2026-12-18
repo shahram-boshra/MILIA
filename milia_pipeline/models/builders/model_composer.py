@@ -33,6 +33,7 @@ from milia_pipeline.models.output_width import (
     record_output_width,
 )
 from milia_pipeline.models.readout import DEFAULT_READOUT, validate_readout
+from milia_pipeline.models.task_spec import task_spec
 
 logger = logging.getLogger(__name__)
 
@@ -488,7 +489,7 @@ class ModelComposer:
                     errors.append(f"No models assigned to level {level}")
 
         # Check fusion method compatibility
-        if self.fusion == "voting" and "classification" not in self.task_type.lower():
+        if self.fusion == "voting" and not task_spec(self.task_type).is_classification:
             warnings.append(
                 f"Voting fusion is designed for classification tasks, "
                 f"but task type is '{self.task_type}'"
@@ -857,18 +858,11 @@ class ParallelEnsemble(nn.Module):
             True if task_type indicates graph-level prediction needed
 
         Supports:
-            - graph_classification
-            - graph_regression
-            - Any future task type containing 'graph_' prefix
+            Every task type whose specification (``models/task_spec.py``) is graph-level.
         """
         if not hasattr(self, "task_type") or self.task_type is None:
             return False
-
-        task_lower = self.task_type.lower()
-
-        # Dynamic detection: any task starting with 'graph_' is graph-level
-        # This future-proofs against new task types
-        return task_lower.startswith("graph_")
+        return task_spec(self.task_type).level == "graph"
 
     def _apply_global_pooling(
         self,
@@ -1169,9 +1163,7 @@ class SequentialStack(nn.Module):
         """
         if not hasattr(self, "task_type") or self.task_type is None:
             return False
-
-        task_lower = self.task_type.lower()
-        return task_lower.startswith("graph_")
+        return task_spec(self.task_type).level == "graph"
 
     def _apply_global_pooling(
         self,

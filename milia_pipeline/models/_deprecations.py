@@ -184,6 +184,15 @@ SDF_CONVERTER_DEPRECATION = (
 )
 
 
+INFER_OUT_CHANNELS_DEPRECATION = (
+    "milia_pipeline.models.utils.infer_out_channels is deprecated and will be removed in MILIA "
+    f"{REMOVAL_VERSION}: MILIA builds every model with the output width of "
+    "milia_pipeline.models.output_width.task_output_width (one logit for link prediction, the "
+    "class count data preparation made, the selected target columns), which it does not follow. "
+    "Use task_output_width."
+)
+
+
 def warn_deprecated(message: str, stacklevel: int = 2) -> None:
     """Emit ``message`` as a ``FutureWarning`` and log it.
 

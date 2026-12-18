@@ -143,6 +143,8 @@ import pytest
 import torch
 import torch.nn as nn
 
+from milia_pipeline.models.task_spec import task_spec
+
 # =============================================================================
 # LOGGING SETUP
 # =============================================================================
@@ -584,31 +586,29 @@ class TestHPOManagerLossRegistryIntegration:
         call_args = mock_loss_registry.get_loss.call_args
         assert call_args[0][0] == "cross_entropy"
 
-    def test_get_loss_name_for_task_mapping(self):
+    def test_task_default_loss_mapping(self):
         """Test the task type to loss name mapping."""
-        from milia_pipeline.models.hpo.hpo_manager import _get_loss_name_for_task
+        from milia_pipeline.models.task_spec import task_spec
 
         # Regression tasks
-        assert _get_loss_name_for_task("graph_regression") == "mse"
-        assert _get_loss_name_for_task("node_regression") == "mse"
-        assert _get_loss_name_for_task("edge_regression") == "mse"
+        assert task_spec("graph_regression").default_loss == "mse"
+        assert task_spec("node_regression").default_loss == "mse"
+        assert task_spec("edge_regression").default_loss == "mse"
 
         # Classification tasks
-        assert _get_loss_name_for_task("graph_classification") == "cross_entropy"
-        assert _get_loss_name_for_task("node_classification") == "cross_entropy"
+        assert task_spec("graph_classification").default_loss == "cross_entropy"
+        assert task_spec("node_classification").default_loss == "cross_entropy"
 
         # Link prediction (binary classification)
-        assert _get_loss_name_for_task("link_prediction") == "bce_with_logits"
+        assert task_spec("link_prediction").default_loss == "bce_with_logits"
 
     @patch("milia_pipeline.models.hpo.hpo_manager.LossRegistry", None)
-    def test_loss_creation_fallback_when_registry_unavailable(self, mock_logger):
-        """Test fallback loss creation when LossRegistry is unavailable."""
+    def test_loss_creation_without_the_registry_is_refused(self, mock_logger):
+        """Without the LossRegistry HPO refuses: no second loss table stands in for it."""
         from milia_pipeline.models.hpo.hpo_manager import _create_loss_from_registry
 
-        # Should use inline fallback
-        loss_fn = _create_loss_from_registry("graph_regression", None)
-
-        assert isinstance(loss_fn, nn.MSELoss)
+        with pytest.raises(ImportError, match="LossRegistry"):
+            _create_loss_from_registry("graph_regression", None)
 
 
 # =============================================================================
@@ -1071,7 +1071,6 @@ class TestTaskSpecificDataFlow:
     def test_graph_regression_full_flow(self, graph_regression_data):
         """Test complete data flow for graph regression task."""
         from milia_pipeline.models.hpo.hpo_manager import (
-            _get_loss_name_for_task,
             _prepare_data_for_task_hpo,
             infer_task_type,
         )
@@ -1088,13 +1087,12 @@ class TestTaskSpecificDataFlow:
         assert len(val) == 3
 
         # Get loss name
-        loss_name = _get_loss_name_for_task(task_type)
+        loss_name = task_spec(task_type).default_loss
         assert loss_name == "mse"
 
     def test_classification_full_flow(self):
         """Test complete data flow for classification task."""
         from milia_pipeline.models.hpo.hpo_manager import (
-            _get_loss_name_for_task,
             _prepare_data_for_task_hpo,
             infer_task_type,
         )
@@ -1111,13 +1109,12 @@ class TestTaskSpecificDataFlow:
         train, val, _ = _prepare_data_for_task_hpo(dataset[:7], dataset[7:], task_type)
 
         # Get loss name
-        loss_name = _get_loss_name_for_task(task_type)
+        loss_name = task_spec(task_type).default_loss
         assert loss_name == "cross_entropy"
 
     def test_link_prediction_full_flow(self, link_prediction_data):
         """Test complete data flow for link prediction task."""
         from milia_pipeline.models.hpo.hpo_manager import (
-            _get_loss_name_for_task,
             _prepare_data_for_task_hpo,
         )
 
@@ -1132,7 +1129,7 @@ class TestTaskSpecificDataFlow:
         assert hasattr(train[0], "edge_label")
 
         # Get loss name
-        loss_name = _get_loss_name_for_task(task_type)
+        loss_name = task_spec(task_type).default_loss
         assert loss_name == "bce_with_logits"
 
 
@@ -1905,7 +1902,7 @@ class TestTaskTypeMappingCompleteness:
 
     def test_all_task_types_have_loss_mappings(self):
         """Test all task types have corresponding loss mappings."""
-        from milia_pipeline.models.hpo.hpo_manager import _get_loss_name_for_task
+        from milia_pipeline.models.task_spec import task_spec
 
         task_types = [
             "graph_regression",
@@ -1917,35 +1914,35 @@ class TestTaskTypeMappingCompleteness:
         ]
 
         for task_type in task_types:
-            loss_name = _get_loss_name_for_task(task_type)
+            loss_name = task_spec(task_type).default_loss
             assert loss_name is not None, f"No loss mapping for task: {task_type}"
             assert isinstance(loss_name, str), f"Loss name should be string for task: {task_type}"
 
     def test_regression_tasks_map_to_mse(self):
         """Test regression tasks map to MSE loss."""
-        from milia_pipeline.models.hpo.hpo_manager import _get_loss_name_for_task
+        from milia_pipeline.models.task_spec import task_spec
 
         regression_tasks = ["graph_regression", "node_regression", "edge_regression"]
 
         for task in regression_tasks:
-            assert _get_loss_name_for_task(task) == "mse", f"Task {task} should map to MSE"
+            assert task_spec(task).default_loss == "mse", f"Task {task} should map to MSE"
 
     def test_classification_tasks_map_to_cross_entropy(self):
         """Test classification tasks map to cross entropy loss."""
-        from milia_pipeline.models.hpo.hpo_manager import _get_loss_name_for_task
+        from milia_pipeline.models.task_spec import task_spec
 
         classification_tasks = ["graph_classification", "node_classification"]
 
         for task in classification_tasks:
-            assert _get_loss_name_for_task(task) == "cross_entropy", (
+            assert task_spec(task).default_loss == "cross_entropy", (
                 f"Task {task} should map to cross_entropy"
             )
 
     def test_link_prediction_maps_to_bce_with_logits(self):
         """Test link prediction maps to BCE with logits loss."""
-        from milia_pipeline.models.hpo.hpo_manager import _get_loss_name_for_task
+        from milia_pipeline.models.task_spec import task_spec
 
-        assert _get_loss_name_for_task("link_prediction") == "bce_with_logits"
+        assert task_spec("link_prediction").default_loss == "bce_with_logits"
 
     def test_all_task_types_handled_in_data_prep(self):
         """Test all task types are handled in data preparation."""
@@ -2430,20 +2427,15 @@ class TestTaskSpecificDataPreparationAllTasks:
         with pytest.raises(HPOError, match="node-level targets"):
             _prepare_data_for_task_hpo(train_data, val_data, "node_regression")
 
-    def test_unknown_task_type_logs_warning_and_passes_through(self):
-        """Test unknown task type logs warning and passes through."""
+    def test_unknown_task_type_is_refused(self):
+        """An unknown task type is refused, naming the known ones (models/task_spec.py)."""
         from milia_pipeline.models.hpo.hpo_manager import _prepare_data_for_task_hpo
+        from milia_pipeline.models.task_spec import UnknownTaskError
 
         train_data = [MockPyGData() for _ in range(5)]
         val_data = [MockPyGData() for _ in range(2)]
-
-        # Should not raise, just log warning
-        result_train, result_val, _ = _prepare_data_for_task_hpo(
-            train_data, val_data, "unknown_task_type"
-        )
-
-        assert len(result_train) == 5
-        assert len(result_val) == 2
+        with pytest.raises(UnknownTaskError, match="graph_regression"):
+            _prepare_data_for_task_hpo(train_data, val_data, "unknown_task_type")
 
 
 # =============================================================================

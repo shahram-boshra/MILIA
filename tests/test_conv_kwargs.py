@@ -39,6 +39,7 @@ from milia_pipeline.models.registry.pyg_introspector import (
     conv_layer_classes,
     validate_params_against_signature,
 )
+from milia_pipeline.models.task_spec import task_spec
 
 ROOT = Path(__file__).resolve().parents[1]
 SHIPPED = yaml.safe_load((ROOT / "configs" / "models.yaml").read_text())["models"][
@@ -56,13 +57,17 @@ SERVED = [
 def _sample() -> Data:
     # A sample graph with edge features: a network that requires edge_dim (AttentiveFP) takes
     # its width from the data
-    # (and atomic numbers and positions, which a 3D network checks the sample graph for)
+    # (and atomic numbers and positions, which a 3D network checks the sample graph for), and a
+    # target at every level, which sizes a regression's output (output_width.task_output_width)
     return Data(
         x=torch.zeros(3, 8),
         edge_index=torch.tensor([[0, 1], [1, 2]]),
         edge_attr=torch.zeros(2, 3),
         z=torch.tensor([6, 6, 8]),
         pos=torch.zeros(3, 3),
+        y=torch.zeros(1, 1),
+        node_y=torch.zeros(3, 1),
+        edge_y=torch.zeros(2, 1),
     )
 
 
@@ -91,7 +96,12 @@ def test_the_shipped_hyperparameters_build_every_served_model(name):
     for task in sorted(FACTORY.registry.get_metadata(name).supported_tasks):
         try:
             FACTORY.create_model_with_info(
-                name=name, hyperparameters=dict(SHIPPED), task_type=task, sample_data=_sample()
+                name=name,
+                hyperparameters=dict(SHIPPED),
+                task_type=task,
+                sample_data=_sample(),
+                # the class count data preparation makes for a classification
+                num_classes_override=2 if task_spec(task).is_classification else None,
             )
         except HyperparameterError as error:
             pytest.fail(f"{name} for {task}: {error}")
@@ -122,8 +132,12 @@ def _build(name: str, **overrides):
     hyperparameters = {
         key: SHIPPED[key] for key in ("hidden_channels", "num_layers", "dropout") if key in SHIPPED
     }
+    # No sample graph sizes the output: its width is given
     hyperparameters.update(
-        in_channels=8, add_self_loops=SHIPPED["add_self_loops"], normalize=SHIPPED["normalize"]
+        in_channels=8,
+        out_channels=1,
+        add_self_loops=SHIPPED["add_self_loops"],
+        normalize=SHIPPED["normalize"],
     )
     hyperparameters.update(overrides)
     return FACTORY.create_model_with_info(

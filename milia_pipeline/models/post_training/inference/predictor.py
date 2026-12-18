@@ -55,6 +55,7 @@ from milia_pipeline.models.representation import (
     molecule_blocks,
     recording_representation,
 )
+from milia_pipeline.models.task_spec import BINARY_THRESHOLD, task_spec
 from milia_pipeline.models.training.target_scaling import unscale_outputs, unscale_spread
 
 if TYPE_CHECKING:
@@ -189,6 +190,7 @@ class Predictor:
         target_scaler: dict[str, Any] | None = None,
         output_names: list[str] | None = None,
         applicability_domain: dict[str, Any] | None = None,
+        classes: dict[str, Any] | None = None,
     ):
         """
         Initialize predictor.
@@ -210,6 +212,14 @@ class Predictor:
             applicability_domain: The checkpoint's applicability-domain record
                 (``post_training/applicability_domain.py``; ``None``: not recorded), which the
                 prediction methods' ``domain=True`` scores molecules against
+            classes: The checkpoint's classes (``run_info.targets.classes``,
+                ``data_preparation.class_record``): a classifier's ``predict`` returns the class
+                value of integer-valued targets (``values``), else the class index
+
+        What ``predict`` returns follows the scikit-learn convention (the task's specification,
+        ``models/task_spec.py``): regression values in the targets' own units, a classifier's
+        class, a binary task's label (1 at a probability of at least
+        ``task_spec.BINARY_THRESHOLD``); ``predict_proba`` returns the probabilities.
 
         Every forward pass of this predictor runs under one lock (:meth:`_run`): attaching the
         recording hooks, the forward and reading what they recorded are one step, so requests
@@ -227,6 +237,9 @@ class Predictor:
         self._working_root_dir = Path(working_root_dir).expanduser().resolve()
         self.device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.task_type = task_type
+        # The task's specification (None when no task type is known: outputs as the model gives)
+        self._spec = task_spec(task_type) if task_type is not None else None
+        self.classes = classes
 
         # ====================================================================
         # FIX 19: STORE model_info FOR FEATURIZATION CONFIG ACCESS
@@ -504,6 +517,7 @@ class Predictor:
             target_scaler=checkpoint.get("target_scaler"),
             output_names=((checkpoint.get("run_info") or {}).get("targets") or {}).get("names"),
             applicability_domain=checkpoint.get("applicability_domain"),
+            classes=((checkpoint.get("run_info") or {}).get("targets") or {}).get("classes"),
         )
 
     def predict(
@@ -618,17 +632,68 @@ class Predictor:
             before_call()
         return self.call_plan.select(self.call_plan.method(target)(**kwargs))
 
+    def _class_values(self, index: torch.Tensor) -> torch.Tensor:
+        """A classifier's class values for class ``index``: the recorded values of integer-valued
+        targets (``classes.values``), else the index (a discretized target's class, whose value
+        range ``classes.ranges`` gives)."""
+        values = (
+            (self.classes or {}).get("values")
+            if (self.classes or {}).get("kind") == "integer"
+            else None
+        )
+        if not values:
+            return index
+        return torch.as_tensor(values, dtype=torch.long, device=index.device)[index]
+
     def _postprocess(self, output: torch.Tensor, data: Data | Batch) -> torch.Tensor:
-        """Post-process output based on task type."""
-        if (
-            self.task_type
-            and "classification" in self.task_type.lower()
-            # For classification, return class predictions
-            and output.dim() > 1
-            and output.size(-1) > 1
-        ):
-            return output.argmax(dim=-1)
-        return output
+        """``predict``'s convention (the task's specification): regression values as they are; a
+        classifier's class (argmax of its scores, as a class value); a binary task's label."""
+        spec = self._spec
+        if spec is None or spec.is_regression:
+            return output
+        if spec.is_classification:
+            return self._class_values(output.argmax(dim=-1))
+        return (output.reshape(output.size(0), -1)[:, 0].sigmoid() >= BINARY_THRESHOLD).long()
+
+    def _probabilities(self, output: torch.Tensor) -> torch.Tensor:
+        """Class probabilities ``[rows, classes]`` (``predict_proba``): softmax over a
+        classifier's scores; for a binary task ``[P(0), P(1)]`` from its logit's sigmoid."""
+        spec = self._spec
+        if spec is None or not spec.has_labels:
+            raise ValueError(
+                f"predict_proba applies to classification and binary tasks, not {self.task_type}"
+            )
+        if spec.is_classification:
+            return output.softmax(dim=-1)
+        positive = output.reshape(output.size(0), -1)[:, 0].sigmoid()
+        return torch.stack((1 - positive, positive), dim=-1)
+
+    def predict_proba(
+        self, data: Data | Batch, return_numpy: bool = False
+    ) -> torch.Tensor | numpy.ndarray:
+        """Class probabilities of a label task's rows, ``[rows, classes]`` (scikit-learn's
+        ``predict_proba``): a classifier's softmax, a binary task's ``[P(0), P(1)]``. Class ``k``
+        is ``classes.values[k]`` for integer-valued targets.
+
+        Raises:
+            ValueError: A regression task.
+        """
+        data = data.to(self.device)
+        output = self._probabilities(self._run(data).output)
+        return output.cpu().numpy() if return_numpy else output
+
+    def predict_proba_batch(
+        self,
+        dataset: list[Data] | Dataset,
+        batch_size: int = 32,
+        return_numpy: bool = False,
+    ) -> torch.Tensor | numpy.ndarray:
+        """:meth:`predict_proba` over a dataset, its rows concatenated in dataset order."""
+        rows = []
+        for batch in DataLoader(dataset, batch_size=batch_size, shuffle=False):
+            rows.append(self._probabilities(self._run(batch.to(self.device)).output))
+        output = torch.cat(rows, dim=0)
+        return output.cpu().numpy() if return_numpy else output
 
     #: Columns ``save_predictions`` writes besides the outputs (an output name may not take one).
     RESERVED_COLUMNS = (
@@ -670,8 +735,9 @@ class Predictor:
         property is one value per unordered pair, so the two directions are combined
         (:mod:`~milia_pipeline.models.edge_rows`): regression values are averaged; a
         classifier's class probabilities (softmax) are averaged and the class is their argmax; a
-        binary output (link prediction, a single-logit classifier) is the averaged probability
-        (sigmoid). Each score is mapped to its molecule by its source atom (``batch[pairs[0]]``).
+        binary output's probability (link prediction; sigmoid) is averaged and its label is 1 at
+        a probability of at least ``task_spec.BINARY_THRESHOLD``. Each score is mapped to its
+        molecule by its source atom (``batch[pairs[0]]``).
 
         Args:
             intervals: Add each row's split conformal interval (``"lower"``, ``"upper"``, and
@@ -684,7 +750,8 @@ class Predictor:
         Returns:
             Per molecule, in dataset order: ``{"pairs": int array [n, 2]`` (atom indices ``i < j``,
             in the order first scored), ``"values"``: ``[n, k]`` regression outputs, ``[n]``
-            class indices or ``[n, 1]`` probabilities ``}``, plus the interval arrays; with
+            classes (class values) or ``[n]`` binary labels, and for a label task
+            ``"probabilities"`` ``[n, classes]`` ``}``, plus the interval arrays; with
             ``domain``, ``(molecules, domain)``.
 
         Raises:
@@ -716,10 +783,18 @@ class Predictor:
             if intervals and spread is not None:
                 columns.append(spread.reshape(columns[0].shape).float())
             for pairs, means in molecule_pair_rows(batch, scored_pairs(batch), columns):
+                labels = pair_outputs(means[0], task)
+                if self._spec is not None and self._spec.is_classification:
+                    labels = self._class_values(labels)
                 row = {
                     "pairs": pairs.cpu().numpy().astype(np.int64),
-                    "values": pair_outputs(means[0], task).cpu().numpy(),
+                    "values": labels.cpu().numpy(),
                 }
+                if self._spec is not None and self._spec.has_labels:
+                    probabilities = means[0]
+                    if self._spec.is_binary:
+                        probabilities = torch.cat((1 - probabilities, probabilities), dim=-1)
+                    row["probabilities"] = probabilities.cpu().numpy()
                 if intervals:
                     std = means[1].cpu() if len(means) > 1 else None
                     lower, upper = conformal_intervals(means[0].cpu(), self.calibration, std)

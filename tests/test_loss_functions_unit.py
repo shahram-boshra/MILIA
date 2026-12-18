@@ -60,6 +60,8 @@ import pytest
 import torch
 import torch.nn as nn
 
+from milia_pipeline.models.task_spec import TASK_SPECS, UnknownTaskError
+
 # Import logger for module-level tests
 from milia_pipeline.models.training import loss_functions as loss_functions_module
 
@@ -78,6 +80,9 @@ from milia_pipeline.models.training.loss_functions import (
     is_loss_compatible_with_task,
     list_losses,
 )
+
+# Each task's default loss, as its specification declares it
+_DEFAULT_LOSS = {name: spec.default_loss for name, spec in TASK_SPECS.items()}
 
 # =============================================================================
 # MODULE-LEVEL TESTS
@@ -1009,23 +1014,23 @@ class TestFilterParams:
 
 
 class TestTaskToDefaultLossMapping:
-    """Test the _task_to_default_loss class attribute mapping."""
+    """Each task's default loss: its specification (models/task_spec.py)."""
 
     def test_task_to_default_loss_exists(self):
-        """Test that _task_to_default_loss mapping exists."""
-        assert hasattr(LossRegistry, "_task_to_default_loss")
-        assert isinstance(LossRegistry._task_to_default_loss, dict)
+        """Every task type's specification names a default loss the registry holds."""
+        assert set(_DEFAULT_LOSS) == set(TASK_SPECS)
+        assert all(name in LossRegistry._losses for name in _DEFAULT_LOSS.values())
 
     def test_classification_tasks_map_to_cross_entropy(self):
         """Test classification tasks map to cross_entropy by default."""
-        mapping = LossRegistry._task_to_default_loss
+        mapping = _DEFAULT_LOSS
         assert mapping.get("graph_classification") == "cross_entropy"
         assert mapping.get("node_classification") == "cross_entropy"
         assert mapping.get("edge_classification") == "cross_entropy"
 
     def test_regression_tasks_map_to_mse(self):
         """Test regression tasks map to mse by default."""
-        mapping = LossRegistry._task_to_default_loss
+        mapping = _DEFAULT_LOSS
         assert mapping.get("graph_regression") == "mse"
         assert mapping.get("node_regression") == "mse"
         assert mapping.get("edge_regression") == "mse"
@@ -1038,7 +1043,7 @@ class TestTaskToDefaultLossMapping:
         - graph_regression, node_regression, edge_regression
         - link_prediction
         """
-        mapping = LossRegistry._task_to_default_loss
+        mapping = _DEFAULT_LOSS
         expected_tasks = [
             "graph_classification",
             "node_classification",
@@ -1054,7 +1059,7 @@ class TestTaskToDefaultLossMapping:
 
     def test_link_prediction_maps_to_bce_with_logits(self):
         """Test link_prediction task maps to bce_with_logits."""
-        mapping = LossRegistry._task_to_default_loss
+        mapping = _DEFAULT_LOSS
         assert mapping.get("link_prediction") == "bce_with_logits"
 
 
@@ -1221,19 +1226,19 @@ class TestGetLossForTask:
         assert type(loss1) is type(loss2) is type(loss3)
 
     def test_get_loss_for_task_unknown_task_falls_back_to_mse(self):
-        """Test unknown task type falls back to MSE."""
-        loss_fn = LossRegistry.get_loss_for_task("unknown_task_type")
-        assert isinstance(loss_fn, nn.MSELoss)
+        """An unknown task type is refused, naming the known ones (models/task_spec.py)."""
+        with pytest.raises(UnknownTaskError, match="graph_regression"):
+            LossRegistry.get_loss_for_task("unknown_task_type")
 
     def test_get_loss_for_task_empty_task_type(self):
-        """Test empty task type falls back to MSE."""
-        loss_fn = LossRegistry.get_loss_for_task("")
-        assert isinstance(loss_fn, nn.MSELoss)
+        """An unknown task type is refused, naming the known ones (models/task_spec.py)."""
+        with pytest.raises(UnknownTaskError, match="graph_regression"):
+            LossRegistry.get_loss_for_task("")
 
     def test_get_loss_for_task_none_task_type(self):
-        """Test None task type falls back to MSE."""
-        loss_fn = LossRegistry.get_loss_for_task(None)
-        assert isinstance(loss_fn, nn.MSELoss)
+        """An unknown task type is refused, naming the known ones (models/task_spec.py)."""
+        with pytest.raises(UnknownTaskError, match="graph_regression"):
+            LossRegistry.get_loss_for_task(None)
 
     def test_get_loss_for_task_logs_auto_selection(self, caplog):
         """Test that auto-selection logs info message."""
@@ -1294,9 +1299,9 @@ class TestGetDefaultLossForTask:
         assert default == "mse"
 
     def test_get_default_loss_for_unknown_task(self):
-        """Test getting default loss for unknown task returns mse."""
-        default = LossRegistry.get_default_loss_for_task("unknown_task")
-        assert default == "mse"
+        """An unknown task type is refused."""
+        with pytest.raises(UnknownTaskError):
+            LossRegistry.get_default_loss_for_task("unknown_task")
 
     def test_get_default_loss_case_insensitive(self):
         """Test that task type is case-insensitive."""
@@ -1305,14 +1310,14 @@ class TestGetDefaultLossForTask:
         assert default1 == default2
 
     def test_get_default_loss_empty_task(self):
-        """Test empty task type returns mse."""
-        default = LossRegistry.get_default_loss_for_task("")
-        assert default == "mse"
+        """An unknown task type is refused."""
+        with pytest.raises(UnknownTaskError):
+            LossRegistry.get_default_loss_for_task("")
 
     def test_get_default_loss_none_task(self):
-        """Test None task type returns mse."""
-        default = LossRegistry.get_default_loss_for_task(None)
-        assert default == "mse"
+        """An unknown task type is refused."""
+        with pytest.raises(UnknownTaskError):
+            LossRegistry.get_default_loss_for_task(None)
 
 
 class TestIsLossCompatibleWithTask:
@@ -1443,9 +1448,10 @@ class TestIsLossCompatibleWithTask:
             assert LossRegistry.is_loss_compatible_with_task(loss_name, "link_prediction") is True
 
     def test_empty_inputs(self):
-        """Test empty inputs return True (compatible by default)."""
-        assert LossRegistry.is_loss_compatible_with_task("", "") is True
-        assert LossRegistry.is_loss_compatible_with_task(None, None) is True
+        """A task type is required (an unknown one is refused); no loss name is compatible."""
+        with pytest.raises(UnknownTaskError):
+            LossRegistry.is_loss_compatible_with_task("", "")
+        assert LossRegistry.is_loss_compatible_with_task(None, "graph_regression") is True
 
 
 class TestTaskAwareConvenienceFunctions:

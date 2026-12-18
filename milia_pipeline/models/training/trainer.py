@@ -39,12 +39,7 @@ from torch_geometric.data import Batch, Data
 
 from milia_pipeline.exceptions import CheckpointError, TrainingError
 from milia_pipeline.models.call_plan import CallPlan, call_plan
-from milia_pipeline.models.capabilities import (
-    CLASSIFICATION_TASKS,
-    LABEL_TASKS,
-    REGRESSION_TASKS,
-    output_level,
-)
+from milia_pipeline.models.capabilities import output_level
 from milia_pipeline.models.checkpoint_io import load_checkpoint_file, record_in_checkpoint
 from milia_pipeline.models.edge_rows import molecule_pair_rows, scored_pairs
 from milia_pipeline.models.post_training.applicability_domain import (
@@ -68,6 +63,7 @@ from milia_pipeline.models.representation import (
     molecule_blocks,
     recording_representation,
 )
+from milia_pipeline.models.task_spec import TaskSpec, task_spec
 from milia_pipeline.models.training.sample_weighting import SampleWeighting
 from milia_pipeline.models.training.target_scaling import (
     TARGET_SCALING_METHODS,
@@ -325,17 +321,25 @@ class Trainer:
         # Fit on the training split when fit() starts (regression); restored by load_checkpoint
         self.target_scaler: dict[str, Any] | None = None
         self.record_input_reference = record_input_reference
+        # Whether the last fit() ended in an error (callbacks read it at on_train_end)
+        self.failed = False
         self.input_reference: dict[str, Any] | None = None
 
         # Store model metadata for intelligent forward pass
         self.model_info = model_info or {}
 
-        # Store task type for intelligent target handling (Phase 2: edge-level tasks)
+        # The task type and its specification (models/task_spec.py): level, kind and target
+        # attribute; an unknown task type is refused. A Trainer built without model_info has none
+        # (the kind then follows from the targets, see _loss)
         self._task_type = self.model_info.get("task_type", None)
+        task = self._task  # an unknown task type is refused here, at construction
 
-        # Store classification flag for target reshape logic
-        # Classification tasks don't need reshape - target is [batch] of class indices
-        self._is_classification_task = self.model_info.get("is_classification", False)
+        # Classification targets are [rows] class indices, never reshaped
+        self._is_classification_task = (
+            task.is_classification
+            if task is not None
+            else bool(self.model_info.get("is_classification", False))
+        )
 
         # Store out_channels for dynamic target reshaping (graph-level multi-target tasks)
         # When PyG batches graphs with multi-target y, it flattens [batch, targets] to [batch*targets]
@@ -497,6 +501,9 @@ class Trainer:
         logger.info("=" * 70)
 
         start_time = datetime.now()
+        # Whether this run ended in an error: callbacks read it at on_train_end and write no
+        # summary of a run that failed (its best scores and timings do not exist)
+        self.failed = False
 
         try:
             if (
@@ -641,6 +648,7 @@ class Trainer:
                 self._on_train_end()
                 raise
             logger.error(f"Training failed: {e}")
+            self.failed = True
             self._on_train_end()
             raise TrainingError(f"Training failed: {e}") from e
 
@@ -899,10 +907,14 @@ class Trainer:
             model.load_state_dict(current)
 
     @property
+    def _task(self) -> TaskSpec | None:
+        """The task's specification (``models/task_spec.py``), read from the task type."""
+        return task_spec(self._task_type) if self._task_type is not None else None
+
+    @property
     def is_regression(self) -> bool:
         """Whether the task predicts continuous values (conformal calibration applies)."""
-        task = (self._task_type or "").lower()
-        return not self._is_classification_task and "regression" in task
+        return self._task is not None and self._task.is_regression
 
     @torch.no_grad()
     def calibrate(
@@ -1368,73 +1380,12 @@ class Trainer:
         return plan.select(plan.method(model)(**kwargs))
 
     def _is_edge_level_task(self) -> bool:
-        """
-        Determine if current task is edge-level.
-
-        Edge-level tasks predict properties of edges rather than nodes or graphs.
-        These tasks require special target handling:
-        - link_prediction: Uses batch.edge_label
-        - edge_regression: Uses batch.edge_value or batch.edge_y
-
-        Returns:
-            True if task_type indicates an edge-level task
-
-        Example:
-            >>> trainer._task_type = 'link_prediction'
-            >>> trainer._is_edge_level_task()
-            True
-
-            >>> trainer._task_type = 'graph_regression'
-            >>> trainer._is_edge_level_task()
-            False
-        """
-        if self._task_type is None:
-            return False
-
-        task_lower = self._task_type.lower()
-
-        # Explicit edge-level task types
-        edge_level_tasks = ["link_prediction", "edge_regression"]
-
-        if task_lower in edge_level_tasks:
-            return True
-
-        # Future-proof: any task starting with 'link_' or 'edge_'
-        return task_lower.startswith("link_") or task_lower.startswith("edge_")
+        """Whether the task's rows are edges (its specification's level)."""
+        return self._task is not None and self._task.level == "edge"
 
     def _is_graph_level_task(self) -> bool:
-        """
-        Determine if current task is graph-level.
-
-        Graph-level tasks predict properties of entire graphs rather than
-        individual nodes or edges. These tasks may require special target
-        handling when multi-target y is flattened by PyG batching.
-
-        Returns:
-            True if task_type indicates a graph-level task
-
-        Example:
-            >>> trainer._task_type = 'graph_regression'
-            >>> trainer._is_graph_level_task()
-            True
-
-            >>> trainer._task_type = 'node_classification'
-            >>> trainer._is_graph_level_task()
-            False
-        """
-        if self._task_type is None:
-            return False
-
-        task_lower = self._task_type.lower()
-
-        # Explicit graph-level task types
-        graph_level_tasks = ["graph_regression", "graph_classification"]
-
-        if task_lower in graph_level_tasks:
-            return True
-
-        # Future-proof: any task starting with 'graph_'
-        return task_lower.startswith("graph_")
+        """Whether the task's rows are graphs (its specification's level)."""
+        return self._task is not None and self._task.level == "graph"
 
     @staticmethod
     def _target_like(output: Any, target: Any) -> Any:
@@ -1472,13 +1423,13 @@ class Trainer:
 
         Anything else is refused, naming the task and both shapes, before the loss is computed.
         """
-        task = (self._task_type or "").lower()
+        kind = self._task.kind if self._task is not None else None
         if isinstance(output, torch.Tensor) and isinstance(target, torch.Tensor):
             problem = None
-            if task in REGRESSION_TASKS or task == "link_prediction":
+            if kind in ("regression", "binary"):
                 if output.shape != target.shape:
                     problem = "they are compared element by element"
-            elif not task:
+            elif kind is None:
                 # No task type recorded (a Trainer built without model_info): the kind follows
                 # from the target, float values compared element by element, integer class
                 # indices against [rows, classes] scores
@@ -1487,7 +1438,7 @@ class Trainer:
                         problem = "they are compared element by element"
                 elif output.dim() != target.dim() + 1 or output.size(0) != target.size(0):
                     problem = "class indices take [rows, classes] scores"
-            elif task in CLASSIFICATION_TASKS:
+            elif kind == "classification":
                 classes = self.model_info.get("num_classes_override")
                 if (
                     output.dim() != 2
@@ -1622,73 +1573,23 @@ class Trainer:
 
             return target
 
-        task_lower = self._task_type.lower()
-
-        if task_lower == "link_prediction":
-            # Link prediction uses edge_label (binary: 0 or 1)
-            if hasattr(batch, "edge_label") and batch.edge_label is not None:
-                return batch.edge_label.float()  # BCEWithLogitsLoss expects float
-            else:
-                logger.warning(
-                    "link_prediction task but batch.edge_label not found. Falling back to batch.y"
-                )
-                return batch.y
-
-        elif task_lower == "edge_regression":
-            # Edge regression: edge_y, which data preparation writes from the selected columns
-            # of the edge targets (an edge_value the data may also carry is not selected)
-            if hasattr(batch, "edge_y") and batch.edge_y is not None:
-                return batch.edge_y
-            elif hasattr(batch, "edge_value") and batch.edge_value is not None:
-                return batch.edge_value
-            else:
-                logger.warning(
-                    "edge_regression task but batch.edge_value/edge_y not found. "
-                    "Falling back to batch.y"
-                )
-                return batch.y
-
-        elif task_lower == "edge_classification":
-            # Edge classification uses edge_y (class indices from DiscretizeTargets)
-            # or edge_label (if already integer labels)
-            if hasattr(batch, "edge_y") and batch.edge_y is not None:
-                target = batch.edge_y
-                # Flatten if needed - edge_y should be [num_edges] for cross_entropy
-                if target.dim() > 1:
-                    target = target.squeeze(-1)
-
-                # Validate edge_y size matches edge_index size
-                # This is critical for edge-level predictions
-                num_target_edges = target.size(0)
-                num_batch_edges = batch.edge_index.size(1) if hasattr(batch, "edge_index") else None
-
-                if num_batch_edges is not None and num_target_edges != num_batch_edges:
-                    logger.warning(
-                        f"edge_classification: edge_y has {num_target_edges} values but "
-                        f"edge_index has {num_batch_edges} edges. This indicates a data "
-                        f"inconsistency - edge_y and edge_index should have matching counts. "
-                        f"The model will predict on edge_index edges, but targets come from edge_y. "
-                        f"Ensure edge_y was extracted from the same edge set as edge_index."
-                    )
-
-                return target.long()  # CrossEntropyLoss expects LongTensor
-            elif hasattr(batch, "edge_label") and batch.edge_label is not None:
-                return batch.edge_label.long()
-            else:
-                logger.warning(
-                    "edge_classification task but batch.edge_y/edge_label not found. "
-                    "Falling back to batch.y"
-                )
-                return batch.y
-                return batch.y
-
-        # Fallback for any other edge-level task (future-proofing)
-        if hasattr(batch, "edge_label") and batch.edge_label is not None:
-            return batch.edge_label.float()
-        elif hasattr(batch, "edge_value") and batch.edge_value is not None:
-            return batch.edge_value
-        else:
-            return batch.y
+        # Edge-level: the attribute the task's specification names (link prediction's
+        # edge_label, the edge targets' edge_y), written by the task's data preparation; a batch
+        # without it is refused rather than another attribute taken in its place
+        spec = self._task
+        target = getattr(batch, spec.target, None)
+        if target is None:
+            raise TrainingError(
+                f"{spec.name}: the batch has no '{spec.target}', the targets this task's data "
+                "preparation writes"
+            )
+        if spec.is_binary:
+            return target.float()  # BCEWithLogitsLoss takes float labels
+        if spec.is_classification:
+            if target.dim() > 1:
+                target = target.squeeze(-1)
+            return target.long()  # CrossEntropyLoss takes class indices
+        return target
 
     def _apply_target_selection(self, target: torch.Tensor, batch: Data | Batch) -> torch.Tensor:
         """
@@ -1843,16 +1744,10 @@ class Trainer:
         if target is None:
             return target
 
-        # Determine if this is a classification task requiring integer targets
-        # (capabilities.LABEL_TASKS: link_prediction and *_classification)
-        is_classification = False
-
-        if self._task_type is not None:
-            is_classification = self._task_type.lower() in LABEL_TASKS
-
-        # Also check the explicit classification flag from model_info
-        if self._is_classification_task:
-            is_classification = True
+        # Label tasks (the specification's kind: classification, binary) take integer targets
+        is_classification = (
+            self._task is not None and self._task.has_labels
+        ) or self._is_classification_task
 
         if is_classification and target.dtype in (torch.float32, torch.float64, torch.float16):
             # Convert float targets to long for classification metrics

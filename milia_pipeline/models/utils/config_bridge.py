@@ -66,6 +66,7 @@ from milia_pipeline.exceptions import (
 from milia_pipeline.exceptions import (
     ValidationError as ValidationError,
 )
+from milia_pipeline.models.task_spec import TASK_SPECS
 
 logger = logging.getLogger(__name__)
 
@@ -75,15 +76,9 @@ logger = logging.getLogger(__name__)
 # =============================================================================
 
 
-class TaskType(Enum):
-    """Supported task types."""
-
-    NODE_REGRESSION = "node_regression"
-    NODE_CLASSIFICATION = "node_classification"
-    GRAPH_REGRESSION = "graph_regression"
-    GRAPH_CLASSIFICATION = "graph_classification"
-    LINK_PREDICTION = "link_prediction"
-    EDGE_REGRESSION = "edge_regression"
+# Supported task types: the specified ones (models/task_spec.py), a member per task type
+TaskType = Enum("TaskType", {name.upper(): name for name in TASK_SPECS}, module=__name__)
+TaskType.__doc__ = "Supported task types."
 
 
 class DataSplitMethod(Enum):

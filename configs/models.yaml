@@ -102,9 +102,10 @@ models:
       # ─────────────────────────────────────────────────────────
       # Select which column(s) from the source to use as targets
       # - regression (graph, node, edge): any number of columns
-      # - classification (graph, node, edge): exactly one column (several are refused); float
-      #   values become classes (models.training.discretize: n_bins, strategy; default 10
-      #   quantile bins fitted on the training split)
+      # - classification (graph, node, edge): exactly one column (several are refused); an
+      #   integer-valued target gets one class per distinct value of the full dataset (predictions
+      #   return the value); real values become classes (models.training.discretize: n_bins,
+      #   strategy; default 10 quantile bins fitted on the training split)
       # - link_prediction: no selection (the target is whether a bond exists)
       #
       # MODE 1: By property name(s) - RECOMMENDED when names available
@@ -474,7 +475,9 @@ models:
     encoder_type: "GCN"                   # "GCN", "GAT", "GraphSAGE", "GIN", "PNA", "EdgeCNN"
     hidden_channels: 64                   # Encoder hidden dimension
     num_layers: 2                         # Number of GNN layers in encoder
-    out_channels: 32                      # Latent embedding dimension
+    # out_channels is not set: the output width follows the task and the data (targets,
+    # classes, one logit), and an edge task's network embeds at hidden_channels. A value that
+    # differs from the task's width is refused at build.
     dropout: 0.0                          # Dropout rate
 
     # Discriminator configuration (optional - defaults computed from out_channels)

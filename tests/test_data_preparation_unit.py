@@ -83,6 +83,7 @@ class MockDataCompatibilityError(Exception):
 
 from milia_pipeline.exceptions import ConfigurationError
 from milia_pipeline.models.factory.target_selection_config import SelectionMode
+from milia_pipeline.models.task_spec import UnknownTaskError
 
 # Import the module under test
 from milia_pipeline.models.training.data_preparation import (
@@ -509,16 +510,11 @@ class TestPrepareForTaskDispatch:
     def test_dispatch_unknown_task_type(
         self, train_data_list, val_data_list, test_data_list, caplog
     ):
-        """Test behavior with unknown task type."""
-        with caplog.at_level(logging.WARNING):
-            train, val, test, num_classes = TaskDataPreparer.prepare_for_task(
+        """An unknown task type is refused, naming the known ones (models/task_spec.py)."""
+        with pytest.raises(UnknownTaskError, match="graph_regression"):
+            TaskDataPreparer.prepare_for_task(
                 train_data_list, val_data_list, test_data_list, task_type="unknown_task"
             )
-
-        # Should return unchanged data and log warning
-        assert num_classes is None
-        assert train is train_data_list
-        assert "Unknown task type" in caplog.text
 
     def test_dispatch_uses_provided_logger(
         self, train_data_list, val_data_list, test_data_list, mock_logger
@@ -684,7 +680,8 @@ class TestPrepareGraphClassification:
             data, data[:3], data[:2], task_type="graph_classification"
         )
 
-        assert num_classes == 3  # class indices 0 .. 2: CrossEntropyLoss takes [0, C)
+        # Integer-valued targets: one class per distinct value of the full dataset (here 2 only)
+        assert num_classes == 1
 
     def test_graph_classification_multiple_int_dtypes(self):
         """Test that all integer dtypes are recognized."""
@@ -2574,14 +2571,11 @@ class TestLoggingVerification:
     def test_unknown_task_logs_warning(
         self, train_data_list, val_data_list, test_data_list, caplog
     ):
-        """Test that unknown task type logs warning."""
-        with caplog.at_level(logging.WARNING):
+        """An unknown task type is refused, naming it."""
+        with pytest.raises(UnknownTaskError, match="made_up_task_type"):
             TaskDataPreparer.prepare_for_task(
                 train_data_list, val_data_list, test_data_list, task_type="made_up_task_type"
             )
-
-        assert "unknown task type" in caplog.text.lower()
-        assert "made_up_task_type" in caplog.text.lower()
 
 
 # =============================================================================
@@ -3097,7 +3091,8 @@ class TestDiscretizeSettings:
             validated_discretize_config({"bins": 4})
 
     def test_the_configured_bins_make_the_classes(self):
-        data = [MockPyGData(x=torch.randn(4, 3), y=torch.tensor([float(i)])) for i in range(12)]
+        # Real-valued targets are binned (integer-valued ones get one class per value)
+        data = [MockPyGData(x=torch.randn(4, 3), y=torch.tensor([i + 0.5])) for i in range(12)]
         with patch(
             "milia_pipeline.models.training.data_preparation._get_discretize_targets_class",
             return_value=MockDiscretizeTargets,

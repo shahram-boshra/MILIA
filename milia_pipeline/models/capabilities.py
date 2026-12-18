@@ -41,6 +41,7 @@ from typing import Any, Literal
 import torch
 
 from .output_width import built_out_channels
+from .task_spec import TASK_SPECS, known_task, task_names, task_spec
 
 __all__ = [
     "GRAPH_TASKS",
@@ -49,6 +50,8 @@ __all__ = [
     "HEAD_LOG_PROBABILITIES",
     "HEAD_NARROW_LAST_LAYER",
     "HEAD_REASONS",
+    "HEAD_TASK_WIDTH",
+    "RECORDED_HEADS",
     "HEAD_SOFTMAX_READOUT",
     "OutputSpec",
     "RepresentationSpec",
@@ -77,20 +80,22 @@ RepresentationTap = Literal["input", "output"]
 CapabilityProvider = Callable[[Mapping[str, Any]], "ModelCapabilities"]
 RepresentationProvider = Callable[[Mapping[str, Any]], "RepresentationSpec | None"]
 
-NODE_TASKS = ("node_classification", "node_regression")
-GRAPH_TASKS = ("graph_classification", "graph_regression")
-EDGE_TASKS = ("link_prediction", "edge_regression", "edge_classification")
+# Task lists, derived from the task specifications (``models/task_spec.py``): the only place a
+# task's level and kind are declared
+NODE_TASKS = task_names(level="node")
+GRAPH_TASKS = task_names(level="graph")
+EDGE_TASKS = task_names(level="edge")
 # Tasks whose loss compares outputs with targets element by element (one value per output)
-REGRESSION_TASKS = ("node_regression", "graph_regression", "edge_regression")
-# Single-label classification: class scores per row against one class index per row
-CLASSIFICATION_TASKS = ("node_classification", "graph_classification", "edge_classification")
+REGRESSION_TASKS = task_names(kind="regression")
+# Single-label classification: class scores per row against one class per row
+CLASSIFICATION_TASKS = task_names(kind="classification")
 # Binary classification: one logit per row against a 0/1 label (a node pair is an edge or not)
-BINARY_TASKS = ("link_prediction",)
+BINARY_TASKS = task_names(kind="binary")
 # Tasks whose loss compares outputs with class labels (cross-entropy, binary cross-entropy), not
 # values: what a loss, a metric or an averaged output is checked against
 LABEL_TASKS = (*CLASSIFICATION_TASKS, *BINARY_TASKS)
 # Every task type a capability declaration can name (``ModelCapabilities.refusals``)
-TASK_TYPES = (*NODE_TASKS, *GRAPH_TASKS, *EDGE_TASKS, "node_embedding")
+TASK_TYPES = tuple(TASK_SPECS)
 # A refusal under this key covers every task type
 EVERY_TASK = "*"
 
@@ -99,12 +104,13 @@ EVERY_TASK = "*"
 #   into graph predictions, or decode node pairs into edge predictions.
 # - graph property: one prediction per graph (the model pools internally); graph tasks only.
 # - node vector: a physical vector per node (e.g. atomic forces); regressed per node, never pooled.
-# - node embedding: a transductive embedding model (graph autoencoders, random-walk embeddings).
+# - node embedding: a transductive embedding model (graph autoencoders, random-walk embeddings),
+#   whose embeddings a pair decoder scores for link prediction.
 _TASKS: dict[tuple[str, str], tuple[str, ...]] = {
     ("node", "features"): NODE_TASKS + GRAPH_TASKS + EDGE_TASKS,
     ("graph", "property"): GRAPH_TASKS,
     ("node", "vector"): ("node_regression",),
-    ("node", "embedding"): ("link_prediction", "node_embedding"),
+    ("node", "embedding"): ("link_prediction",),
 }
 
 
@@ -114,6 +120,11 @@ HEAD_LOG_PROBABILITIES = "its output is log-probabilities (log_softmax over the 
 HEAD_SOFTMAX_READOUT = "its output sums softmax readouts (row sums are set by the graph)"
 HEAD_NARROW_LAST_LAYER = "its last layer passes the output through out_channels activations"
 HEAD_REASONS = (HEAD_LOG_PROBABILITIES, HEAD_SOFTMAX_READOUT, HEAD_NARROW_LAST_LAYER)
+# Not declared by a network but found at build: its output width is set by its construction (no
+# out_channels; PyG RECT_L returns its input width) and differs from a node task's width. The
+# factory records it with the head so a rebuild builds it the same way (``prediction_head``).
+HEAD_TASK_WIDTH = "its output width is fixed by its construction and differs from the task's"
+RECORDED_HEADS = (*HEAD_REASONS, HEAD_TASK_WIDTH)
 
 
 class ModelCapabilityError(ValueError):
@@ -281,21 +292,10 @@ class ModelCapabilities:
 
 def output_level(task_type: str | None) -> Literal["graph", "node", "edge"] | None:
     """What one row of a task's outputs describes: ``"graph"`` (a molecule), ``"node"`` (an atom),
-    ``"edge"`` (a bond or atom pair), or ``None`` for a task type without a known prefix.
-
-    The prefix names the level, as in training (``TargetLevel``): ``graph_``, ``node_`` (including
-    ``node_embedding``), ``edge_`` or ``link_``. Unlike training's inference, an unknown prefix is
-    not read as graph-level: a caller that needs the level refuses rather than guesses.
+    ``"edge"`` (a bond or atom pair), or ``None`` for a task type no specification declares
+    (``task_spec.TASK_SPECS``): a caller that needs the level refuses rather than guesses.
     """
-    task = (task_type or "").lower()
-    for prefixes, level in (
-        (("graph_",), "graph"),
-        (("node_",), "node"),
-        (("edge_", "link_"), "edge"),
-    ):
-        if task.startswith(prefixes):
-            return level
-    return None
+    return task_spec(task_type).level if known_task(task_type) else None
 
 
 def supported_tasks(capabilities: ModelCapabilities) -> tuple[str, ...]:

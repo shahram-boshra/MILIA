@@ -345,19 +345,30 @@ def counting():
     model_registry.registry.unregister_model(name)
 
 
-@pytest.mark.parametrize("task", ["node_regression", "link_prediction"])
-def test_node_and_edge_tasks_never_call_the_model_to_measure_it(counting, task):
+def test_edge_tasks_never_call_the_model_to_measure_it(counting):
     graph = _graphs(1)[0]
     model = ModelFactory().create_model(
         name=counting,
         hyperparameters={"in_channels": IN_CHANNELS},
-        task_type=task,
+        task_type="link_prediction",
         sample_data=graph,
     )
-    calls = CountingNet.calls - (1 if task == "link_prediction" else 0)  # the edge wrapper's own
-
-    assert calls == 0
+    assert CountingNet.calls - 1 == 0  # the edge wrapper's own measurement of the embeddings
     assert output_width(getattr(model, "model", model)) is None
+
+
+def test_a_node_task_measures_a_width_the_network_does_not_declare(counting):
+    # A node task's rows are the network's own: an undeclared width is measured once, so a
+    # network whose width differs from the task's gets its prediction head (HEAD_TASK_WIDTH)
+    graph = _graphs(1)[0]
+    model = ModelFactory().create_model(
+        name=counting,
+        hyperparameters={"in_channels": IN_CHANNELS, "out_channels": 1},
+        task_type="node_regression",
+        sample_data=graph,
+    )
+    assert CountingNet.calls == 1
+    assert output_width(model) == 1
 
 
 def test_the_graph_level_wrapper_measures_once(counting):
@@ -386,7 +397,7 @@ def test_a_composition_member_is_measured(counting):
 
 
 @pytest.mark.parametrize("name", ["GAE", "VGAE", "ARGA", "ARGVA"])
-@pytest.mark.parametrize("task", ["link_prediction", "node_embedding"])
+@pytest.mark.parametrize("task", ["link_prediction"])
 def test_graph_autoencoders_build_with_a_sample_graph(name, task):
     """main and HPO pass a sample graph: an autoencoder's forward cannot be called on it."""
     model = ModelFactory().create_model(

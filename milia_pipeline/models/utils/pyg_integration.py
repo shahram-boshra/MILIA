@@ -32,6 +32,7 @@ from milia_pipeline.exceptions import (
     DataError,
     ValidationError,
 )
+from milia_pipeline.models._deprecations import INFER_OUT_CHANNELS_DEPRECATION, warn_api_deprecated
 
 logger = logging.getLogger(__name__)
 
@@ -339,6 +340,11 @@ def infer_out_channels(
     """
     Infer out_channels for model output layer based on task type and data.
 
+    Deprecated (removed in MILIA 2.0.0): MILIA builds every model with the output width of
+    ``milia_pipeline.models.output_width.task_output_width``, which this function does not
+    follow (it assumes one output for a regression without targets and counts a sample's
+    labels as classes).
+
     SINGLE SOURCE OF TRUTH for out_channels inference across the entire pipeline.
     Used by: ModelFactory._process_hyperparameters(), ModelFactory._create_custom_model()
 
@@ -381,6 +387,8 @@ def infer_out_channels(
         >>> infer_out_channels(data, 'link_prediction')
         1
     """
+    warn_api_deprecated(INFER_OUT_CHANNELS_DEPRECATION, stacklevel=2)
+
     if task_type is None:
         logger.debug(f"task_type is None, returning default={default}")
         return default

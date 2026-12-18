@@ -20,6 +20,8 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
+import torch
+
 # =============================================================================
 # CONDITIONAL IMPORTS WITH FALLBACK
 # =============================================================================
@@ -30,6 +32,7 @@ from milia_pipeline.models.factory.target_selection_config import (
     SelectionMode,
     refuse_input_attribute_as_target,
 )
+from milia_pipeline.models.task_spec import TASK_SPECS, task_spec
 
 # Import TargetSelectionConfig with fallback
 try:
@@ -156,6 +159,11 @@ def _selected_name(target_selection_config: Any | None) -> str | None:
     return names[0] if names and len(names) == 1 else None
 
 
+def _as_integers(values: torch.Tensor) -> torch.Tensor:
+    """Integer-valued targets as ``int64`` (a float target holding integral values rounded)."""
+    return values.round().long() if values.is_floating_point() else values.long()
+
+
 def class_record(
     level: str,
     attribute: str,
@@ -165,11 +173,14 @@ def class_record(
     *,
     strategy: str | None = None,
     edges: Any = None,
+    values: list[int] | None = None,
 ) -> dict[str, Any]:
     """What a classification's classes are, as the checkpoint records them.
 
     ``target``: the classified target (``level``, ``attribute``, ``column`` of a graph target,
-    ``name`` when known). Integer targets are the classes (``"kind": "integer"``). Float targets
+    ``name`` when known). Integer-valued targets give one class per value (``"kind":
+    "integer"``): ``values``, the sorted values, class ``k`` being ``values[k]`` (a record
+    without them, from an earlier version, had the classes ``0 … count − 1``). Float targets
     were discretized (``"kind": "discretized"``) with bins fitted on the training split: the
     ``strategy`` and its ``edges`` (``count + 1`` values), and per class its value range
     ``(lower, upper]`` in the target's units, as ``torch.bucketize(value, edges[1:-1])`` assigns
@@ -181,6 +192,8 @@ def class_record(
         "count": int(count),
         "kind": "integer" if edges is None else "discretized",
     }
+    if edges is None:
+        record["values"] = list(values) if values is not None else list(range(int(count)))
     if edges is not None:
         values = [float(v) for v in (edges.tolist() if hasattr(edges, "tolist") else edges)]
         record["strategy"] = strategy
@@ -230,15 +243,8 @@ class TaskDataPreparer:
 
     # Registry of supported task types and their handlers
     # FUTURE-PROOF: New task types can be added here without modifying dispatch logic
-    _task_handlers: dict[str, str] = {
-        "graph_regression": "_prepare_graph_regression",
-        "graph_classification": "_prepare_graph_classification",
-        "node_regression": "_prepare_node_regression",
-        "node_classification": "_prepare_node_classification",
-        "edge_regression": "_prepare_edge_regression",
-        "edge_classification": "_prepare_edge_classification",
-        "link_prediction": "_prepare_link_prediction",
-    }
+    # Each task's preparation, as its specification names it (models/task_spec.py)
+    _task_handlers: dict[str, str] = {name: spec.preparer for name, spec in TASK_SPECS.items()}
 
     @classmethod
     def prepare_for_task(
@@ -293,7 +299,8 @@ class TaskDataPreparer:
         # Use module logger if none provided
         log = logger or globals()["logger"]
 
-        task_lower = task_type.lower()
+        # The task's specification: an unknown task type is refused, naming the known ones
+        spec = task_spec(task_type)
 
         # =========================================================================
         # Resolve target selection config if provided
@@ -328,27 +335,18 @@ class TaskDataPreparer:
         # =========================================================================
         # Dispatch to task-specific handler via registry
         # =========================================================================
-        if task_lower in cls._task_handlers:
-            handler_name = cls._task_handlers[task_lower]
-            handler = getattr(cls, handler_name)
-            if "classification" in task_lower:
-                return handler(
-                    train_data,
-                    val_data,
-                    test_data,
-                    log,
-                    target_selection_config,
-                    discretize_config=discretize_config,
-                    record=record,
-                )
-            return handler(train_data, val_data, test_data, log, target_selection_config)
-
-        # Unknown task type: log warning and return unchanged
-        log.warning(
-            f"Unknown task type '{task_type}'. No data preparation applied. "
-            f"Supported types: {', '.join(sorted(cls._task_handlers.keys()))}"
-        )
-        return train_data, val_data, test_data, None
+        handler = getattr(cls, spec.preparer)
+        if spec.is_classification:
+            return handler(
+                train_data,
+                val_data,
+                test_data,
+                log,
+                target_selection_config,
+                discretize_config=discretize_config,
+                record=record,
+            )
+        return handler(train_data, val_data, test_data, log, target_selection_config)
 
     @classmethod
     def list_supported_tasks(cls) -> list[str]:
@@ -920,8 +918,8 @@ class TaskDataPreparer:
         The column is the one the target selection names (graph targets: resolved here against
         the dataset's names for ``y``; node and edge targets: already extracted by their level's
         preparation); a selection of another width, or several columns and no selection, is
-        refused, naming the columns. Integer targets are the classes (``C`` = largest + 1, the
-        range ``CrossEntropyLoss`` takes); float targets are discretized into bins (``discretize_settings``:
+        refused, naming the columns. Integer-valued targets (any dtype) give one class per
+        distinct value of the full dataset, indexed in sorted order; real-valued targets are discretized into bins (``discretize_settings``:
         10 quantile bins unless configured) fitted on the training split and applied to every split. A molecule that cannot be
         discretized is refused, never kept with its float values.
 
@@ -995,19 +993,37 @@ class TaskDataPreparer:
                         setattr(data, attr, value.squeeze(-1))
                         subset[i] = data
 
-        if not target.is_floating_point():
-            labels = [getattr(data, attr) for subset in splits for data in subset]
-            smallest = min(int(label.min()) for label in labels if label.numel())
-            if smallest < 0:
-                raise DataCompatibilityError(
-                    f"{task_type}: integer targets are class indices, and {smallest} is negative",
-                    task_type=task_type,
-                )
-            num_classes = max(int(label.max()) for label in labels if label.numel()) + 1
-            logger.info(f"{task_type}: integer targets are the classes (num_classes={num_classes})")
+        # Integer-valued targets (every value of the full dataset integral, of any dtype): one
+        # class per distinct value, the vocabulary taken from every split so a value seen only in
+        # validation or test has its class; the index is the value's position in the sorted
+        # vocabulary, and the values are recorded so predictions return them
+        labels = [getattr(data, attr) for subset in splits for data in subset]
+        present = [label.reshape(-1) for label in labels if label.numel()]
+        everything = torch.cat(present) if present else torch.empty(0)
+        if not everything.is_floating_point() or bool(
+            torch.isfinite(everything).all() and (everything == everything.round()).all()
+        ):
+            vocabulary = torch.unique(_as_integers(everything))
+            for subset in splits:
+                for i, data in enumerate(subset):
+                    data = copy.copy(data)
+                    value = _as_integers(getattr(data, attr))
+                    setattr(data, attr, torch.searchsorted(vocabulary, value))
+                    subset[i] = data
+            values = [int(v) for v in vocabulary.tolist()]
+            num_classes = len(values)
+            logger.info(
+                f"{task_type}: integer-valued targets, one class per value ({num_classes}: "
+                f"{values[:10]}{' …' if num_classes > 10 else ''})"
+            )
             if record is not None:
                 record["classes"] = class_record(
-                    level, attr, column if level == "graph" else None, target_name, num_classes
+                    level,
+                    attr,
+                    column if level == "graph" else None,
+                    target_name,
+                    num_classes,
+                    values=values,
                 )
             return splits[0], splits[1], splits[2], num_classes
 

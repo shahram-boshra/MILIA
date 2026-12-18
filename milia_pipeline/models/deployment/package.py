@@ -80,6 +80,7 @@ from milia_pipeline.exceptions import DeploymentError
 from milia_pipeline.models.checkpoint_io import load_checkpoint_file
 from milia_pipeline.models.input_contract import IDENTIFIER, STRUCTURE, InputContract
 from milia_pipeline.models.post_training.applicability_domain import NOT_RECORDED, domain_summary
+from milia_pipeline.models.task_spec import known_task, task_spec
 
 logger = logging.getLogger(__name__)
 
@@ -426,7 +427,8 @@ def served_output_count(hyper_parameters: dict[str, Any]) -> int | None:
     class (``Predictor`` returns the argmax of its logits), whatever its number of classes; any
     other model's row has its output width. The package's signature and the model family both
     count it so, so the gate finds the published versions of a checkpoint's family."""
-    if (hyper_parameters.get("task_type") or "").lower().endswith("_classification"):
+    task = hyper_parameters.get("task_type")
+    if known_task(task) and task_spec(task).has_labels:
         return 1
     values = hyper_parameters.get("hyperparameters") or {}
     model_info = hyper_parameters.get("model_info") or {}

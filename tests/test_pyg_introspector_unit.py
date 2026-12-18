@@ -786,7 +786,7 @@ class TestInferSupportedTasks:
         for cls in (GAE, VGAE):  # VGAE inherits GAE's registered capabilities
             tasks = intro._infer_supported_tasks(cls)
             assert "link_prediction" in tasks
-            assert "node_embedding" in tasks
+            assert "node_embedding" not in tasks  # not a task type (models/task_spec.py)
             assert "graph_classification" not in tasks
 
     def test_declared_graph_output_graph_level_only(self):

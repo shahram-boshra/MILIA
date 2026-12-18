@@ -212,9 +212,14 @@ def _learning(task: str, trainer: Trainer, predictor: Predictor) -> None:
         trivial = (mean - truth).abs().mean(0)
         assert bool((error <= 0.8 * trivial).all()), f"MAE {error.tolist()} vs {trivial.tolist()}"
     elif task.endswith("classification"):
+        # predict returns a class: the target's value for integer-valued targets (one class per
+        # value, recorded in classes.values), the class index for discretized ones
+        classes = predictor.classes or {}
+        values = torch.tensor(classes["values"]) if classes.get("kind") == "integer" else None
 
         def labels(g):
-            return (g.edge_y if task.startswith("edge") else g.y).reshape(-1).long()
+            index = (g.edge_y if task.startswith("edge") else g.y).reshape(-1).long()
+            return values[index] if values is not None else index
 
         predicted = torch.cat([torch.as_tensor(predictor.predict(g)).reshape(-1) for g in test])
         truth = torch.cat([labels(g) for g in test])
@@ -228,7 +233,8 @@ def _learning(task: str, trainer: Trainer, predictor: Predictor) -> None:
 
         labels, scores = [], []
         for g in test:
-            predicted = torch.as_tensor(predictor.predict(g)).reshape(-1)
+            # Ranked by the probability of a bond (predict_proba; predict gives the 0/1 label)
+            predicted = torch.as_tensor(predictor.predict_proba(g))[:, 1].reshape(-1)
             assert predicted.numel() == g.edge_label.numel(), "one score per candidate link"
             labels += g.edge_label.reshape(-1).tolist()
             scores += predicted.tolist()

@@ -563,13 +563,11 @@ class TestInferLevelFromTaskType:
         assert result == TargetLevel.GRAPH
 
     def test_unknown_task_returns_graph(self, caplog):
-        """Test unknown task_type returns GRAPH with warning."""
-        import logging
+        """An unknown task type is refused (no prefix guess, models/task_spec.py)."""
+        from milia_pipeline.models.task_spec import UnknownTaskError
 
-        with caplog.at_level(logging.WARNING):
-            result = TargetSelectionConfig.infer_level_from_task_type("unknown_task")
-        assert result == TargetLevel.GRAPH
-        assert "Unknown task_type pattern" in caplog.text
+        with pytest.raises(UnknownTaskError, match="unknown_task"):
+            TargetSelectionConfig.infer_level_from_task_type("unknown_task")
 
     def test_case_insensitive(self):
         """Test task_type is case-insensitive."""

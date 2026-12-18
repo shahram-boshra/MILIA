@@ -247,7 +247,9 @@ class EarlyStopping(Callback):
         return self._stop
 
     def on_train_end(self, trainer):
-        """Log final early stopping state."""
+        """Log final early stopping state (none for a run that failed or scored no epoch)."""
+        if getattr(trainer, "failed", False) is True or self.best_score is None:
+            return
         if self._stop:
             logger.info(
                 f"EarlyStopping: Training stopped early. Best {self.monitor}={self.best_score:.6f}"
@@ -491,7 +493,10 @@ class ModelCheckpoint(Callback):
             logger.error(f"ModelCheckpoint: Failed to save checkpoint: {e}")
 
     def on_train_end(self, trainer):
-        """Save final checkpoint if save_last is True."""
+        """Save final checkpoint if save_last is True (not for a run that failed: its state is
+        the one the error left)."""
+        if getattr(trainer, "failed", False) is True:
+            return
         if self.save_last:
             last_path = self.dirpath / "last.pt"
             try:
@@ -839,9 +844,11 @@ class ProgressBar(Callback):
         )
 
     def on_train_end(self, trainer):
-        """Display completion message."""
+        """Display completion message (none for a run that failed or never started)."""
         import time
 
+        if getattr(trainer, "failed", False) is True or self.start_time is None:
+            return
         elapsed = time.time() - self.start_time
         logger.info("=" * 70)
         logger.info(f"Training completed in {elapsed:.2f}s ({elapsed / 60:.2f}min)")

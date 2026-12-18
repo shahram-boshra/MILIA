@@ -9,7 +9,10 @@ one value per bond, and Chemprop predicts one per bond), so the two directions a
 - regression outputs are averaged (and so are their targets and ensemble spreads, so that a
   calibration and the intervals it gives are computed on the rows the files report);
 - a classifier's class probabilities (softmax) are averaged and its class is their argmax;
-- a binary output's probability (sigmoid, as PyG's link decoders return) is averaged.
+- a binary output's probability (sigmoid, as PyG's link decoders return) is averaged and its
+  label is 1 when the averaged probability is at least ``task_spec.BINARY_THRESHOLD``.
+
+The task's specification (``models/task_spec.py``) decides which: its kind and its activation.
 
 Each score is mapped to its molecule by its source atom (``batch[pairs[0]]``). The prediction
 files (``Predictor.predict_edges``) and the conformal calibration (``Trainer.calibrate``) use the
@@ -24,7 +27,7 @@ from collections.abc import Sequence
 import torch
 from torch_geometric.data import Batch, Data
 
-from milia_pipeline.models.capabilities import LABEL_TASKS
+from milia_pipeline.models.task_spec import BINARY_THRESHOLD, task_spec
 
 __all__ = [
     "molecule_pair_rows",
@@ -42,8 +45,8 @@ def scored_pairs(data: Data) -> torch.Tensor:
 
 
 def is_probability_task(task: str) -> bool:
-    """A task whose outputs are averaged as probabilities (``capabilities.LABEL_TASKS``)."""
-    return task in LABEL_TASKS
+    """A task whose outputs are averaged as probabilities (a label task: classification, binary)."""
+    return task_spec(task).has_labels
 
 
 def pair_scores(raw: torch.Tensor, task: str) -> torch.Tensor:
@@ -52,16 +55,21 @@ def pair_scores(raw: torch.Tensor, task: str) -> torch.Tensor:
     (sigmoid)."""
     width = math.prod(raw.shape[1:]) if raw.dim() > 1 else 1  # also with no pairs scored
     scores = raw.reshape(raw.size(0), width).float()
-    if not is_probability_task(task):
+    activation = task_spec(task).activation
+    if activation is None:
         return scores
-    return scores.sigmoid() if scores.size(1) == 1 else scores.softmax(dim=-1)
+    return scores.sigmoid() if activation == "sigmoid" else scores.softmax(dim=-1)
 
 
 def pair_outputs(scores: torch.Tensor, task: str) -> torch.Tensor:
-    """What a pair's row reports: regression values, a classifier's class (the argmax of its
-    averaged probabilities), or a binary output's probability."""
-    if is_probability_task(task) and scores.size(1) > 1:
+    """What a pair's row reports (``predict``'s convention): regression values, a classifier's
+    class index (the argmax of its averaged probabilities), or a binary output's label (1 when
+    its averaged probability is at least ``BINARY_THRESHOLD``)."""
+    spec = task_spec(task)
+    if spec.is_classification:
         return scores.argmax(dim=-1)
+    if spec.is_binary:
+        return (scores.reshape(-1) >= BINARY_THRESHOLD).long()
     return scores
 
 

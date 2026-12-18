@@ -15,6 +15,8 @@ import torch
 import torch.nn as nn
 from torch_geometric.data import Data
 
+from milia_pipeline.models.task_spec import task_spec
+
 from .architecture_builder import LayerConfig
 
 # Import layer registry and builder
@@ -212,7 +214,8 @@ class ArchitectureValidator:
         suggestions = []
 
         # Check graph-level task requirements
-        if "graph" in task_type.lower():
+        level = task_spec(task_type).level
+        if level == "graph":
             # Must have pooling layer
             has_pooling = any(
                 self.registry.get_layer_metadata(layer.type).category == LayerCategory.POOLING
@@ -226,7 +229,7 @@ class ArchitectureValidator:
                 )
 
         # Check node-level task requirements
-        elif "node" in task_type.lower():
+        elif level == "node":
             # Should not have pooling
             pooling_layers = [
                 (i, layer.type)

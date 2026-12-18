@@ -45,6 +45,7 @@ import pandas as pd
 from milia_pipeline.exceptions import DeploymentError
 from milia_pipeline.models.capabilities import output_level
 from milia_pipeline.models.input_contract import IDENTIFIER, STRUCTURE, unserved_reason
+from milia_pipeline.models.task_spec import known_task, task_spec
 
 __all__ = [
     "DOMAIN_COLUMNS",
@@ -187,7 +188,8 @@ def pyfunc_signature(manifest: dict[str, Any]) -> Any:
 
 def _names_pairs(manifest: dict[str, Any]) -> bool:
     """A structure row may name the atom pairs to score: a link-prediction model (serving.py)."""
-    return (manifest.get("task_type") or "").lower() == "link_prediction"
+    task = manifest.get("task_type")
+    return known_task(task) and task_spec(task).splitter == "links"
 
 
 def _accepted(manifest: dict[str, Any]) -> list[str]:

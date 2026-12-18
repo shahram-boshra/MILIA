@@ -24,14 +24,27 @@ DEFAULT_TARGET_SCALING = "standard"
 
 
 def build_loss(training_config: dict[str, Any], task_type: str | None) -> nn.Module:
-    """The configured loss (``loss.name``, ``loss.params``); no name: the task's default loss."""
+    """The configured loss (``loss.name``, ``loss.params``); no name: the task's default loss.
+
+    Without a task type the configured loss is built as named (there is no task to check it
+    against or take a default from); with neither, the call is refused.
+
+    Raises:
+        ValueError: No loss name and no task type.
+    """
     from milia_pipeline.models.training.loss_functions import LossRegistry
 
     loss_config = (training_config or {}).get("loss") or {}
     name = loss_config.get("name") or None
-    return LossRegistry.get_loss_for_task(
-        task_type=task_type or "", name=name, params=loss_config.get("params") or {}
-    )
+    params = loss_config.get("params") or {}
+    if task_type is None:
+        if name is None:
+            raise ValueError(
+                "No loss configured (models.training.loss.name) and no task type to take the "
+                "default loss from"
+            )
+        return LossRegistry.get_loss(name, params)
+    return LossRegistry.get_loss_for_task(task_type=task_type, name=name, params=params)
 
 
 def build_optimizer(model: nn.Module, training_config: dict[str, Any]) -> Any:

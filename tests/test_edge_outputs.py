@@ -85,7 +85,10 @@ def test_link_prediction_scores_the_pairs_the_data_names(tmp_path):
         x = np.array([1.0, 2.0, 3.0]) * (i + 1)
         np.testing.assert_array_equal(molecule["pairs"], [[1, 2], [0, 1]])
         expected = 1 / (1 + np.exp(-np.array([x[1] * x[2], x[0] * x[1]])))  # probabilities
-        np.testing.assert_allclose(molecule["values"][:, 0], expected, rtol=1e-6)
+        # predict_edges follows predict: the label (probability 0.5 or more), and the
+        # probabilities [P(0), P(1)] beside it
+        np.testing.assert_allclose(molecule["probabilities"][:, 1], expected, rtol=1e-6)
+        np.testing.assert_array_equal(molecule["values"], (expected >= 0.5).astype(np.int64))
 
 
 def test_a_model_that_does_not_give_one_row_per_scored_pair_is_refused(tmp_path):
@@ -275,4 +278,5 @@ def test_a_built_link_predictor_scores_the_pairs_the_data_names(tmp_path):
     predictor = Predictor(model=model, working_root_dir=tmp_path, task_type="link_prediction")
     for molecule in predictor.predict_edges(graphs, batch_size=2):
         np.testing.assert_array_equal(molecule["pairs"], [[1, 2], [0, 1]])
-        assert molecule["values"].shape == (2, 1)
+        assert molecule["values"].shape == (2,)  # one 0/1 label per pair
+        assert molecule["probabilities"].shape == (2, 2)

@@ -84,6 +84,7 @@ def test_the_server_predicts_a_bondless_molecule_with_bonded_ones(tmp_path):
             "in_channels": convert_to_pyg("CCO", format="smiles").x.shape[1],
             "hidden_channels": 8,
             "num_layers": 2,
+            "out_channels": 1,  # no sample graph sizes the output: its width is given
         },
         task_type="graph_regression",
     )

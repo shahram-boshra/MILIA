@@ -11,6 +11,8 @@ Version: 1.1.0
 import logging
 from typing import Any
 
+from milia_pipeline.models.task_spec import task_spec
+
 from .architecture_builder import ArchitectureBuilder
 
 logger = logging.getLogger(__name__)
@@ -104,7 +106,7 @@ class ArchitectureTemplates:
                 builder.add_layer("Dropout", p=dropout)
 
         # Add output layers
-        if "graph" in task_type:
+        if task_spec(task_type).level == "graph":
             builder.add_layer("global_mean_pool")
 
         builder.add_layer("Linear", out_features=out_channels)
@@ -173,7 +175,7 @@ class ArchitectureTemplates:
                 builder.add_layer("Dropout", p=dropout)
 
         # Add output layers
-        if "graph" in task_type:
+        if task_spec(task_type).level == "graph":
             builder.add_layer("global_mean_pool")
 
         builder.add_layer("Linear", out_features=out_channels)
@@ -248,7 +250,7 @@ class ArchitectureTemplates:
             builder.add_residual_connection(start_pos, end_pos, connection_type="add")
 
         # Add output layers
-        if "graph" in task_type:
+        if task_spec(task_type).level == "graph":
             builder.add_layer("global_mean_pool")
 
         builder.add_layer("Linear", out_features=out_channels)
@@ -323,7 +325,7 @@ class ArchitectureTemplates:
                 builder.add_layer("Dropout", p=dropout)
 
         # Add output layers
-        if "graph" in task_type:
+        if task_spec(task_type).level == "graph":
             builder.add_layer("global_mean_pool")
 
         builder.add_layer("Linear", out_features=out_channels)
@@ -451,7 +453,7 @@ class ArchitectureTemplates:
                 builder.add_layer("Dropout", p=dropout)
 
         # Add output layers
-        if "graph" in task_type:
+        if task_spec(task_type).level == "graph":
             builder.add_layer("global_mean_pool")
 
         builder.add_layer("Linear", out_features=out_channels)
@@ -518,7 +520,7 @@ class ArchitectureTemplates:
                 builder.add_layer("Dropout", p=dropout)
 
         # Add output layers
-        if "graph" in task_type:
+        if task_spec(task_type).level == "graph":
             builder.add_layer("global_add_pool")  # GIN typically uses sum pooling
 
         builder.add_layer("Linear", out_features=out_channels)

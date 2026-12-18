@@ -56,7 +56,7 @@ def test_tasks_follow_the_primary_output():
     forces = ModelCapabilities(outputs=(OutputSpec("forces", "node", "vector", width=3),))
     assert supported_tasks(forces) == ("node_regression",)
     embedding = ModelCapabilities(outputs=(OutputSpec("embedding", "node", "embedding"),))
-    assert supported_tasks(embedding) == ("link_prediction", "node_embedding")
+    assert supported_tasks(embedding) == ("link_prediction",)
 
 
 @pytest.mark.parametrize(
@@ -245,7 +245,7 @@ def test_capabilities_match_real_outputs(name, hyperparameters, primary, molecul
         ("SchNet", GRAPH_TASKS),
         ("ViSNet", GRAPH_TASKS),
         ("GNNFF", ("node_regression",)),
-        ("ARGVA", ("link_prediction", "node_embedding")),
+        ("ARGVA", ("link_prediction",)),
     ],
 )
 def test_registry_tasks_come_from_capabilities(name, tasks):

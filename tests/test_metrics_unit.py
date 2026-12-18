@@ -45,6 +45,8 @@ import pytest
 import torch
 import torch.nn as nn
 
+from milia_pipeline.models.task_spec import TASK_SPECS, UnknownTaskError
+
 # Import the module under test
 from milia_pipeline.models.training.metrics import (
     TORCHMETRICS_AVAILABLE,
@@ -980,11 +982,9 @@ class TestMetricsRegistryGetMetricsForTask:
 
     @pytest.mark.skipif(not TORCHMETRICS_AVAILABLE, reason="TorchMetrics required")
     def test_get_metrics_for_task_unknown_task_defaults(self):
-        """Test unknown task type gets default metrics."""
-        metrics = MetricsRegistry.get_metrics_for_task("unknown_task_xyz")
-
-        # Should get fallback defaults (mse, mae)
-        assert any(name in metrics for name in ["mse", "mae"])
+        """An unknown task type is refused, naming the known ones (models/task_spec.py)."""
+        with pytest.raises(UnknownTaskError, match="graph_regression"):
+            MetricsRegistry.get_metrics_for_task("unknown_task_xyz")
 
     @pytest.mark.skipif(not TORCHMETRICS_AVAILABLE, reason="TorchMetrics required")
     def test_get_metrics_for_task_with_params(self):
@@ -1028,11 +1028,9 @@ class TestMetricsRegistryGetMetricsForTask:
 
     @pytest.mark.skipif(not TORCHMETRICS_AVAILABLE, reason="TorchMetrics required")
     def test_get_metrics_for_task_none_task_type(self):
-        """Test getting metrics with None task_type."""
-        metrics = MetricsRegistry.get_metrics_for_task(None)
-
-        # Should get fallback defaults
-        assert isinstance(metrics, dict)
+        """A task type is required."""
+        with pytest.raises(UnknownTaskError):
+            MetricsRegistry.get_metrics_for_task(None)
 
     @pytest.mark.skipif(not TORCHMETRICS_AVAILABLE, reason="TorchMetrics required")
     def test_get_metrics_for_task_partial_compatible_metrics(self, caplog):
@@ -1061,20 +1059,17 @@ class TestMetricsRegistryGetMetricsForTask:
             def __init__(self, **kwargs):
                 raise ValueError("Intentional failure for testing")
 
-        # Store original task defaults and replace with failing metric only
-        original_defaults = MetricsRegistry._task_to_default_metrics.get("graph_regression", [])
-
         try:
-            # Register the failing metric
+            # Register the failing metric and ask for it alone
             MetricsRegistry._metrics["failing_only"] = FailingMetric
             MetricsRegistry._regression_metrics.add("failing_only")
-            MetricsRegistry._task_to_default_metrics["graph_regression"] = ["failing_only"]
 
             with pytest.raises(RuntimeError, match="No metrics could be created"):
-                MetricsRegistry.get_metrics_for_task("graph_regression")
+                MetricsRegistry.get_metrics_for_task(
+                    "graph_regression", metric_names=["failing_only"]
+                )
         finally:
             # Cleanup is handled by cleanup_registry fixture
-            MetricsRegistry._task_to_default_metrics["graph_regression"] = original_defaults
             if "failing_only" in MetricsRegistry._metrics:
                 del MetricsRegistry._metrics["failing_only"]
             MetricsRegistry._regression_metrics.discard("failing_only")
@@ -1174,12 +1169,9 @@ class TestMetricsRegistryGetDefaultMetricsForTask:
         assert isinstance(defaults, list)
 
     def test_get_default_metrics_unknown_task(self):
-        """Test default metrics for unknown task type."""
-        defaults = MetricsRegistry.get_default_metrics_for_task("unknown_task")
-
-        # Should return fallback defaults
-        assert isinstance(defaults, list)
-        assert "mse" in defaults or "mae" in defaults
+        """An unknown task type is refused."""
+        with pytest.raises(UnknownTaskError):
+            MetricsRegistry.get_default_metrics_for_task("unknown_task")
 
     def test_get_default_metrics_case_insensitive(self):
         """Test default metrics lookup is case-insensitive."""
@@ -1189,17 +1181,14 @@ class TestMetricsRegistryGetDefaultMetricsForTask:
         assert defaults1 == defaults2
 
     def test_get_default_metrics_none_task(self):
-        """Test default metrics for None task type."""
-        defaults = MetricsRegistry.get_default_metrics_for_task(None)
-
-        # Should return fallback defaults
-        assert isinstance(defaults, list)
+        """A task type is required."""
+        with pytest.raises(UnknownTaskError):
+            MetricsRegistry.get_default_metrics_for_task(None)
 
     def test_get_default_metrics_empty_string(self):
-        """Test default metrics for empty string task type."""
-        defaults = MetricsRegistry.get_default_metrics_for_task("")
-
-        assert isinstance(defaults, list)
+        """An empty task type is refused."""
+        with pytest.raises(UnknownTaskError):
+            MetricsRegistry.get_default_metrics_for_task("")
 
 
 # =============================================================================
@@ -1287,9 +1276,9 @@ class TestMetricsRegistryIsMetricCompatibleWithTask:
         assert isinstance(result, bool)
 
     def test_none_task_type(self):
-        """Test None task type handling."""
-        result = MetricsRegistry.is_metric_compatible_with_task("mse", None)
-        assert isinstance(result, bool)
+        """A task type is required."""
+        with pytest.raises(UnknownTaskError):
+            MetricsRegistry.is_metric_compatible_with_task("mse", None)
 
     def test_empty_string_handling(self):
         """Test empty string handling."""
@@ -1995,8 +1984,9 @@ class TestTaskTypeCategorization:
         assert len(overlap) == 0
 
     def test_task_to_default_metrics_mapping(self):
-        """Test task to default metrics mapping is complete."""
-        mapping = MetricsRegistry._task_to_default_metrics
+        """Every task type's specification names default metrics the registry holds."""
+        mapping = {name: list(spec.default_metrics) for name, spec in TASK_SPECS.items()}
+        assert all(m in MetricsRegistry._metrics for names in mapping.values() for m in names)
 
         assert "graph_regression" in mapping
         assert "graph_classification" in mapping

@@ -270,6 +270,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Each task type is declared once, in `milia_pipeline.models.task_spec` (`TaskSpec`, `task_spec`): its level, kind,
+  target attributes, preparation, splitting, output width rule and activation, prediction convention, default loss
+  and metrics, and whether targets are scaled and conformal intervals apply. Data preparation, the factory, the
+  Trainer, HPO, losses, metrics, edge decoding, prediction, serving, MLflow and packaging read it instead of testing
+  task names, and an unknown task type is refused, naming the known ones.
+- The output width follows the task and the data (`output_width.task_output_width`): one logit for link prediction,
+  the class count data preparation made, or the selected target columns (else the target columns the sample graph
+  carries at the task's level). HPO trials, cross-validation folds and the final HPO model of node tasks now get it
+  (they took the configured `out_channels`, so outputs of width 32 met one target). A configured `out_channels` is
+  used only where the data cannot tell, and refused when it differs; `configs/models.yaml` no longer sets it, so an
+  edge task's network embeds at `hidden_channels`. A custom architecture whose last layer is not the task's width gets
+  a `Linear` output layer, recorded with its layers, and an edge task's custom architecture gets the pair decoder; a
+  network whose width is fixed by its construction (PyG `RECT_L`) gets a prediction head to a node task's width.
+- Classification of integer-valued targets (any dtype, every value integral) gives one class per distinct value of the
+  full dataset, so a value seen only in validation or test has a class; the checkpoint records the values
+  (`targets.classes.values`). Real-valued targets keep quantile bins.
+- Predictions follow the scikit-learn convention: `predict`, `predict_batch`, `predict_edges`, serving and MLflow
+  return regression values, a classifier's class value (the class index of discretized targets) and a binary task's
+  label (1 at probability 0.5 or more; before, link prediction returned logits from `predict` and probabilities from
+  `predict_edges`). `Predictor.predict_proba` and `predict_proba_batch` return probabilities, and `predict_edges` rows
+  of label tasks carry `probabilities`.
 - Supported Python: 3.12, 3.13 and 3.14 (`requires-python = ">=3.12,<3.15"`; before, 3.11.5–3.12). 3.11 is dropped:
   NumPy 2.5, SciPy 1.18 and NetworkX 3.7 require 3.12, and 3.11 left SPEC 0's support window in 2025 Q4. 3.12 stays
   (no dependency requires dropping it; Python security fixes until 2028-10). 3.15 is not yet supported: torch
@@ -525,6 +546,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- `node_embedding` as a task type: it had no data preparation, no training path and no command-line choice. Embedding
+  models serve link prediction.
+- The task-name fallbacks: the Trainer's edge targets read only the attribute the task's specification names (no
+  `edge_value` or `y` taken in its place), and `_edge_regression_target_width` and HPO's `_get_loss_name_for_task`
+  are replaced by the specification.
 - The converter's second molecule-creation branch (`_create_pyg_data_with_enhanced_utils`,
   `_should_use_enhanced_utils`, `uses_enhanced_utils` in the integration status), which raised a `TypeError` for every
   molecule and fell back to the creation path above, and the branch that built a graph with atomic numbers as `x` when
@@ -545,6 +571,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Callbacks write no summary of a failed run: `EarlyStopping` and `ProgressBar` read scores and times that do not
+  exist and raised over the run's own error, and `ModelCheckpoint` no longer saves `last.pt` of the state an error
+  left.
 - A checkpoint is rebuilt as it was trained, with no sample graph: every constructor input the factory derived
   from the data is recorded where it was derived (`milia_pipeline.models.build_inputs`) and written to
   `hyperparameters_values`, and the rebuild takes the recorded value instead of deriving or guessing it.

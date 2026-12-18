@@ -17,7 +17,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from milia_pipeline.models.capabilities import LABEL_TASKS, REGRESSION_TASKS
+from milia_pipeline.models.task_spec import task_spec
 
 logger = logging.getLogger(__name__)
 
@@ -414,20 +414,6 @@ class LossRegistry:
     _classification_losses = {"cross_entropy", "ce", "nll", "bce", "bce_with_logits", "focal"}
     _regression_losses = {"mse", "mae", "l1", "huber", "smooth_l1", "rmse", "weighted_mse"}
 
-    # Task type to default loss mapping
-    _task_to_default_loss = {
-        # Classification tasks → CrossEntropyLoss (expects Long targets)
-        "graph_classification": "cross_entropy",
-        "node_classification": "cross_entropy",
-        "edge_classification": "cross_entropy",
-        # Regression tasks → MSELoss (expects Float targets)
-        "graph_regression": "mse",
-        "node_regression": "mse",
-        "edge_regression": "mse",
-        # Link prediction → BCEWithLogitsLoss (binary classification)
-        "link_prediction": "bce_with_logits",
-    }
-
     @classmethod
     def get_loss_for_task(
         cls, task_type: str, name: str | None = None, params: dict[str, Any] | None = None
@@ -440,9 +426,9 @@ class LossRegistry:
         PRODUCTION-READY: Handles all task types with appropriate loss functions,
                           provides clear logging for transparency, prevents dtype
                           mismatch errors between loss functions and targets.
-        FUTURE-PROOF: Extensible via _task_to_default_loss and _classification_losses/
-                      _regression_losses class attributes. Easy to add new task types
-                      or loss functions without modifying this method.
+        FUTURE-PROOF: A task's default loss comes from its specification
+                      (``models/task_spec.py``); loss families from the
+                      _classification_losses/_regression_losses class attributes.
 
         Loss Selection Strategy:
         1. If name is provided and compatible with task → use it
@@ -474,13 +460,13 @@ class LossRegistry:
             >>> loss_fn = LossRegistry.get_loss_for_task('graph_classification', 'mse')
             >>> # Warning logged, returns CrossEntropyLoss (auto-corrected)
         """
-        task_lower = task_type.lower() if task_type else ""
         name_lower = name.lower() if name else ""
 
-        # Determine task category: one declaration (capabilities.LABEL_TASKS / REGRESSION_TASKS),
-        # the same one is_loss_compatible_with_task, the metrics and the Trainer read
-        is_classification = task_lower in LABEL_TASKS
-        is_regression = task_lower in REGRESSION_TASKS
+        # The task's specification (models/task_spec.py): its kind and default loss, as the
+        # metrics, the Trainer and HPO read them; an unknown task type is refused
+        spec = task_spec(task_type)
+        is_classification = spec.has_labels
+        is_regression = spec.is_regression
 
         final_loss_name = None
 
@@ -488,7 +474,7 @@ class LossRegistry:
             # User specified a loss - check compatibility
             if is_classification and name_lower in cls._regression_losses:
                 # INCOMPATIBLE: regression loss for a task whose targets are class labels
-                default = cls._task_to_default_loss.get(task_lower, "cross_entropy")
+                default = spec.default_loss
                 logger.warning(
                     f"Task '{task_type}' is classification but loss '{name}' is for regression. "
                     f"Its targets are class labels, not values, so '{name}' cannot fit them. "
@@ -497,7 +483,7 @@ class LossRegistry:
                 final_loss_name = default
             elif is_regression and name_lower in cls._classification_losses:
                 # INCOMPATIBLE: classification loss for regression task
-                default = cls._task_to_default_loss.get(task_lower, "mse")
+                default = spec.default_loss
                 logger.warning(
                     f"Task '{task_type}' is regression but loss '{name}' is for classification. "
                     f"Regression targets are Float but '{name}' expects Long class indices. "
@@ -509,7 +495,7 @@ class LossRegistry:
                 final_loss_name = name_lower
         else:
             # No loss specified - auto-select based on task type
-            final_loss_name = cls._task_to_default_loss.get(task_lower, "mse")
+            final_loss_name = spec.default_loss
             logger.info(f"Auto-selected loss '{final_loss_name}' for task type '{task_type}'")
 
         return cls.get_loss(final_loss_name, params)
@@ -531,8 +517,7 @@ class LossRegistry:
             >>> LossRegistry.get_default_loss_for_task('graph_regression')
             'mse'
         """
-        task_lower = task_type.lower() if task_type else ""
-        return cls._task_to_default_loss.get(task_lower, "mse")
+        return task_spec(task_type).default_loss
 
     @classmethod
     def is_loss_compatible_with_task(cls, loss_name: str, task_type: str) -> bool:
@@ -553,10 +538,9 @@ class LossRegistry:
             False
         """
         name_lower = loss_name.lower() if loss_name else ""
-        task_lower = task_type.lower() if task_type else ""
-
-        is_classification = task_lower in LABEL_TASKS
-        is_regression = task_lower in REGRESSION_TASKS
+        spec = task_spec(task_type)
+        is_classification = spec.has_labels
+        is_regression = spec.is_regression
 
         if is_classification and name_lower in cls._regression_losses:
             return False

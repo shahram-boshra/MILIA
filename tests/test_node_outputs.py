@@ -39,7 +39,7 @@ from milia_pipeline.models.training.trainer import Trainer
         ("graph_regression", "graph"),
         ("Graph_Classification", "graph"),
         ("node_regression", "node"),
-        ("node_embedding", "node"),
+        ("node_embedding", None),  # not a task type (models/task_spec.py)
         ("edge_regression", "edge"),
         ("link_prediction", "edge"),
         ("regression", None),

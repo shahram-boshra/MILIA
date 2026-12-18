@@ -62,6 +62,7 @@ except ImportError:
 
 from milia_pipeline.models.capabilities import output_level
 from milia_pipeline.models.readout import configured_readout, with_readout
+from milia_pipeline.models.task_spec import task_spec
 from milia_pipeline.models.training.components import (
     build_loss,
     build_optimizer,
@@ -333,32 +334,6 @@ def infer_task_type(
 # =============================================================================
 
 
-def _get_loss_name_for_task(task_type: str) -> str:
-    """
-    Get the appropriate loss function name for a given task type.
-
-    This is DYNAMIC (based on task_type string), PRODUCTION-READY (handles
-    all known task types), and FUTURE-PROOF (easy to extend).
-
-    Args:
-        task_type: Task type string (e.g., 'graph_regression', 'link_prediction')
-
-    Returns:
-        Loss function name for LossRegistry (e.g., 'mse', 'bce_with_logits')
-    """
-    task_lower = task_type.lower()
-
-    if task_lower == "link_prediction":
-        # Link prediction is binary classification (edge exists or not)
-        return "bce_with_logits"
-    elif "classification" in task_lower:
-        # Multi-class classification
-        return "cross_entropy"
-    else:
-        # Default for regression tasks (graph_regression, node_regression, edge_regression)
-        return "mse"
-
-
 def _create_loss_from_registry(task_type: str, loss_params: dict[str, Any] | None = None):
     """
     Create loss function using LossRegistry with automatic task-based selection.
@@ -372,20 +347,11 @@ def _create_loss_from_registry(task_type: str, loss_params: dict[str, Any] | Non
     Returns:
         Instantiated loss function
     """
-    import torch.nn as nn
-
     if LossRegistry is None:
-        # Fallback if registry not available
-        logger.warning("LossRegistry not available, using inline fallback")
-        task_lower = task_type.lower()
-        if task_lower == "link_prediction":
-            return nn.BCEWithLogitsLoss()
-        elif "classification" in task_lower:
-            return nn.CrossEntropyLoss()
-        else:
-            return nn.MSELoss()
+        raise ImportError("HPO needs the LossRegistry (milia_pipeline.models.training)")
 
-    loss_name = _get_loss_name_for_task(task_type)
+    # The task's default loss (models/task_spec.py), as standard training selects it
+    loss_name = task_spec(task_type).default_loss
     loss_fn = LossRegistry.get_loss(loss_name, loss_params)
     logger.debug(f"Created loss '{loss_name}' for task '{task_type}' via LossRegistry")
     return loss_fn
@@ -1592,7 +1558,7 @@ class HPOManager:
             try:
                 # The loss the trials train with: the configured models.training.loss.name, else the
                 # task's default (training/components.build_loss)
-                loss_name = configured_loss or _get_loss_name_for_task(task_type)
+                loss_name = configured_loss or task_spec(task_type).default_loss
                 loss_params_dict = LossRegistry.get_valid_params(loss_name)
                 valid_loss_params = set(loss_params_dict.keys())
                 logger.debug(f"Loss '{loss_name}' accepts parameters: {sorted(valid_loss_params)}")

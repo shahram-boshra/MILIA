@@ -19,7 +19,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from milia_pipeline.models.capabilities import LABEL_TASKS, REGRESSION_TASKS
+from milia_pipeline.models.task_spec import task_spec
 
 # TorchMetrics imports - MUST be available (added to environment.yml)
 try:
@@ -135,21 +135,6 @@ class MetricsRegistry:
     # Classification vs Regression metric categories
     _classification_metrics: set[str] = {"accuracy", "precision", "recall", "f1", "auroc", "auprc"}
     _regression_metrics: set[str] = {"mse", "mae", "rmse", "r2", "mape", "explained_variance"}
-
-    # Task type to default metrics mapping
-    # CRITICAL: Defines fallback metrics when config metrics are incompatible
-    _task_to_default_metrics: dict[str, list[str]] = {
-        # Regression tasks → Regression metrics
-        "graph_regression": ["mae", "mse", "rmse", "r2"],
-        "node_regression": ["mae", "mse", "rmse", "r2"],
-        "edge_regression": ["mae", "mse", "rmse", "r2"],
-        # Classification tasks → Classification metrics
-        "graph_classification": ["accuracy", "f1", "precision", "recall", "auroc"],
-        "node_classification": ["accuracy", "f1", "precision", "recall"],
-        "edge_classification": ["accuracy", "f1", "precision", "recall"],
-        # Link prediction → Binary classification metrics
-        "link_prediction": ["auroc", "auprc", "accuracy"],
-    }
 
     @classmethod
     def get_metric(
@@ -416,7 +401,7 @@ class MetricsRegistry:
 
         DYNAMIC: Validates config metrics against task type, falls back to defaults
         PRODUCTION-READY: Logs warnings on incompatibility, never fails silently
-        FUTURE-PROOF: Extensible via _task_to_default_metrics
+        FUTURE-PROOF: A task's default metrics come from its specification (models/task_spec.py)
 
         Metric Selection Strategy:
         1. If metric_names provided and ALL compatible with task → use them
@@ -445,14 +430,15 @@ class MetricsRegistry:
             ... )
             >>> # Warning logged, returns default regression metrics
         """
-        task_lower = task_type.lower() if task_type else ""
         params = params or {}
 
-        # Determine task category (capabilities.LABEL_TASKS, as the loss selection)
-        is_classification = task_lower in LABEL_TASKS
+        # The task's specification (models/task_spec.py): its kind and default metrics, as the
+        # loss selection reads them; an unknown task type is refused
+        spec = task_spec(task_type)
+        is_classification = spec.has_labels
 
         # Get default metrics for this task type
-        default_metrics = cls._task_to_default_metrics.get(task_lower, ["mse", "mae"])
+        default_metrics = list(spec.default_metrics)
 
         # Determine which metrics to use
         if metric_names:
@@ -491,7 +477,7 @@ class MetricsRegistry:
             # Determine task type based on task_type and num_classes
             # link_prediction is always binary (predicting edge existence: yes/no)
             # Other classification tasks depend on num_classes
-            if task_lower == "link_prediction":
+            if spec.is_binary:
                 # Link prediction is inherently binary (edge exists or not)
                 metric_params["task"] = "binary"
                 logger.debug("link_prediction: Setting task='binary' for classification metrics")
@@ -538,8 +524,7 @@ class MetricsRegistry:
         Returns:
             List of default metric names for the task type
         """
-        task_lower = task_type.lower() if task_type else ""
-        return cls._task_to_default_metrics.get(task_lower, ["mse", "mae"])
+        return list(task_spec(task_type).default_metrics)
 
     @classmethod
     def is_metric_compatible_with_task(cls, metric_name: str, task_type: str) -> bool:
@@ -554,10 +539,9 @@ class MetricsRegistry:
             True if compatible, False otherwise
         """
         name_lower = metric_name.lower() if metric_name else ""
-        task_lower = task_type.lower() if task_type else ""
-
-        is_classification_task = task_lower in LABEL_TASKS
-        is_regression_task = task_lower in REGRESSION_TASKS
+        spec = task_spec(task_type)
+        is_classification_task = spec.has_labels
+        is_regression_task = spec.is_regression
 
         if is_classification_task and name_lower in cls._regression_metrics:
             return False

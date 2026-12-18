@@ -149,18 +149,18 @@ def head_for(
     """The head to build: as recorded under ``HEAD_KEY``, else as the network declares.
 
     Raises:
-        ValueError: The recorded value is neither ``None`` nor one of ``HEAD_REASONS``.
+        ValueError: The recorded value is neither ``None`` nor one of ``RECORDED_HEADS``.
     """
-    from milia_pipeline.models.capabilities import HEAD_REASONS
+    from milia_pipeline.models.capabilities import RECORDED_HEADS
 
     recorded = hyperparameters.get(HEAD_KEY, _DECLARED)
     if recorded is _DECLARED:
         return capabilities.head
-    if recorded is None or recorded in HEAD_REASONS:
+    if recorded is None or recorded in RECORDED_HEADS:
         return recorded
     raise ValueError(
         f"{model_name}: {HEAD_KEY}={recorded!r} is not a recorded prediction head (None or one "
-        f"of {HEAD_REASONS})"
+        f"of {RECORDED_HEADS})"
     )
 
 

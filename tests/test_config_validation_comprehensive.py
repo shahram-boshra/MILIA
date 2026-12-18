@@ -1244,8 +1244,9 @@ class TestConfigBridgeEnums:
     def test_task_type_enum_values(self):
         from milia_pipeline.models.utils.config_bridge import TaskType
 
-        assert len(TaskType) == 6
+        assert len(TaskType) == 7  # one per specified task type
         assert TaskType.GRAPH_REGRESSION.value == "graph_regression"
+        assert TaskType.EDGE_CLASSIFICATION.value == "edge_classification"
 
     def test_loss_function_enum_values(self):
         from milia_pipeline.models.utils.config_bridge import LossFunction

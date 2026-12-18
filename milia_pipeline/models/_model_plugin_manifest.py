@@ -32,26 +32,15 @@ from pydantic import (
 
 from milia_pipeline.exceptions import PluginValidationError
 from milia_pipeline.models.registry.pyg_introspector import ModelCategory
+from milia_pipeline.models.task_spec import TASK_SPECS
 
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 2
 LEGACY_REMOVAL_VERSION = "2.0.0"
 
-# Task names MILIA's model metadata uses (the vocabulary of task inference in
-# ``registry/pyg_introspector.py``).
-KNOWN_TASKS = frozenset(
-    {
-        "node_classification",
-        "node_regression",
-        "graph_classification",
-        "graph_regression",
-        "link_prediction",
-        "edge_regression",
-        "edge_classification",
-        "node_embedding",
-    }
-)
+# Task names MILIA's model metadata uses: the specified task types (``models/task_spec.py``)
+KNOWN_TASKS = frozenset(TASK_SPECS)
 
 # Hyperparameter schema keys and types the model factory validates against
 # (``factory/model_factory.py``, ``ModelValidator.validate_hyperparameters``).

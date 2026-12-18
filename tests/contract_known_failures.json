@@ -1,174 +1,14 @@
 {
   "known_failures": {
-    "custom/layers/edge_classification/plain::deepcopy": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after predict"
-    },
-    "custom/layers/edge_classification/plain::export_onnx": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after reload"
-    },
-    "custom/layers/edge_classification/plain::export_pt2": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after reload"
-    },
-    "custom/layers/edge_classification/plain::predict": {
-      "owner": "F169",
-      "raises": "AssertionError",
-      "reason": "output (14, 16), expected 24 rows"
-    },
-    "custom/layers/edge_classification/plain::reload": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after predict"
-    },
-    "custom/layers/edge_classification/plain::serve_equal": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after predict"
-    },
-    "custom/layers/edge_regression/plain::deepcopy": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after predict"
-    },
-    "custom/layers/edge_regression/plain::export_onnx": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after reload"
-    },
-    "custom/layers/edge_regression/plain::export_pt2": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after reload"
-    },
-    "custom/layers/edge_regression/plain::predict": {
-      "owner": "F169",
-      "raises": "AssertionError",
-      "reason": "output (14, 16), expected 24 rows"
-    },
-    "custom/layers/edge_regression/plain::reload": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after predict"
-    },
-    "custom/layers/edge_regression/plain::serve_equal": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after predict"
-    },
-    "custom/layers/graph_classification/plain::deepcopy": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after predict"
-    },
-    "custom/layers/graph_classification/plain::export_onnx": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after reload"
-    },
-    "custom/layers/graph_classification/plain::export_pt2": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after reload"
-    },
-    "custom/layers/graph_classification/plain::predict": {
-      "owner": "F169",
-      "raises": "AssertionError",
-      "reason": "output (3, 16), expected 3 columns"
-    },
-    "custom/layers/graph_classification/plain::reload": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after predict"
-    },
-    "custom/layers/graph_classification/plain::serve_equal": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after predict"
-    },
-    "custom/layers/link_prediction/plain::deepcopy": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after predict"
-    },
-    "custom/layers/link_prediction/plain::export_onnx": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after reload"
-    },
-    "custom/layers/link_prediction/plain::export_pt2": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after reload"
-    },
-    "custom/layers/link_prediction/plain::predict": {
-      "owner": "F169",
-      "raises": "AssertionError",
-      "reason": "output (14, 16), expected 12 rows"
-    },
-    "custom/layers/link_prediction/plain::reload": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after predict"
-    },
-    "custom/layers/link_prediction/plain::serve_equal": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after predict"
-    },
-    "custom/layers/node_classification/plain::deepcopy": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after predict"
-    },
-    "custom/layers/node_classification/plain::export_onnx": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after reload"
-    },
-    "custom/layers/node_classification/plain::export_pt2": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after reload"
-    },
-    "custom/layers/node_classification/plain::predict": {
-      "owner": "F169",
-      "raises": "AssertionError",
-      "reason": "output (14, 16), expected 3 columns"
-    },
-    "custom/layers/node_classification/plain::reload": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after predict"
-    },
-    "custom/layers/node_classification/plain::serve_equal": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after predict"
-    },
     "model/ARGA/link_prediction/plain::train_step": {
       "owner": "F170",
       "raises": "AssertionError",
       "reason": "6 parameters take no part in the loss, e.g. model.discriminator.lin1.weight, model.discriminator.lin1.bias, model.discriminator.lin2.weight"
     },
-    "model/ARGA/node_embedding/plain::train_step": {
-      "owner": "F169",
-      "raises": "AssertionError",
-      "reason": "6 parameters take no part in the loss, e.g. discriminator.lin1.weight, discriminator.lin1.bias, discriminator.lin2.weight"
-    },
     "model/ARGVA/link_prediction/plain::train_step": {
       "owner": "F170",
       "raises": "AssertionError",
       "reason": "6 parameters take no part in the loss, e.g. model.discriminator.lin1.weight, model.discriminator.lin1.bias, model.discriminator.lin2.weight"
-    },
-    "model/ARGVA/node_embedding/plain::train_step": {
-      "owner": "F169",
-      "raises": "AssertionError",
-      "reason": "8 parameters take no part in the loss, e.g. encoder.conv_logstd.bias, encoder.conv_logstd.lin.weight, discriminator.lin1.weight"
     },
     "model/ARLinkPredictor/edge_classification/plain::train_step": {
       "owner": "F170",
@@ -340,36 +180,6 @@
       "raises": "AssertionError",
       "reason": "24 parameters take no part in the loss, e.g. lin_in.weight, lin_in.bias, ln.weight"
     },
-    "model/RECT_L/node_classification/plain::deepcopy": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after predict"
-    },
-    "model/RECT_L/node_classification/plain::export_onnx": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after reload"
-    },
-    "model/RECT_L/node_classification/plain::export_pt2": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after reload"
-    },
-    "model/RECT_L/node_classification/plain::predict": {
-      "owner": "F169",
-      "raises": "AssertionError",
-      "reason": "output (14, 6), expected 3 columns"
-    },
-    "model/RECT_L/node_classification/plain::reload": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after predict"
-    },
-    "model/RECT_L/node_classification/plain::serve_equal": {
-      "owner": "F169",
-      "raises": "contract_baseline.AfterFailure",
-      "reason": "after predict"
-    },
     "model/SGFormer/edge_classification/plain::export_onnx": {
       "owner": "F174",
       "raises": "milia_pipeline.exceptions.ExportError",
@@ -444,16 +254,6 @@
       "owner": "F174",
       "raises": "milia_pipeline.exceptions.ExportError",
       "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: cdist only supports floating-point dtypes, X1 got: torch.int64)"
-    },
-    "task/node_classification/hpo": {
-      "owner": "F169",
-      "raises": "AssertionError",
-      "reason": "HPO exited 1: Error in training batch 0: node_classification: the model output has shape [175, 32] and the target [175] (torch.int64); the data has 10 classes"
-    },
-    "task/node_regression/hpo": {
-      "owner": "F169",
-      "raises": "AssertionError",
-      "reason": "HPO exited 1: Error in training batch 0: node_regression: the model output has shape [173, 32] and the target [173, 1] (torch.float32); they are compared element by element"
     }
   }
 }

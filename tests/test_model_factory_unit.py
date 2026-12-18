@@ -847,7 +847,7 @@ class TestModelFactoryHyperparameterProcessing:
     def test_out_channels_inferred_for_regression(
         self, mock_registry_class, mock_torch_module, sample_metadata
     ):
-        """Test out_channels is inferred as 1 for regression tasks."""
+        """out_channels follows the sample graph's regression targets (one column here)."""
         mock_registration = MagicMock()
         mock_registration.model_class = mock_torch_module
         mock_registration.metadata = sample_metadata
@@ -866,6 +866,8 @@ class TestModelFactoryHyperparameterProcessing:
             name="TestModel",
             hyperparameters={"in_channels": 16, "hidden_channels": 64},
             task_type="graph_regression",
+            # the width follows the targets the sample graph carries
+            sample_data=Data(x=torch.randn(4, 16), y=torch.zeros(1, 1)),
         )
 
         assert model is not None
@@ -944,15 +946,15 @@ class TestModelFactoryHyperparameterProcessing:
             y=torch.randint(0, 2, (10, 5)).float(),
         )
 
-        model = factory.create_model(
-            name="TestModel",
-            hyperparameters={"in_channels": 16, "hidden_channels": 64},
-            task_type="node_classification",
-            sample_data=sample_data,
-        )
-
-        assert model is not None
-        assert model.out_channels == 5
+        # A classification's width is the class count data preparation makes: one-hot
+        # columns of a sample graph do not give it
+        with pytest.raises(DataCompatibilityError, match="class count"):
+            factory.create_model(
+                name="TestModel",
+                hyperparameters={"in_channels": 16, "hidden_channels": 64},
+                task_type="node_classification",
+                sample_data=sample_data,
+            )
 
     @patch("milia_pipeline.models.factory.model_factory.ModelRegistry")
     def test_default_values_applied(self, mock_registry_class, mock_torch_module, sample_metadata):
@@ -1222,7 +1224,12 @@ class TestModelFactoryParameterFiltering:
         factory = ModelFactory()
 
         # Non-schema params should be filtered, schema params should use defaults
-        hyperparameters = {"batch_size": 32, "epochs": 100, "random_param": "value"}
+        hyperparameters = {
+            "batch_size": 32,
+            "epochs": 100,
+            "random_param": "value",
+            "out_channels": 1,
+        }
 
         model = factory.create_model(
             name="MinimalSchemaModel", hyperparameters=hyperparameters, task_type="graph_regression"
@@ -1304,6 +1311,7 @@ class TestModelFactoryParameterFiltering:
         sample_data = Data(
             x=torch.randn(10, 24),  # 24 input features
             edge_index=torch.randint(0, 10, (2, 20)),
+            y=torch.zeros(1, 1),  # one graph target: the output width
         )
 
         # Don't provide in_channels, let it be inferred
@@ -1465,7 +1473,9 @@ class TestModelFactoryParameterFilteringEdgeCases:
 
         factory = ModelFactory()
 
-        sample_data = Data(x=torch.randn(10, 16), edge_index=torch.randint(0, 10, (2, 20)))
+        sample_data = Data(
+            x=torch.randn(10, 16), edge_index=torch.randint(0, 10, (2, 20)), y=torch.zeros(1, 1)
+        )
 
         # Only non-schema params - should work via inference and defaults
         hyperparameters = {
@@ -1545,9 +1555,11 @@ class TestModelFactoryIsGraphLevelTask:
         assert ModelFactory._is_graph_level_task("graph_classification") is True
 
     def test_graph_multitask_is_graph_level(self):
-        """Test any task starting with 'graph_' is detected as graph-level."""
-        assert ModelFactory._is_graph_level_task("graph_multitask") is True
-        assert ModelFactory._is_graph_level_task("graph_property_prediction") is True
+        """No prefix guess: a task type no specification declares is refused."""
+        from milia_pipeline.models.task_spec import UnknownTaskError
+
+        with pytest.raises(UnknownTaskError):
+            ModelFactory._is_graph_level_task("graph_multitask")
 
     def test_case_insensitive_detection(self):
         """Test detection is case-insensitive."""
@@ -1576,8 +1588,11 @@ class TestModelFactoryIsGraphLevelTask:
         assert ModelFactory._is_graph_level_task(None) is False
 
     def test_empty_string_returns_false(self):
-        """Test empty string returns False (doesn't start with 'graph_')."""
-        assert ModelFactory._is_graph_level_task("") is False
+        """An empty task type is refused."""
+        from milia_pipeline.models.task_spec import UnknownTaskError
+
+        with pytest.raises(UnknownTaskError):
+            ModelFactory._is_graph_level_task("")
 
 
 class TestModelFactoryIsEdgeLevelTask:
@@ -1601,16 +1616,21 @@ class TestModelFactoryIsEdgeLevelTask:
         assert ModelFactory._is_edge_level_task("edge_classification") is True
 
     def test_link_prefix_tasks_are_edge_level(self):
-        """Test any task starting with 'link_' is edge-level (future-proof)."""
+        """link_prediction is edge-level; no prefix guess for undeclared task types."""
+        from milia_pipeline.models.task_spec import UnknownTaskError
+
         assert ModelFactory._is_edge_level_task("link_prediction") is True
-        assert ModelFactory._is_edge_level_task("link_classification") is True
-        assert ModelFactory._is_edge_level_task("link_ranking") is True
+        with pytest.raises(UnknownTaskError):
+            ModelFactory._is_edge_level_task("link_classification")
 
     def test_edge_prefix_tasks_are_edge_level(self):
-        """Test any task starting with 'edge_' is edge-level (future-proof)."""
+        """The edge tasks are edge-level; no prefix guess for undeclared task types."""
+        from milia_pipeline.models.task_spec import UnknownTaskError
+
         assert ModelFactory._is_edge_level_task("edge_regression") is True
         assert ModelFactory._is_edge_level_task("edge_classification") is True
-        assert ModelFactory._is_edge_level_task("edge_property_prediction") is True
+        with pytest.raises(UnknownTaskError):
+            ModelFactory._is_edge_level_task("edge_property_prediction")
 
     def test_case_insensitive_detection(self):
         """Test detection is case-insensitive."""
@@ -1639,8 +1659,11 @@ class TestModelFactoryIsEdgeLevelTask:
         assert ModelFactory._is_edge_level_task(None) is False
 
     def test_empty_string_returns_false(self):
-        """Test empty string returns False."""
-        assert ModelFactory._is_edge_level_task("") is False
+        """An empty task type is refused."""
+        from milia_pipeline.models.task_spec import UnknownTaskError
+
+        with pytest.raises(UnknownTaskError):
+            ModelFactory._is_edge_level_task("")
 
 
 # =============================================================================
@@ -2097,7 +2120,7 @@ class TestModelFactoryCustomArchitecture:
 
         model = factory.create_model(
             name="custom",
-            hyperparameters={"architecture_config": config},
+            hyperparameters={"architecture_config": config, "out_channels": 1},
             task_type="graph_regression",
         )
 
@@ -2133,7 +2156,7 @@ class TestModelFactoryCustomArchitecture:
 
         model = factory.create_model(
             name="custom",
-            hyperparameters={"architecture_config": config},
+            hyperparameters={"architecture_config": config, "out_channels": 1},
             task_type="graph_regression",
             sample_data=sample_data,
         )
@@ -2161,7 +2184,7 @@ class TestModelFactoryCustomArchitecture:
         with pytest.raises(ModelInstantiationError) as exc_info:
             factory.create_model(
                 name="custom",
-                hyperparameters={"architecture_config": config},
+                hyperparameters={"architecture_config": config, "out_channels": 1},
                 task_type="graph_regression",
             )
 
@@ -2186,7 +2209,7 @@ class TestModelFactoryCustomArchitecture:
         with pytest.raises(ModelInstantiationError) as exc_info:
             factory.create_model(
                 name="custom",
-                hyperparameters={"architecture_config": config},
+                hyperparameters={"architecture_config": config, "out_channels": 1},
                 task_type="graph_regression",
             )
 

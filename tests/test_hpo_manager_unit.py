@@ -72,7 +72,7 @@ Tests HPOManager class and helper functions including:
   - _extract_param_categories()
   - _run_cross_validation()
   - infer_task_type()  # NEW
-  - _get_loss_name_for_task()  # NEW
+  - task_spec().default_loss  # NEW
   - _create_loss_from_registry()  # NEW
   - _create_optimizer_from_registry()  # NEW
   - _create_scheduler_from_registry()  # NEW
@@ -1929,7 +1929,8 @@ class TestHPOManagerTrainFinalModel:
         ):
             from milia_pipeline.models.hpo.hpo_manager import HPOManager
 
-            config = MockHPOConfig(enabled=True)
+            # A task type MILIA specifies (the mock dataset's is not one: it is refused)
+            config = MockHPOConfig(enabled=True, task_type="graph_regression")
             manager = HPOManager(config)
             manager.best_params = {
                 "hyperparameters.hidden_channels": 64,
@@ -3665,56 +3666,56 @@ class TestInferTaskType:
 
 
 class TestGetLossNameForTask:
-    """Test _get_loss_name_for_task() function."""
+    """Test task_spec().default_loss function."""
 
     def test_link_prediction_returns_bce_with_logits(self):
         """Test link prediction task returns BCE with logits loss."""
-        from milia_pipeline.models.hpo.hpo_manager import _get_loss_name_for_task
+        from milia_pipeline.models.task_spec import task_spec
 
-        result = _get_loss_name_for_task("link_prediction")
+        result = task_spec("link_prediction").default_loss
         assert result == "bce_with_logits"
 
     def test_graph_classification_returns_cross_entropy(self):
         """Test graph classification returns cross entropy loss."""
-        from milia_pipeline.models.hpo.hpo_manager import _get_loss_name_for_task
+        from milia_pipeline.models.task_spec import task_spec
 
-        result = _get_loss_name_for_task("graph_classification")
+        result = task_spec("graph_classification").default_loss
         assert result == "cross_entropy"
 
     def test_node_classification_returns_cross_entropy(self):
         """Test node classification returns cross entropy loss."""
-        from milia_pipeline.models.hpo.hpo_manager import _get_loss_name_for_task
+        from milia_pipeline.models.task_spec import task_spec
 
-        result = _get_loss_name_for_task("node_classification")
+        result = task_spec("node_classification").default_loss
         assert result == "cross_entropy"
 
     def test_graph_regression_returns_mse(self):
         """Test graph regression returns MSE loss."""
-        from milia_pipeline.models.hpo.hpo_manager import _get_loss_name_for_task
+        from milia_pipeline.models.task_spec import task_spec
 
-        result = _get_loss_name_for_task("graph_regression")
+        result = task_spec("graph_regression").default_loss
         assert result == "mse"
 
     def test_node_regression_returns_mse(self):
         """Test node regression returns MSE loss."""
-        from milia_pipeline.models.hpo.hpo_manager import _get_loss_name_for_task
+        from milia_pipeline.models.task_spec import task_spec
 
-        result = _get_loss_name_for_task("node_regression")
+        result = task_spec("node_regression").default_loss
         assert result == "mse"
 
     def test_edge_regression_returns_mse(self):
         """Test edge regression returns MSE loss."""
-        from milia_pipeline.models.hpo.hpo_manager import _get_loss_name_for_task
+        from milia_pipeline.models.task_spec import task_spec
 
-        result = _get_loss_name_for_task("edge_regression")
+        result = task_spec("edge_regression").default_loss
         assert result == "mse"
 
     def test_case_insensitive(self):
         """Test task type matching is case insensitive."""
-        from milia_pipeline.models.hpo.hpo_manager import _get_loss_name_for_task
+        from milia_pipeline.models.task_spec import task_spec
 
-        assert _get_loss_name_for_task("LINK_PREDICTION") == "bce_with_logits"
-        assert _get_loss_name_for_task("Graph_Classification") == "cross_entropy"
+        assert task_spec("LINK_PREDICTION").default_loss == "bce_with_logits"
+        assert task_spec("Graph_Classification").default_loss == "cross_entropy"
 
 
 class TestCreateLossFromRegistry:
@@ -3724,31 +3725,31 @@ class TestCreateLossFromRegistry:
         """Test MSE loss creation for regression tasks."""
         import torch.nn as nn
 
-        with patch("milia_pipeline.models.hpo.hpo_manager.LossRegistry", None):
-            from milia_pipeline.models.hpo.hpo_manager import _create_loss_from_registry
+        from milia_pipeline.models.hpo.hpo_manager import _create_loss_from_registry
 
-            loss = _create_loss_from_registry("graph_regression")
-            assert isinstance(loss, nn.MSELoss)
+        # The task's default loss (its specification), through the loss registry
+        loss = _create_loss_from_registry("graph_regression")
+        assert isinstance(loss, nn.MSELoss)
 
     def test_creates_cross_entropy_for_classification(self):
         """Test CrossEntropy loss creation for classification tasks."""
         import torch.nn as nn
 
-        with patch("milia_pipeline.models.hpo.hpo_manager.LossRegistry", None):
-            from milia_pipeline.models.hpo.hpo_manager import _create_loss_from_registry
+        from milia_pipeline.models.hpo.hpo_manager import _create_loss_from_registry
 
-            loss = _create_loss_from_registry("graph_classification")
-            assert isinstance(loss, nn.CrossEntropyLoss)
+        # The task's default loss (its specification), through the loss registry
+        loss = _create_loss_from_registry("graph_classification")
+        assert isinstance(loss, nn.CrossEntropyLoss)
 
     def test_creates_bce_for_link_prediction(self):
         """Test BCEWithLogitsLoss creation for link prediction."""
         import torch.nn as nn
 
-        with patch("milia_pipeline.models.hpo.hpo_manager.LossRegistry", None):
-            from milia_pipeline.models.hpo.hpo_manager import _create_loss_from_registry
+        from milia_pipeline.models.hpo.hpo_manager import _create_loss_from_registry
 
-            loss = _create_loss_from_registry("link_prediction")
-            assert isinstance(loss, nn.BCEWithLogitsLoss)
+        # The task's default loss (its specification), through the loss registry
+        loss = _create_loss_from_registry("link_prediction")
+        assert isinstance(loss, nn.BCEWithLogitsLoss)
 
     def test_uses_registry_when_available(self):
         """Test loss creation uses registry when available."""
@@ -3917,18 +3918,14 @@ class TestPrepareDataForTaskHpo:
                 True
             ] * len(data), task
 
-    def test_unknown_task_returns_unchanged_with_warning(self, caplog):
-        import logging
+    def test_unknown_task_is_refused(self, caplog):
 
         from milia_pipeline.models.hpo.hpo_manager import _prepare_data_for_task_hpo
+        from milia_pipeline.models.task_spec import UnknownTaskError
 
-        train_data, val_data = MagicMock(), MagicMock()
-        with caplog.at_level(logging.WARNING):
-            result_train, result_val, num_classes = _prepare_data_for_task_hpo(
-                train_data, val_data, "unknown_task_type"
-            )
-        assert result_train is train_data and result_val is val_data and num_classes is None
-        assert "Unknown task type" in caplog.text
+        # An unknown task type is refused, naming the known ones (models/task_spec.py)
+        with pytest.raises(UnknownTaskError, match="graph_regression"):
+            _prepare_data_for_task_hpo(MagicMock(), MagicMock(), "unknown_task_type")
 
     def test_incompatible_data_raises_hpo_error(self):
         import torch
