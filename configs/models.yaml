@@ -531,6 +531,12 @@ models:
     num_after_skip: 1                     # Reduced from 2 (minimal)
     num_output_layers: 2                  # Reduced from 3 (minimal)
 
+    # ─────────────────────────────────────────────────────────
+    # Arguments PyG requires without a default
+    # ─────────────────────────────────────────────────────────
+    num_timesteps: 2                      # AttentiveFP: refinement steps of the global readout
+    depth: 2                              # GraphUNet: pooling levels of the U-Net (>= 1)
+
   # Training Configuration
   training:
     # Seeds weight initialization, training-loader shuffling and dropout (the split has its own

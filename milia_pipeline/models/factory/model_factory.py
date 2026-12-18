@@ -42,6 +42,13 @@ from .._deprecations import (
     warn_deprecated,
 )
 from .._graph_output import produces_graph_output
+from ..build_inputs import (
+    MEMBERS_KEY,
+    OUTPUT_WIDTH_KEY,
+    RECIPE_KEYS,
+    record_build_inputs,
+    recorded_build_inputs,
+)
 from ..call_plan import CallPlan, attach_call_plan, call_plan, combined_inputs
 from ..capabilities import (
     REGRESSION_TASKS,
@@ -1574,9 +1581,19 @@ class ModelFactory:
         # on sample_data only where a projection may need it (the graph-level wrapper, a member
         # of a composition): node, edge and embedding tasks never call the model here (an
         # autoencoder's forward, for one, cannot be called on a bare graph)
+        # A width measured when the network was first built is recorded (build_inputs.py): its
+        # rebuild from a checkpoint, without a sample graph, takes it from the record.
+        recorded_width = hyperparameters.get(OUTPUT_WIDTH_KEY)
         width = resolve_output_width(
-            model, capabilities.primary.width, processed_params, None, None
+            model,
+            capabilities.primary.width
+            if capabilities.primary.width is not None
+            else recorded_width,
+            processed_params,
+            None,
+            None,
         )
+        measured = False
         if (
             width is None
             and sample_data is not None
@@ -1587,7 +1604,15 @@ class ModelFactory:
                 sample_data,
                 lambda batch: call_plan(model).call(model, batch),
             )
+            measured = True
         record_output_width(model, width)
+
+        # The widths and data-derived inputs it was built with, for its rebuild from a checkpoint
+        record_build_inputs(
+            model, {key: processed_params[key] for key in RECIPE_KEYS if key in processed_params}
+        )
+        if measured or (recorded_width is not None and capabilities.primary.width is None):
+            record_build_inputs(model, {OUTPUT_WIDTH_KEY: width})
 
         # Wrap model for graph-level tasks
         # PyG BasicGNN models output node-level predictions [num_nodes, out_channels]
@@ -2185,6 +2210,14 @@ class ModelFactory:
                 "Ensure sample_data is provided during model creation."
             )
 
+        # The inputs recorded where they were derived (build_inputs.py): the network's widths and
+        # data-derived inputs (edge_dim, PNA's deg, a measured output width), an ensemble's
+        # members'. Its rebuild from the checkpoint takes them instead of deriving them again.
+        module = model
+        while isinstance(module, torch.nn.Module):
+            processed_hyperparams.update(recorded_build_inputs(module))
+            module = module._modules.get("model")
+
         # The prediction heads it was built with (a reason, None, or one per ensemble member): a
         # rebuild from the checkpoint builds the same networks
         processed_hyperparams[HEAD_KEY] = recorded_heads(model)
@@ -2399,6 +2432,22 @@ class ModelFactory:
                 recorded_heads_list = ensemble_record(hyperparameters)
                 member_heads: list[str | None] = []
 
+                # Each member's build inputs (build_inputs.py): as the ensemble's record lists them
+                # (a rebuild, in build order), else derived below; recorded on the built ensemble
+                recorded_members = hyperparameters.get(MEMBERS_KEY)
+                if recorded_members is not None and (
+                    not isinstance(recorded_members, list)
+                    or len(recorded_members) != len(config["models"])
+                    or not all(isinstance(member, dict) for member in recorded_members)
+                ):
+                    raise ModelInstantiationError(
+                        f"The ensemble's record lists build inputs for "
+                        f"{len(recorded_members) if isinstance(recorded_members, list) else '?'} "
+                        f"members; its configuration has {len(config['models'])}",
+                        model_name="ensemble",
+                    )
+                member_inputs: list[dict[str, Any]] = []
+
                 # ================================================================
                 # FIX 23: PROPAGATE in_channels/out_channels FROM CHECKPOINT
                 # ================================================================
@@ -2434,6 +2483,10 @@ class ModelFactory:
                         model_name = model_spec.get("name")
                         model_hparams = model_spec.get("hyperparameters", {}).copy()
                         weight = model_spec.get("weight", 1.0)
+                        # The member's recorded widths and derived inputs win over the
+                        # propagation and chaining below (they are what it was built with)
+                        if recorded_members is not None:
+                            model_hparams.update(recorded_members[len(member_inputs)])
 
                         # ================================================================
                         # FIX 23 (Part 2): PROPAGATE CHECKPOINT DIMENSIONS TO INDIVIDUAL MODELS
@@ -2547,6 +2600,7 @@ class ModelFactory:
 
                         composer.add_model(individual_model, weight=weight, level=level)
                         member_heads.append(prediction_head_reason(individual_model))
+                        member_inputs.append(recorded_build_inputs(individual_model))
 
                         # Track output dimension for dimension chaining
                         # Applies to both hierarchical (between levels) and sequential (between models)
@@ -2602,6 +2656,7 @@ class ModelFactory:
             ) from e
         if "models" in config and isinstance(config, dict):
             record_member_heads(model, member_heads)
+            record_build_inputs(model, {MEMBERS_KEY: member_inputs})
 
         # =====================================================================
         # WRAP ENSEMBLE FOR GRAPH-LEVEL TASKS
@@ -2841,6 +2896,25 @@ class ModelFactory:
             logger.debug(f"Inferred in_channels={in_channels} from sample data")
 
         # =====================================================================
+        # EDGE FEATURE WIDTH OF A NETWORK THAT REQUIRES IT (PyG AttentiveFP: edge_dim)
+        # =====================================================================
+        # A required constructor parameter `edge_dim` is the width of the data's edge features:
+        # read from the sample graph, as in_channels is (recorded for the rebuild, build_inputs.py).
+        # Without a sample graph or a value it is refused: the registry's placeholder default
+        # would build edge layers of another width than the data's.
+        edge_dim_spec = metadata.hyperparameters.get("edge_dim") or {}
+        if edge_dim_spec.get("required") and "edge_dim" not in processed:
+            edge_attr = getattr(sample_data, "edge_attr", None) if sample_data is not None else None
+            if not isinstance(edge_attr, torch.Tensor) or edge_attr.dim() != 2:
+                raise ModelValidationError(
+                    f"{metadata.name} requires edge_dim, the width of the edge features: give it, "
+                    "or build the model with a sample graph carrying 2-D edge features (edge_attr)",
+                    model_name=metadata.name,
+                )
+            processed["edge_dim"] = int(edge_attr.size(-1))
+            logger.debug(f"Inferred edge_dim={processed['edge_dim']} from sample data")
+
+        # =====================================================================
         # INFER OUT_CHANNELS (ONLY IF MODEL SCHEMA SUPPORTS IT)
         # =====================================================================
         # DYNAMIC: Only infer out_channels if the model's introspected schema
@@ -2946,6 +3020,10 @@ class ModelFactory:
             # deg is a histogram of in-degrees used by scalers for normalization
             # Formula: deg[d] = count of nodes with in-degree d in training set
             # -----------------------------------------------------------------
+            if isinstance(processed.get("deg"), list | tuple):
+                # Recorded when the network was first built (build_inputs.py): a checkpoint stores
+                # the histogram as a list; PNAConv takes it as a tensor of counts
+                processed["deg"] = torch.tensor(processed["deg"], dtype=torch.long)
             if "deg" not in processed:
                 if sample_data is not None and hasattr(sample_data, "edge_index"):
                     try:

@@ -94,6 +94,7 @@ Module Structure:
 """
 
 import logging
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -400,6 +401,10 @@ def create_training_pipeline(
     device: str | None = None,
     acceleration: "AccelerationManager | None" = None,
     loader_options: "LoaderOptions | None" = None,
+    *,
+    model_info: "Mapping[str, Any] | None" = None,
+    task_type: str | None = None,
+    applicability_domain: "Mapping[str, Any] | None" = None,
 ) -> tuple["Trainer", dict[str, Any]]:
     """
     Create a complete training pipeline with sensible defaults.
@@ -434,6 +439,17 @@ def create_training_pipeline(
         loader_options: Optional LoaderOptions (PA-2), e.g. from
             ``loader_options_from_config(models_config)``. None keeps the current loaders
             (single-process, unpinned).
+        model_info: The model's record from ``ModelFactory.create_model_with_info``. With it the
+            checkpoints record what the command-line runs record: the build record
+            (``hyperparameters_values``, the call plan) that rebuilds the model from a
+            checkpoint (``ModelLoader``, ``Predictor.from_checkpoint``, packages), ``run_info``
+            (``collect_run_info`` over this function's own settings: lineage, input examples,
+            target names) and the reference of the training inputs (drift). Without it they
+            record none of these, so they cannot be reloaded or packaged; a warning says so.
+        task_type: The task type; default ``model_info["task_type"]``. Required with
+            ``model_info``.
+        applicability_domain: The ``models.evaluation.applicability_domain`` section, passed to
+            the Trainer (``None``: not fitted).
 
     Returns:
         Tuple of (trainer, info_dict) where info_dict contains component details
@@ -553,6 +569,56 @@ def create_training_pipeline(
     else:
         device_obj = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+    # What the checkpoints record: the model's build record and the run's lineage, as the
+    # command-line runs record them (rebuild, packages, drift), when the model's record is given
+    records: dict[str, Any] = {}
+    if model_info is not None:
+        resolved_task = task_type or model_info.get("task_type")
+        if not resolved_task:
+            raise ValueError("create_training_pipeline: model_info needs a task_type")
+        from milia_pipeline.datasets.target_columns import target_columns_of
+
+        from .run_info import collect_run_info, target_names_for
+
+        settings = {
+            "loss": loss_name,
+            "optimizer": {"name": optimizer_name, "params": optimizer_params},
+            "scheduler": {"name": scheduler_name, "params": scheduler_params},
+            "batch_size": batch_size,
+            "max_epochs": max_epochs,
+        }
+        split = {
+            "method": split_strategy,
+            "train_ratio": train_ratio,
+            "val_ratio": val_ratio,
+            "test_ratio": test_ratio,
+        }
+        records = {
+            "model_info": {**model_info, "task_type": resolved_task},
+            "run_info": collect_run_info(
+                settings,
+                task_type=resolved_task,
+                out_channels=model_info.get("out_channels"),
+                target_names=target_names_for(
+                    model_info.get("target_selection"),
+                    target_columns_of(dataset),
+                    resolved_task,
+                ),
+                data_split=split,
+                train_graphs=(train_subset[i] for i in range(len(train_subset))),
+                model_name=model_info.get("name"),
+                hyperparameters=model_info.get("hyperparameters_values"),
+            ),
+            "record_input_reference": True,
+            "applicability_domain": applicability_domain,
+        }
+    else:
+        logger.warning(
+            "create_training_pipeline: no model_info, so the checkpoints record no build record "
+            "and no run_info: they cannot be reloaded (ModelLoader) or packaged. Pass the "
+            "model_info of ModelFactory.create_model_with_info."
+        )
+
     # Create trainer
     trainer = Trainer(
         model=train_model,
@@ -566,6 +632,7 @@ def create_training_pipeline(
         callbacks=callbacks,
         max_epochs=max_epochs,
         acceleration=acceleration,
+        **records,
     )
 
     logger.info(

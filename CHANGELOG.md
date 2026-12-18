@@ -545,6 +545,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A checkpoint is rebuilt as it was trained, with no sample graph: every constructor input the factory derived
+  from the data is recorded where it was derived (`milia_pipeline.models.build_inputs`) and written to
+  `hyperparameters_values`, and the rebuild takes the recorded value instead of deriving or guessing it.
+  - PyG `PNA`'s degree histogram (`deg`): PNA checkpoints could not be reloaded (`PNAConv.__init__()
+    missing 1 required positional argument: 'deg'`), so they could not predict, be packaged or be fine-tuned.
+  - The widths of each member of a sequential or hierarchical ensemble (`member_build_inputs`): the rebuild
+    gave later members another input width than the one they were trained with (`size mismatch`).
+  - The output width the factory measured for a network that neither declares it nor takes `out_channels`
+    (`output_width`, PyG `RECT_L`): its rebuild was refused.
+  - A required `edge_dim` (PyG `AttentiveFP`) is now the width of the data's edge features, read from the
+    sample graph and recorded; the registry's placeholder (64) built edge layers of another width. Without
+    a sample graph or a value it is refused, naming `edge_dim`.
+  - `create_training_pipeline` takes the model's record (`model_info=`, `task_type=`,
+    `applicability_domain=`): its checkpoints then carry the build record, `run_info` and the reference
+    of the training inputs, as the command-line runs' do, so they can be reloaded and packaged. Without it,
+    a warning says they cannot be.
+- `configs/models.yaml` gives the two arguments PyG requires without a default that it lacked: AttentiveFP's
+  `num_timesteps` and GraphUNet's `depth` (2 each). Every `milia` run of these models stopped at the build
+  (`Required parameter 'num_timesteps' is missing and has no default value`); a test builds every served model
+  from the shipped hyperparameters for each task it serves.
+
 - A model is called the same way in training, at serving and in export: once, by keyword, with the inputs of
   its call plan (`milia_pipeline.models.call_plan`). The plan is resolved when the model is built, from the
   network's capabilities as built: `z` and `pos` for a 3D network, else `x`, `edge_index` when it reads the
