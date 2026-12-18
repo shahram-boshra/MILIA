@@ -439,6 +439,7 @@ select = [
     "B",    # flake8-bugbear
     "SIM",  # flake8-simplify
     "NPY201",  # NumPy 2 removals and renames (NumPy 2.0 migration guide)
+    "TID251",  # banned-api: PyYAML's loaders outside milia_pipeline/_yaml_io.py
 ]
 ignore = [
     "E501",  # line too long (handled by formatter)
@@ -447,11 +448,36 @@ ignore = [
 [tool.ruff.lint.isort]
 known-first-party = ["milia_pipeline"]
 
+# PyYAML's loaders keep the last value of a repeated mapping key (yaml/pyyaml#41, #165), which
+# YAML 1.2.2 section 3.2.1.1 forbids. MILIA parses YAML only through milia_pipeline._yaml_io, whose
+# loader refuses a repeated key; these names are banned everywhere else.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"yaml.load".msg = "Use milia_pipeline._yaml_io.load or load_file (refuses repeated keys)"
+"yaml.safe_load".msg = "Use milia_pipeline._yaml_io.load or load_file (refuses repeated keys)"
+"yaml.full_load".msg = "Use milia_pipeline._yaml_io.load or load_file (refuses repeated keys)"
+"yaml.unsafe_load".msg = "Use milia_pipeline._yaml_io.load or load_file (refuses repeated keys)"
+"yaml.load_all".msg = "Use milia_pipeline._yaml_io.load or load_file (refuses repeated keys)"
+"yaml.safe_load_all".msg = "Use milia_pipeline._yaml_io.load or load_file (refuses repeated keys)"
+"yaml.full_load_all".msg = "Use milia_pipeline._yaml_io.load or load_file (refuses repeated keys)"
+"yaml.unsafe_load_all".msg = "Use milia_pipeline._yaml_io.load or load_file (refuses repeated keys)"
+"yaml.BaseLoader".msg = "Use milia_pipeline._yaml_io.UniqueKeySafeLoader"
+"yaml.SafeLoader".msg = "Use milia_pipeline._yaml_io.UniqueKeySafeLoader"
+"yaml.FullLoader".msg = "Use milia_pipeline._yaml_io.UniqueKeySafeLoader"
+"yaml.Loader".msg = "Use milia_pipeline._yaml_io.UniqueKeySafeLoader"
+"yaml.UnsafeLoader".msg = "Use milia_pipeline._yaml_io.UniqueKeySafeLoader"
+"yaml.CBaseLoader".msg = "Use milia_pipeline._yaml_io.UniqueKeySafeLoader"
+"yaml.CSafeLoader".msg = "Use milia_pipeline._yaml_io.UniqueKeySafeLoader"
+"yaml.CFullLoader".msg = "Use milia_pipeline._yaml_io.UniqueKeySafeLoader"
+"yaml.CLoader".msg = "Use milia_pipeline._yaml_io.UniqueKeySafeLoader"
+"yaml.CUnsafeLoader".msg = "Use milia_pipeline._yaml_io.UniqueKeySafeLoader"
+
 [tool.ruff.lint.per-file-ignores]
 # Test files use deferred imports (conftest.py design) to avoid collection-time
 # failures when heavy deps (torch, torch_geometric, numpy) are not installed.
 # This is a deliberate architectural decision — NOT suppressible at source.
-"tests/*" = ["E402"]
+"tests/*" = ["E402", "TID251"]
+# The one module that parses YAML with PyYAML's loaders (see banned-api above).
+"milia_pipeline/_yaml_io.py" = ["TID251"]
 # __init__.py files re-export symbols for public API convenience.
 # F401: Re-exported names appear "unused" to the linter but are consumed by importers.
 # E402: Imports come after module docstrings/comments — standard packaging practice.

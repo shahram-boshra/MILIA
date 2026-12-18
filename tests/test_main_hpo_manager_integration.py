@@ -2453,48 +2453,34 @@ class TestHPOManagerFromYamlIntegration:
     - Error handling for missing sections
     """
 
-    @patch("builtins.open", new_callable=MagicMock)
-    @patch("yaml.safe_load")
     @patch("milia_pipeline.models.hpo.hpo_manager.get_backend")
-    def test_from_yaml_loads_nested_section(self, mock_get_backend, mock_yaml_load, mock_open):
+    def test_from_yaml_loads_nested_section(self, mock_get_backend, tmp_path):
         """Test from_yaml navigates nested sections correctly."""
         from milia_pipeline.models.hpo.hpo_manager import HPOManager
 
-        # Mock YAML content
-        mock_yaml_load.return_value = {
-            "models": {
-                "hpo": {
-                    "enabled": True,
-                    "n_trials": 50,
-                    "backend": "optuna",
-                }
-            }
-        }
+        config = tmp_path / "config.yaml"
+        config.write_text(
+            "models:\n  hpo:\n    enabled: true\n    n_trials: 50\n    backend: optuna\n"
+        )
 
         # Mock HPOConfig.from_dict to return MockHPOConfig
         with patch.object(HPOManager, "from_config") as mock_from_config:
             mock_from_config.return_value = MagicMock()
 
-            _manager = HPOManager.from_yaml("config.yaml", section="models.hpo")
+            _manager = HPOManager.from_yaml(str(config), section="models.hpo")
 
             mock_from_config.assert_called_once()
 
-    @patch("builtins.open", new_callable=MagicMock)
-    @patch("yaml.safe_load")
-    def test_from_yaml_raises_error_for_missing_section(self, mock_yaml_load, mock_open):
+    def test_from_yaml_raises_error_for_missing_section(self, tmp_path):
         """Test from_yaml raises error for missing section."""
         from milia_pipeline.exceptions import HPOConfigurationError
         from milia_pipeline.models.hpo.hpo_manager import HPOManager
 
-        # Mock YAML content without the section
-        mock_yaml_load.return_value = {
-            "models": {
-                "training": {}  # No 'hpo' section
-            }
-        }
+        config = tmp_path / "config.yaml"
+        config.write_text("models:\n  training: {}\n")  # No 'hpo' section
 
         with pytest.raises(HPOConfigurationError, match="not found"):
-            HPOManager.from_yaml("config.yaml", section="models.hpo")
+            HPOManager.from_yaml(str(config), section="models.hpo")
 
 
 # =============================================================================

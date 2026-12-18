@@ -46,14 +46,13 @@ except ImportError:
     warnings.warn(
         "config_loader not available - using fallback YAML loading", UserWarning, stacklevel=2
     )
-    import yaml
+    from milia_pipeline._yaml_io import load_file
 
     def load_config(config_path: Path | None = None) -> dict[str, Any]:
         """Fallback config loader."""
         if config_path is None:
             config_path = Path("config.yaml")
-        with open(config_path) as f:
-            return yaml.safe_load(f)
+        return load_file(config_path)
 
 
 # Import exceptions

@@ -118,7 +118,7 @@ import contextlib
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
-from unittest.mock import MagicMock, mock_open, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -404,19 +404,6 @@ def sample_search_space():
     }
 
 
-@pytest.fixture
-def mock_yaml_config():
-    """Create mock YAML content for testing."""
-    return """
-models:
-  hpo:
-    enabled: true
-    n_trials: 100
-    backend: optuna
-    timeout: 3600
-"""
-
-
 # =============================================================================
 # HPOMANAGER INITIALIZATION TESTS
 # =============================================================================
@@ -565,27 +552,19 @@ class TestHPOManagerFromConfig:
 class TestHPOManagerFromYaml:
     """Test HPOManager.from_yaml() classmethod."""
 
-    def test_from_yaml_success(self, mock_backend, mock_yaml_config):
+    def test_from_yaml_success(self, mock_backend, tmp_path):
         """Test successful loading from YAML file."""
+        config = tmp_path / "config.yaml"
+        config.write_text(
+            "models:\n  hpo:\n    enabled: true\n    n_trials: 100\n    backend: optuna\n"
+        )
         with (
             patch("milia_pipeline.models.hpo.hpo_manager.HPOConfig", MockHPOConfig),
             patch("milia_pipeline.models.hpo.hpo_manager.get_backend", return_value=mock_backend),
-            patch("builtins.open", mock_open(read_data=mock_yaml_config)),
-            patch("yaml.safe_load") as mock_safe_load,
         ):
-            mock_safe_load.return_value = {
-                "models": {
-                    "hpo": {
-                        "enabled": True,
-                        "n_trials": 100,
-                        "backend": "optuna",
-                    }
-                }
-            }
-
             from milia_pipeline.models.hpo.hpo_manager import HPOManager
 
-            manager = HPOManager.from_yaml("config.yaml")
+            manager = HPOManager.from_yaml(str(config))
 
             assert isinstance(manager, HPOManager)
 
@@ -601,47 +580,52 @@ class TestHPOManagerFromYaml:
             with pytest.raises(FileNotFoundError):
                 HPOManager.from_yaml("nonexistent.yaml")
 
-    def test_from_yaml_section_not_found(self, mock_backend):
+    def test_from_yaml_section_not_found(self, mock_backend, tmp_path):
         """Test HPOConfigurationError when section not found."""
         from milia_pipeline.exceptions import HPOConfigurationError
 
+        config = tmp_path / "config.yaml"
+        config.write_text("other:\n  data: 123\n")
         with (
             patch("milia_pipeline.models.hpo.hpo_manager.HPOConfig", MockHPOConfig),
             patch("milia_pipeline.models.hpo.hpo_manager.get_backend", return_value=mock_backend),
-            patch("builtins.open", mock_open(read_data="other: data")),
-            patch("yaml.safe_load") as mock_safe_load,
         ):
-            mock_safe_load.return_value = {"other": {"data": 123}}
-
             from milia_pipeline.models.hpo.hpo_manager import HPOManager
 
             with pytest.raises(HPOConfigurationError) as exc_info:
-                HPOManager.from_yaml("config.yaml", section="models.hpo")
+                HPOManager.from_yaml(str(config), section="models.hpo")
 
             assert "models.hpo" in str(exc_info.value)
 
-    def test_from_yaml_custom_section(self, mock_backend):
+    def test_from_yaml_custom_section(self, mock_backend, tmp_path):
         """Test from_yaml with custom section path."""
+        config = tmp_path / "config.yaml"
+        config.write_text("custom:\n  hpo_section:\n    enabled: true\n    n_trials: 50\n")
         with (
             patch("milia_pipeline.models.hpo.hpo_manager.HPOConfig", MockHPOConfig),
             patch("milia_pipeline.models.hpo.hpo_manager.get_backend", return_value=mock_backend),
-            patch("builtins.open", mock_open()),
-            patch("yaml.safe_load") as mock_safe_load,
         ):
-            mock_safe_load.return_value = {
-                "custom": {
-                    "hpo_section": {
-                        "enabled": True,
-                        "n_trials": 50,
-                    }
-                }
-            }
-
             from milia_pipeline.models.hpo.hpo_manager import HPOManager
 
-            manager = HPOManager.from_yaml("config.yaml", section="custom.hpo_section")
+            manager = HPOManager.from_yaml(str(config), section="custom.hpo_section")
 
             assert isinstance(manager, HPOManager)
+
+    def test_from_yaml_repeated_key_refused(self, mock_backend, tmp_path):
+        """A key repeated in the HPO file is refused, naming both lines."""
+        from milia_pipeline._yaml_io import DuplicateKeyError
+
+        config = tmp_path / "config.yaml"
+        config.write_text("models:\n  hpo:\n    n_trials: 50\n    n_trials: 2\n")
+        with (
+            patch("milia_pipeline.models.hpo.hpo_manager.HPOConfig", MockHPOConfig),
+            patch("milia_pipeline.models.hpo.hpo_manager.get_backend", return_value=mock_backend),
+        ):
+            from milia_pipeline.models.hpo.hpo_manager import HPOManager
+
+            with pytest.raises(DuplicateKeyError, match="n_trials.*line 3") as exc_info:
+                HPOManager.from_yaml(str(config))
+            assert "line 4" in str(exc_info.value)
 
 
 # =============================================================================

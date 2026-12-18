@@ -569,10 +569,9 @@ class HPOManager:
             >>> # Custom section
             >>> manager = HPOManager.from_yaml('config.yaml', section='hpo')
         """
-        import yaml
+        from milia_pipeline._yaml_io import load_file
 
-        with open(config_path) as f:
-            full_config = yaml.safe_load(f)
+        full_config = load_file(config_path)
 
         # Navigate to section
         hpo_config = full_config

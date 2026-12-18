@@ -3996,10 +3996,9 @@ def _run_standard_training(
             # Custom architecture mode
             arch_config_path = getattr(args, "architecture_config", None)
             if arch_config_path:
-                import yaml
+                from milia_pipeline._yaml_io import load_file
 
-                with open(arch_config_path) as f:
-                    architecture_config = yaml.safe_load(f)
+                architecture_config = load_file(arch_config_path)
             else:
                 architecture_config = models_config.get("custom_architecture", {})
 
@@ -4515,10 +4514,9 @@ def _ensemble_config(args, models_config: dict) -> dict:
     """
     path = getattr(args, "ensemble_config", None)
     if path:
-        import yaml
+        from milia_pipeline._yaml_io import load_file
 
-        with open(path) as f:
-            ensemble_config = yaml.safe_load(f) or {}
+        ensemble_config = load_file(path) or {}
         logger.info(f"Loaded ensemble config from: {path}")
     else:
         ensemble_config = models_config.get("ensemble", {})
@@ -4778,10 +4776,9 @@ def _run_hpo_training(
             # Load custom architecture configuration from CLI arg or config.yaml
             architecture_config_path = getattr(args, "architecture_config", None)
             if architecture_config_path:
-                import yaml
+                from milia_pipeline._yaml_io import load_file
 
-                with open(architecture_config_path) as f:
-                    architecture_config = yaml.safe_load(f)
+                architecture_config = load_file(architecture_config_path)
                 logger.info(f"Loaded architecture config from: {architecture_config_path}")
             else:
                 architecture_config = models_config.get("custom_architecture", {})

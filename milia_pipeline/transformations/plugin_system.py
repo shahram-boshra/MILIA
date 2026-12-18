@@ -32,9 +32,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import yaml
 from pydantic import BaseModel, Field, model_validator
 
+from milia_pipeline._yaml_io import load_file
 from milia_pipeline.exceptions import (
     PluginDependencyError,
     PluginError,
@@ -586,8 +586,7 @@ class PluginRegistry:
         instance = cls()
 
         try:
-            with open(yaml_path) as f:
-                data = yaml.safe_load(f)
+            data = load_file(yaml_path)
 
             # Extract transform declarations from YAML
             transform_decls = []

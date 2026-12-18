@@ -54,7 +54,7 @@ import importlib.machinery
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 # CRITICAL: Add project root to Python path FIRST
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -450,6 +450,10 @@ _get_dataset_required_properties = None
 _get_handler_compatibility_checks = None
 get_registry_status = None
 
+# The sys.modules patch of setup_module; teardown_module stops it, which restores every entry as
+# it was (the real torch, milia_pipeline.config and the modules imported meanwhile included).
+_SYS_MODULES_PATCH = None
+
 
 def setup_module(module):
     """
@@ -466,17 +470,23 @@ def setup_module(module):
     global _init_registry, _get_available_dataset_types
     global _is_dataset_type_registered, _get_dataset_feature
     global _get_dataset_required_properties, _get_handler_compatibility_checks
-    global get_registry_status
+    global get_registry_status, _SYS_MODULES_PATCH
 
-    # --- Inject mock modules into sys.modules ---
-    sys.modules["torch"] = MockTorch()
-    sys.modules["torch_geometric"] = MockTorchGeometric()
-    sys.modules["torch_geometric.data"] = MockTorchGeometric.data
-    sys.modules["milia_pipeline.transformations.graph_transforms"] = MockGraphTransformsModule()
-    sys.modules["milia_pipeline.transformations"] = MockTransformationsPackage()
-    sys.modules["milia_pipeline.config.config_migration"] = MockConfigMigrationModule()
-    sys.modules["milia_pipeline.logging_config"] = MockLoggingConfig()
-    sys.modules["milia_pipeline.config"] = MockConfigPackage()
+    # --- Inject mock modules into sys.modules (restored by teardown_module) ---
+    _SYS_MODULES_PATCH = patch.dict(
+        sys.modules,
+        {
+            "torch": MockTorch(),
+            "torch_geometric": MockTorchGeometric(),
+            "torch_geometric.data": MockTorchGeometric.data,
+            "milia_pipeline.transformations.graph_transforms": MockGraphTransformsModule(),
+            "milia_pipeline.transformations": MockTransformationsPackage(),
+            "milia_pipeline.config.config_migration": MockConfigMigrationModule(),
+            "milia_pipeline.logging_config": MockLoggingConfig(),
+            "milia_pipeline.config": MockConfigPackage(),
+        },
+    )
+    _SYS_MODULES_PATCH.start()
 
     # --- Load validators module from disk ---
     try:
@@ -3148,22 +3158,14 @@ def run_test_suite():
 
 
 def teardown_module():
-    """Clean up injected mocks"""
-    mocks = [
-        "torch",
-        "torch_geometric",
-        "torch_geometric.data",
-        "milia_pipeline.transformations.graph_transforms",
-        "milia_pipeline.transformations",
-        "milia_pipeline.exceptions",
-        "milia_pipeline.config.config_schemas",
-        "milia_pipeline.config.config_migration",
-        "milia_pipeline.logging_config",
-        "milia_pipeline.config",
-        "milia_pipeline.config.validators",
-    ]
-    for mock in mocks:
-        sys.modules.pop(mock, None)
+    """Restore sys.modules as it was before setup_module.
+
+    Popping the injected names instead removed the real torch and milia_pipeline.config, so a
+    later test importing them ran torch's initialisation twice (TORCH_LIBRARY "triton" registered
+    again) and got a second copy of MILIA's modules.
+    """
+    if _SYS_MODULES_PATCH is not None:
+        _SYS_MODULES_PATCH.stop()
 
 
 if __name__ == "__main__":

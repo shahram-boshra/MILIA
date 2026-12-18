@@ -28,6 +28,8 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 try:
     import yaml
 
+    from milia_pipeline._yaml_io import load, load_file
+
     YAML_AVAILABLE = True
 except ImportError:
     YAML_AVAILABLE = False
@@ -2613,8 +2615,7 @@ def load_and_validate_yaml_config(
         )
 
     try:
-        with open(config_path) as f:
-            config_dict = yaml.safe_load(f)
+        config_dict = load_file(config_path)
 
         if not isinstance(config_dict, dict):
             raise ConfigurationError(
@@ -2663,7 +2664,7 @@ def validate_yaml_config_string(
         raise ConfigurationError("YAML library not available", config_key="yaml_dependency")
 
     try:
-        config_dict = yaml.safe_load(config_string)
+        config_dict = load(config_string)
 
         if not isinstance(config_dict, dict):
             raise ConfigurationError(
@@ -2992,8 +2993,7 @@ def validate_experiment_config_file(
         )
 
     try:
-        with open(config_path) as f:
-            config_dict = yaml.safe_load(f)
+        config_dict = load_file(config_path)
 
         if not isinstance(config_dict, dict):
             raise ConfigurationError(
@@ -3106,8 +3106,7 @@ def validate_plugin_config_file(
         )
 
     try:
-        with open(config_path) as f:
-            config_dict = yaml.safe_load(f)
+        config_dict = load_file(config_path)
 
         if not isinstance(config_dict, dict):
             raise ConfigurationError(

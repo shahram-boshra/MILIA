@@ -35,9 +35,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-import yaml
 from pydantic import BaseModel, Field, model_validator
 
+from milia_pipeline._yaml_io import load_file
 from milia_pipeline.exceptions import (
     DescriptorPluginError,
 )
@@ -506,8 +506,7 @@ class DescriptorPluginLoader:
             DescriptorPluginMetadata or None if loading fails
         """
         try:
-            with open(yaml_path) as f:
-                data = yaml.safe_load(f)
+            data = load_file(yaml_path)
 
             if not data:
                 logger.warning(f"Empty plugin.yaml: {yaml_path}")

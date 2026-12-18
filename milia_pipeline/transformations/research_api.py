@@ -39,6 +39,7 @@ except ImportError:
     CUSTOM_TRANSFORMS_AVAILABLE = False
     CustomTransformBase = None
 
+from .._yaml_io import load_file
 from ..config.config_containers import TransformSpec
 from ..config.config_loader import load_config
 from ..exceptions import ConfigurationError
@@ -212,8 +213,7 @@ class ExperimentConfiguration(BaseModel):
     @classmethod
     def load_from_yaml(cls, path: Path) -> "ExperimentConfiguration":
         """Load experiment configuration from YAML file."""
-        with open(path) as f:
-            data = yaml.safe_load(f)
+        data = load_file(path)
         logger.info(f"Loaded experiment configuration from {path}")
         return cls.from_dict(data)
 
@@ -1174,8 +1174,7 @@ def load_experiments_from_config(
             logger.warning(f"No experiments found in {config_path} or config.yaml")
             return {}
     else:
-        with open(config_path) as f:
-            data = yaml.safe_load(f)
+        data = load_file(config_path)
 
         experiments_dict = data.get("experiments", {})
 

@@ -810,7 +810,7 @@ class TestPluginRegistryThreadSafety:
 class TestPluginRegistryDiscovery:
     """Test suite for plugin discovery functionality"""
 
-    @patch("milia_pipeline.transformations.plugin_system.yaml.safe_load")
+    @patch("milia_pipeline.transformations.plugin_system.load_file")
     @patch("builtins.open", new_callable=mock_open)
     def test_discover_plugins_from_directory(
         self, mock_file, mock_yaml_load, reset_plugin_registry, sample_plugin_yaml

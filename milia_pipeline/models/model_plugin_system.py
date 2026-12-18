@@ -73,6 +73,7 @@ except ImportError:
     ModelCategory = None
     build_metadata_for_class = None
 
+from milia_pipeline._yaml_io import load, load_file
 from milia_pipeline.exceptions import (
     PluginDependencyError,
     PluginError,
@@ -768,7 +769,7 @@ class ModelPluginLoader:
 
         source = f"{entry_point.module}/plugin.yaml"
         try:
-            data = yaml.safe_load(manifest_file.read_text(encoding="utf-8"))
+            data = load(manifest_file.read_text(encoding="utf-8"))
         except yaml.YAMLError as e:
             raise PluginModelError(
                 f"Invalid YAML in {source}: {e}", plugin_name=entry_point.name
@@ -872,8 +873,7 @@ class ModelPluginLoader:
             PluginModelError: If the file is empty or not valid YAML
         """
         try:
-            with open(plugin_yaml) as f:
-                data = yaml.safe_load(f)
+            data = load_file(plugin_yaml)
         except yaml.YAMLError as e:
             raise PluginModelError(
                 f"Invalid YAML in {plugin_yaml}: {e}", plugin_path=str(plugin_yaml)

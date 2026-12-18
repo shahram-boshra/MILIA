@@ -63,7 +63,9 @@ from typing import Any
 # free (a single dict lookup).
 #
 # This is the same deferred-import pattern used throughout the MILIA test
-# suite (e.g. ``import torch`` inside conftest.py fixtures).
+# suite (e.g. ``import torch`` inside conftest.py fixtures). Parsing goes
+# through ``milia_pipeline._yaml_io`` (imported the same way), which refuses
+# a key repeated in one mapping.
 # ---------------------------------------------------------------------------
 from milia_pipeline.exceptions import ConfigurationError
 
@@ -589,6 +591,8 @@ def _load_and_merge_yaml_files(files: list[Path]) -> dict[str, Any]:
     """
     import yaml
 
+    from milia_pipeline._yaml_io import load_file
+
     if not files:
         raise ConfigurationError(
             "No configuration files provided for merging",
@@ -608,7 +612,7 @@ def _load_and_merge_yaml_files(files: list[Path]) -> dict[str, Any]:
                 logger.warning(f"Empty config file skipped: {file_path}")
                 continue
 
-            file_config = yaml.safe_load(content)
+            file_config = load_file(file_path)
 
             if file_config is None:
                 logger.warning(f"Config file parsed as None, skipped: {file_path}")
@@ -741,6 +745,8 @@ def load_config(
     """
     import yaml
 
+    from milia_pipeline._yaml_io import load_file
+
     global _config_cache, _CONFIG_STATS, _CONFIG
 
     # Determine config path: one absolute path per configuration, so ``configs``, ``configs/``,
@@ -828,7 +834,7 @@ def load_config(
                             config_key="config_content",
                         )
 
-                    config = yaml.safe_load(content)
+                    config = load_file(single_file)
 
             except yaml.YAMLError as e:
                 raise ConfigurationError(
@@ -1899,6 +1905,8 @@ def validate_config_file(
     """
     import yaml
 
+    from milia_pipeline._yaml_io import load_file
+
     # Resolve default config path
     if config_path is None:
         config_path = _get_default_config_path()
@@ -1939,8 +1947,7 @@ def validate_config_file(
         if is_split_mode:
             config = _load_and_merge_yaml_files(config_files)
         else:
-            with open(config_path, encoding="utf-8") as f:
-                config = yaml.safe_load(f)
+            config = load_file(config_path)
 
         if not isinstance(config, dict):
             return {
@@ -2245,6 +2252,8 @@ def migrate_legacy_config(
     """
     import yaml
 
+    from milia_pipeline._yaml_io import load_file
+
     # PHASE 5: Get default dataset type from registry if not specified
     if dataset_type is None:
         dataset_type = _get_default_dataset_type()
@@ -2258,8 +2267,7 @@ def migrate_legacy_config(
 
     # Load legacy config
     try:
-        with open(input_path, encoding="utf-8") as f:
-            legacy_config = yaml.safe_load(f)
+        legacy_config = load_file(input_path)
     except yaml.YAMLError as e:
         raise ConfigurationError(
             f"Failed to parse input configuration: {str(e)}", config_key="yaml_parsing"
@@ -2730,7 +2738,7 @@ def check_migration_status(config_path: str | None = None) -> dict[str, Any]:
     Returns:
         Dictionary with migration status and recommendations
     """
-    import yaml
+    from milia_pipeline._yaml_io import load_file
 
     # Resolve default config path
     if config_path is None:
@@ -2757,8 +2765,7 @@ def check_migration_status(config_path: str | None = None) -> dict[str, Any]:
         if is_split_mode:
             config = _load_and_merge_yaml_files(config_files)
         else:
-            with open(config_path, encoding="utf-8") as f:
-                config = yaml.safe_load(f)
+            config = load_file(config_path)
 
         if not isinstance(config, dict):
             return {
@@ -2887,7 +2894,7 @@ def recommend_validation_level(config_path: str | None = None) -> str:
     Returns:
         Recommended validation level ('STRICT', 'NORMAL', or 'RELAXED')
     """
-    import yaml
+    from milia_pipeline._yaml_io import load_file
 
     try:
         # Resolve default config path
@@ -2905,8 +2912,7 @@ def recommend_validation_level(config_path: str | None = None) -> str:
         if is_split_mode:
             config = _load_and_merge_yaml_files(config_files)
         else:
-            with open(config_path, encoding="utf-8") as f:
-                config = yaml.safe_load(f)
+            config = load_file(config_path)
 
         if not isinstance(config, dict):
             return "NORMAL"

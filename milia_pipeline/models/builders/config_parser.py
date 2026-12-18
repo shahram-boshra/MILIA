@@ -24,6 +24,8 @@ from typing import Any
 
 import yaml
 
+from milia_pipeline._yaml_io import DuplicateKeyError, load, load_json
+
 # Import exceptions
 from milia_pipeline.exceptions import ConfigurationError
 
@@ -534,15 +536,17 @@ class ArchitectureConfigParser:
 
                 # Determine format from extension
                 if path.suffix in [".yaml", ".yml"]:
-                    config = yaml.safe_load(content)
+                    config = load(content)
                 elif path.suffix == ".json":
-                    config = json.loads(content)
+                    config = load_json(content)
                 else:
-                    # Try YAML first, then JSON
+                    # Try YAML first, then JSON; a repeated key is refused, not re-read as JSON
                     try:
-                        config = yaml.safe_load(content)
+                        config = load(content)
+                    except DuplicateKeyError:
+                        raise
                     except yaml.YAMLError:
-                        config = json.loads(content)
+                        config = load_json(content)
 
                 logger.debug(f"Loaded configuration from file: {path}")
 
@@ -550,11 +554,13 @@ class ArchitectureConfigParser:
                 # It's a string content
                 # Try YAML first (more permissive)
                 try:
-                    config = yaml.safe_load(source)
+                    config = load(source)
+                except DuplicateKeyError:
+                    raise
                 except yaml.YAMLError:
                     # Try JSON
                     try:
-                        config = json.loads(source)
+                        config = load_json(source)
                     except json.JSONDecodeError as e:
                         raise ConfigurationError(
                             f"Failed to parse configuration as YAML or JSON: {e}"

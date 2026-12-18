@@ -571,6 +571,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A key repeated in one YAML mapping is refused instead of silently keeping the last value (YAML 1.2.2,
+  section 3.2.1.1: the keys of a mapping are unique; PyYAML's `safe_load` does not check). Every YAML read
+  (`configs/*.yaml`, `--architecture-config`, `--ensemble-config`, HPO and research configurations, model,
+  descriptor and transformation `plugin.yaml` manifests, builder configurations) goes through
+  `milia_pipeline._yaml_io`, which names the key and the line and column of both occurrences; keys are compared
+  as values (`1` and `0x1` collide) and merge keys (`<<`) still let a mapping override the merged keys. The error
+  is a `yaml.YAMLError`, so `load_config` reports it as a `ConfigurationError`. A builder configuration given as
+  JSON refuses a repeated name the same way, and a YAML document with a repeated key is no longer re-read as
+  JSON. YAML files are read as bytes, so their encoding comes from the file (UTF-16 by its byte order mark,
+  otherwise UTF-8), not the platform locale. Ruff's `TID251` bans PyYAML's loaders outside that module.
 - Callbacks write no summary of a failed run: `EarlyStopping` and `ProgressBar` read scores and times that do not
   exist and raised over the run's own error, and `ModelCheckpoint` no longer saves `last.pt` of the state an error
   left.
