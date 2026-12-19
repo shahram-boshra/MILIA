@@ -396,7 +396,7 @@ def test_a_composition_member_is_measured(counting):
     assert list(model.model._output_projections) == [f"proj_0_1_to_{TARGETS}"]
 
 
-@pytest.mark.parametrize("name", ["GAE", "VGAE", "ARGA", "ARGVA"])
+@pytest.mark.parametrize("name", ["GAE", "VGAE"])
 @pytest.mark.parametrize("task", ["link_prediction"])
 def test_graph_autoencoders_build_with_a_sample_graph(name, task):
     """main and HPO pass a sample graph: an autoencoder's forward cannot be called on it."""

@@ -245,7 +245,8 @@ def test_capabilities_match_real_outputs(name, hyperparameters, primary, molecul
         ("SchNet", GRAPH_TASKS),
         ("ViSNet", GRAPH_TASKS),
         ("GNNFF", ("node_regression",)),
-        ("ARGVA", ("link_prediction",)),
+        ("ARGA", ()),
+        ("ARGVA", ()),
     ],
 )
 def test_registry_tasks_come_from_capabilities(name, tasks):

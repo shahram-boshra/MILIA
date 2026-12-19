@@ -364,7 +364,7 @@ def test_a_recorded_plan_must_match_the_rebuilt_model():
     recorded = call_plan(model).to_record()
     assert _as_trained_call_plan(model, {"call_plan": recorded}, "GCN") == call_plan(model)
     other = {**recorded, "inputs": [*recorded["inputs"], "edge_attr"]}
-    with pytest.raises(CheckpointError, match="trained with inputs"):
+    with pytest.raises(CheckpointError, match="trained with the call plan"):
         _as_trained_call_plan(model, {"call_plan": other}, "GCN")
     with pytest.raises(CheckpointError, match="version"):
         _as_trained_call_plan(model, {"call_plan": {**recorded, "version": 99}}, "GCN")

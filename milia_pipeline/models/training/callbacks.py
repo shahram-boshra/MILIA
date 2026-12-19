@@ -19,6 +19,7 @@ import torch
 from milia_pipeline.exceptions import (
     CheckpointError as CheckpointError,
 )
+from milia_pipeline.models.objectives import TrainingSchedule
 
 from .module_utils import unwrap_compiled
 
@@ -71,6 +72,8 @@ class Callback:
     - set_trainer(trainer): Called when callback is attached to trainer
     - on_train_begin(trainer): Called at the start of training
     - on_epoch_end(trainer, epoch, metrics): Called at the end of each epoch
+    - on_phase_start(trainer, phase): Called when a network enters a training phase
+      (``objectives.TrainingPhase``), before that epoch trains
     - on_train_end(trainer): Called at the end of training
 
     Usage:
@@ -113,6 +116,18 @@ class Callback:
             trainer: Trainer instance
             epoch: Current epoch number
             metrics: Dictionary of metrics for this epoch
+        """
+        return None
+
+    def on_phase_start(self, trainer, phase: str):
+        """
+        Called when a network of the model enters training phase ``phase``, before that epoch.
+
+        Default no-op implementation.
+
+        Args:
+            trainer: Trainer instance
+            phase: The phase's name (``objectives.TrainingPhase.name``)
         """
         return None
 
@@ -191,8 +206,24 @@ class EarlyStopping(Callback):
             f"patience={patience}, mode='{mode}', min_delta={min_delta}"
         )
 
+    def on_phase_start(self, trainer, phase: str):
+        """A new training phase: patience counts from here, against this phase's own scores
+        (a later phase trains more of the network, so the earlier phase's best is not its
+        baseline; Lightning's Fine-Tuning Scheduler likewise stops per phase)."""
+        self.best_score = None
+        self.counter = 0
+        self._stop = False
+        if self.verbose:
+            logger.info(f"EarlyStopping: {phase} phase started; patience counts from here")
+
     def on_epoch_end(self, trainer, epoch: int, metrics: dict[str, float]):
-        """Check for improvement and update early stopping state."""
+        """Check for improvement and update early stopping state.
+
+        Not before every network is in its last training phase: a warm-up phase is not stopped.
+        """
+        schedule = getattr(trainer, "objectives", None)
+        if isinstance(schedule, TrainingSchedule) and not schedule.in_last_phase():
+            return
         score = metrics.get(self.monitor)
 
         if score is None:

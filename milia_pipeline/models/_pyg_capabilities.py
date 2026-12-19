@@ -20,6 +20,10 @@ Heads (``ModelCapabilities.head``): Polynormer and SGFormer end with ``log_softm
 ``global_add_pool(lin(x).softmax(dim=-1))`` (neural_fingerprint.py:64-68), and GIN and EdgeCNN
 without ``jk`` build their last convolution's MLP as ``[in, out_channels, out_channels]`` with the
 activation between (basic_gnn.py:518-519, 682-683). The factory builds them with a prediction head.
+
+Training objectives (``objectives.register_objective``): VGAE adds its ``kl_loss`` to the training
+loss, Polynormer trains its local attention for ``local_epochs`` epochs before its global phase;
+ARGA and ARGVA are refused (their adversarial training alternates two optimizers).
 """
 
 from __future__ import annotations
@@ -40,6 +44,12 @@ from milia_pipeline.models.capabilities import (
     RepresentationSpec,
     register_capabilities,
     register_representation,
+)
+from milia_pipeline.models.objectives import (
+    LossTerm,
+    TrainingObjective,
+    TrainingPhase,
+    register_objective,
 )
 
 _PYG = "torch_geometric.nn.models"
@@ -194,9 +204,29 @@ def _embedding_model(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
 
 
 # The embeddings come from `encode(*args, **kwargs)`, which passes its inputs to `self.encoder`
-# (autoencoder.py); VGAE's samples them (reparametrization) where its forward returns the
-# encoder's (mu, logstd).
+# (autoencoder.py); VGAE's samples them (reparametrization) in training and returns the mean `mu`
+# in evaluation (`reparametrize`), where its forward returns the encoder's (mu, logstd).
 register_entry_point(f"{_PYG}.autoencoder.GAE", EntryPoint("encode", inputs_from="encoder"))
+
+# VGAE maximises the evidence lower bound: reconstruction plus the KL divergence of the encoder's
+# posterior from the prior (Kipf & Welling 2016). `kl_loss()` reads the last `encode`'s mu and
+# logstd; PyG's example adds it scaled by one over the node count (examples/autoencoder.py).
+register_objective(f"{_PYG}.autoencoder.VGAE", TrainingObjective(terms=(LossTerm("kl_loss"),)))
+
+# ARGA and ARGVA (ARGVA subclasses ARGA) regularise the encoder adversarially: a discriminator
+# (`discriminator_loss`) and the encoder (`reg_loss`) have opposing losses, updated in alternate
+# steps with their own optimizers (Pan et al., IJCAI 2018, Algorithm 1; PyG's
+# examples/argva_node_clustering.py), which MILIA's one-optimizer Trainer does not do.
+_ADVERSARIAL = (
+    "an adversarially regularized autoencoder: its discriminator and encoder losses oppose each "
+    "other and are minimised in alternate steps with two optimizers (Pan et al., IJCAI 2018, "
+    "Algorithm 1), which MILIA's one-optimizer Trainer does not do"
+)
+
+
+@register_capabilities(f"{_PYG}.autoencoder.ARGA")
+def _adversarial_autoencoder(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
+    return ModelCapabilities(outputs=(_NODE_EMBEDDING,), refusals={EVERY_TASK: _ADVERSARIAL})
 
 
 # --- refusals: classes that cannot serve a task MILIA offers (PyG 2.8.1 docs and source) ---------
@@ -323,9 +353,18 @@ def _attract_repel(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
 
 
 # `encode(x, *args, **kwargs)` reads the node features only and returns the attract and repel
-# embeddings (attract_repel.py); the attract embeddings are decoded.
+# embeddings (attract_repel.py). A node's embedding is both, concatenated; a pair is scored by
+# `decode(attract_z, repel_z, edge_index)`: the attract inner product minus the repel one
+# (Peysakhovich et al., arXiv:2106.09671), split back by `attract_dim` and `repel_dim`.
 register_entry_point(
-    f"{_PYG}.attract_repel.ARLinkPredictor", EntryPoint("encode", inputs=("x",), output=0)
+    f"{_PYG}.attract_repel.ARLinkPredictor",
+    EntryPoint(
+        "encode",
+        inputs=("x",),
+        combine="concat",
+        decoder="decode",
+        part_widths=("attract_dim", "repel_dim"),
+    ),
 )
 
 
@@ -395,9 +434,30 @@ def _sgformer_representation(hyperparameters: Mapping[str, Any]) -> Representati
 
 @register_representation(f"{_PYG}.polynormer.Polynormer")
 def _polynormer_representation(hyperparameters: Mapping[str, Any]) -> RepresentationSpec:
-    # The local head; `_global` is a run-time switch (False when built, polynormer.py:63) that
-    # calls `pred_global` instead: the recorder then finds `pred_local` not run and refuses.
+    # The local head's input, in the local phase it is built in (`_global` False,
+    # polynormer.py:63); its global phase moves it (below).
     return RepresentationSpec("pred_local", "input", "node")
+
+
+# Polynormer trains its local attention alone for a warm-up, then local and global attention
+# (Deng et al., ICLR 2024, Appendix H.2: "a warm-up stage dedicated to training the local module";
+# the authors' code: --local_epochs). PyG switches with `_global`; the global phase reads
+# `pred_global`, whose input is the representation then. `lin_in` is built and reset but its
+# forward calls it in neither phase (polynormer.py, PyG 2.8.1).
+register_objective(
+    f"{_PYG}.polynormer.Polynormer",
+    TrainingObjective(
+        idle=("lin_in",),
+        phases=(
+            TrainingPhase(
+                "global",
+                "_global",
+                "local_epochs",
+                RepresentationSpec("pred_global", "input", "node"),
+            ),
+        ),
+    ),
+)
 
 
 @register_representation(f"{_PYG}.rect.RECT_L")

@@ -1,30 +1,5 @@
 {
   "known_failures": {
-    "model/ARGA/link_prediction/plain::train_step": {
-      "owner": "F170",
-      "raises": "AssertionError",
-      "reason": "6 parameters take no part in the loss, e.g. model.discriminator.lin1.weight, model.discriminator.lin1.bias, model.discriminator.lin2.weight"
-    },
-    "model/ARGVA/link_prediction/plain::train_step": {
-      "owner": "F170",
-      "raises": "AssertionError",
-      "reason": "6 parameters take no part in the loss, e.g. model.discriminator.lin1.weight, model.discriminator.lin1.bias, model.discriminator.lin2.weight"
-    },
-    "model/ARLinkPredictor/edge_classification/plain::train_step": {
-      "owner": "F170",
-      "raises": "AssertionError",
-      "reason": "2 parameters take no part in the loss, e.g. model.lin_repel.weight, model.lin_repel.bias"
-    },
-    "model/ARLinkPredictor/edge_regression/plain::train_step": {
-      "owner": "F170",
-      "raises": "AssertionError",
-      "reason": "2 parameters take no part in the loss, e.g. model.lin_repel.weight, model.lin_repel.bias"
-    },
-    "model/ARLinkPredictor/link_prediction/plain::train_step": {
-      "owner": "F170",
-      "raises": "AssertionError",
-      "reason": "2 parameters take no part in the loss, e.g. model.lin_repel.weight, model.lin_repel.bias"
-    },
     "model/DimeNet/graph_classification/plain::export_onnx": {
       "owner": "F174",
       "raises": "milia_pipeline.exceptions.ExportError",
@@ -144,41 +119,6 @@
       "owner": "F174",
       "raises": "milia_pipeline.exceptions.ExportError",
       "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: Data-dependent branching; strict=False: Could not guard on data-dependent expression Eq(u3, 1) (unhinted: Eq(u3, 1)).  (Size-"
-    },
-    "model/Polynormer/edge_classification/plain::train_step": {
-      "owner": "F170",
-      "raises": "AssertionError",
-      "reason": "24 parameters take no part in the loss, e.g. model.lin_in.weight, model.lin_in.bias, model.ln.weight"
-    },
-    "model/Polynormer/edge_regression/plain::train_step": {
-      "owner": "F170",
-      "raises": "AssertionError",
-      "reason": "24 parameters take no part in the loss, e.g. model.lin_in.weight, model.lin_in.bias, model.ln.weight"
-    },
-    "model/Polynormer/graph_classification/plain::train_step": {
-      "owner": "F170",
-      "raises": "AssertionError",
-      "reason": "24 parameters take no part in the loss, e.g. model.lin_in.weight, model.lin_in.bias, model.ln.weight"
-    },
-    "model/Polynormer/graph_regression/plain::train_step": {
-      "owner": "F170",
-      "raises": "AssertionError",
-      "reason": "24 parameters take no part in the loss, e.g. model.lin_in.weight, model.lin_in.bias, model.ln.weight"
-    },
-    "model/Polynormer/link_prediction/plain::train_step": {
-      "owner": "F170",
-      "raises": "AssertionError",
-      "reason": "24 parameters take no part in the loss, e.g. model.lin_in.weight, model.lin_in.bias, model.ln.weight"
-    },
-    "model/Polynormer/node_classification/plain::train_step": {
-      "owner": "F170",
-      "raises": "AssertionError",
-      "reason": "24 parameters take no part in the loss, e.g. lin_in.weight, lin_in.bias, ln.weight"
-    },
-    "model/Polynormer/node_regression/plain::train_step": {
-      "owner": "F170",
-      "raises": "AssertionError",
-      "reason": "24 parameters take no part in the loss, e.g. lin_in.weight, lin_in.bias, ln.weight"
     },
     "model/SGFormer/edge_classification/plain::export_onnx": {
       "owner": "F174",

@@ -35,6 +35,7 @@ from milia_pipeline.exceptions import (
 from milia_pipeline.exceptions import (
     ModelError as ModelError,
 )
+from milia_pipeline.models.objectives import attach_objective, declared_objective
 
 from .._deprecations import (
     BUILDER_TYPE_DEPRECATION,
@@ -338,6 +339,7 @@ class GraphLevelModelWrapper(torch.nn.Module):
         return CallPlan(
             combined_inputs(self.inner_plan.inputs, ("batch", "num_graphs")),
             network=type(self).__name__,
+            members=(self.inner_plan,),
         )
 
     @property
@@ -644,6 +646,7 @@ class EdgeLevelModelWrapper(torch.nn.Module):
         return CallPlan(
             combined_inputs(self.inner_plan.inputs, ("edge_index", "edge_label_index")),
             network=type(self).__name__,
+            members=(self.inner_plan,),
         )
 
     @property
@@ -738,6 +741,10 @@ class EdgeLevelModelWrapper(torch.nn.Module):
         z_src, z_dst = z[src], z[dst]
 
         if self.decoder_method == "dot_product":
+            # A network that declares its own pair score (call plan: PyG ARLinkPredictor's attract
+            # minus repel inner product) is scored by it; else the inner product
+            if self.inner_plan.decoder is not None:
+                return self.inner_plan.decode(self.model, z, edge_index)
             # Dot product decoder: element-wise product then sum -> scalar per edge
             return (z_src * z_dst).sum(dim=-1)
 
@@ -1602,6 +1609,22 @@ class ModelFactory:
             attach_capabilities(model, capabilities)
             record_output_width(model, task_width)
             logger.info(f"{name}: outputs {width} channels; a prediction head to {task_width}")
+
+        # A network trained with its own loss terms or in phases (objectives.py: VGAE's KL term,
+        # Polynormer's global phase) gets its declaration, with the hyperparameters its phases
+        # name, recorded so its rebuild gets them back; without them it is refused
+        objective = declared_objective(model_class)
+        if objective is not None:
+            try:
+                phase_epochs = attach_objective(model, objective, hyperparameters)
+            except ValueError as e:
+                raise ModelInstantiationError(str(e), model_name=name) from e
+            if phase_epochs:
+                record_build_inputs(model, phase_epochs)
+                logger.info(
+                    f"{name}: trains in phases, "
+                    + ", ".join(f"{key}={value}" for key, value in phase_epochs.items())
+                )
 
         # Wrap model for graph-level tasks
         # PyG BasicGNN models output node-level predictions [num_nodes, out_channels]
@@ -3219,12 +3242,9 @@ class ModelFactory:
         is_vgae_model = model_name_lower == "vgae" or "vgae" in metadata.import_path.lower()
         is_autoencoder_model = is_gae_model or is_vgae_model
 
-        # Also detect ARGA/ARGVA (adversarial variants) - these need discriminator too
-        is_arga_model = model_name_lower == "arga"
-        is_argva_model = model_name_lower == "argva"
-        is_adversarial_autoencoder = is_arga_model or is_argva_model
-
-        if is_autoencoder_model and not is_adversarial_autoencoder:
+        # ARGA and ARGVA are refused for every task (_pyg_capabilities: adversarial training
+        # alternates two optimizers), before their hyperparameters are processed
+        if is_autoencoder_model:
             logger.debug(f"Processing autoencoder model: {metadata.name}")
 
             # -----------------------------------------------------------------
@@ -3343,219 +3363,6 @@ class ModelFactory:
 
             logger.debug(
                 f"GAE/VGAE: Final processed params after encoder creation: {list(processed.keys())}"
-            )
-
-        elif is_adversarial_autoencoder:
-            # =================================================================
-            # ARGA/ARGVA ADVERSARIAL AUTOENCODER MODEL PARAMETER HANDLING
-            # =================================================================
-            # Adversarially Regularized Graph Autoencoders require BOTH an
-            # encoder module AND a discriminator module at construction time.
-            #
-            # - ARGA: encoder (standard) + discriminator
-            # - ARGVA: encoder (variational, outputs (mu, logstd)) + discriminator
-            #
-            # The discriminator is an MLP that takes the latent space embeddings
-            # and outputs a scalar (for GAN discrimination between real prior
-            # samples and encoded graph embeddings).
-            #
-            # Evidence from PyG autoencoder.py source:
-            #   class ARGA(GAE):
-            #       def __init__(self, encoder, discriminator, decoder=None):
-            #           self.discriminator = discriminator
-            #           super().__init__(encoder, decoder)
-            #
-            #   class ARGVA(ARGA):
-            #       # encoder must output (mu, logstd) for variational inference
-            #
-            # Evidence from PyG examples/argva_node_clustering.py:
-            #   class Discriminator(torch.nn.Module):
-            #       def __init__(self, in_channels, hidden_channels, out_channels):
-            #           self.lin1 = Linear(in_channels, hidden_channels)
-            #           self.lin2 = Linear(hidden_channels, hidden_channels)
-            #           self.lin3 = Linear(hidden_channels, out_channels)
-            #       def forward(self, x):
-            #           x = F.relu(self.lin1(x))
-            #           x = F.relu(self.lin2(x))
-            #           return self.lin3(x)
-            #
-            # DYNAMIC: Detects adversarial autoencoder models by name pattern
-            # PRODUCTION-READY: Creates both encoder and discriminator dynamically
-            # FUTURE-PROOF: Uses configurable architecture via parameters
-            # =================================================================
-
-            logger.debug(f"Processing adversarial autoencoder model: {metadata.name}")
-
-            # -----------------------------------------------------------------
-            # ENCODER CONFIGURATION EXTRACTION (same as GAE/VGAE)
-            # -----------------------------------------------------------------
-            encoder_type = hyperparameters.get("encoder_type", "GCN")
-            encoder_hidden_channels = hyperparameters.get(
-                "encoder_hidden_channels", hyperparameters.get("hidden_channels", 64)
-            )
-            encoder_num_layers = hyperparameters.get(
-                "encoder_num_layers", hyperparameters.get("num_layers", 2)
-            )
-            # out_channels in autoencoder context = latent embedding dimension
-            encoder_out_channels = hyperparameters.get(
-                "encoder_out_channels", hyperparameters.get("out_channels", 32)
-            )
-            encoder_dropout = hyperparameters.get(
-                "encoder_dropout", hyperparameters.get("dropout", 0.0)
-            )
-            encoder_act = hyperparameters.get("encoder_act", hyperparameters.get("act", "relu"))
-
-            # -----------------------------------------------------------------
-            # DISCRIMINATOR CONFIGURATION EXTRACTION
-            # -----------------------------------------------------------------
-            # The discriminator is an MLP that takes latent embeddings (z) and
-            # outputs a scalar score. Architecture follows PyG examples.
-            #
-            # Default architecture based on PyG examples/argva_node_clustering.py:
-            # - Input: latent_dim (encoder_out_channels)
-            # - Hidden: discriminator_hidden_channels (2x latent_dim)
-            # - Output: 1 (scalar for discrimination)
-            # -----------------------------------------------------------------
-            discriminator_hidden_channels = hyperparameters.get(
-                "discriminator_hidden_channels",
-                hyperparameters.get("hidden_channels", encoder_out_channels * 2),
-            )
-            discriminator_out_channels = hyperparameters.get(
-                "discriminator_out_channels",
-                encoder_out_channels,  # Match latent dimension for intermediate layer
-            )
-
-            # -----------------------------------------------------------------
-            # INFER IN_CHANNELS FROM SAMPLE DATA
-            # -----------------------------------------------------------------
-            encoder_in_channels = hyperparameters.get("encoder_in_channels")
-            if encoder_in_channels is None:
-                encoder_in_channels = hyperparameters.get("in_channels")
-            if (
-                encoder_in_channels is None
-                and sample_data is not None
-                and hasattr(sample_data, "x")
-                and sample_data.x is not None
-            ):
-                encoder_in_channels = sample_data.x.size(-1)
-                logger.debug(
-                    f"ARGA/ARGVA: Inferred encoder_in_channels={encoder_in_channels} from sample_data.x"
-                )
-
-            if encoder_in_channels is None:
-                raise HyperparameterError(
-                    f"Adversarial autoencoder model '{metadata.name}' requires 'encoder_in_channels' or "
-                    f"'in_channels' to be specified, or sample_data with node features (data.x). "
-                    f"Please provide one of these to define the encoder input dimension."
-                )
-
-            # -----------------------------------------------------------------
-            # CREATE ENCODER MODULE DYNAMICALLY
-            # -----------------------------------------------------------------
-            # ARGA uses standard encoder, ARGVA uses variational encoder
-            # Reuse existing _create_autoencoder_encoder() method
-            # -----------------------------------------------------------------
-            try:
-                encoder = self._create_autoencoder_encoder(
-                    encoder_type=encoder_type,
-                    in_channels=encoder_in_channels,
-                    hidden_channels=encoder_hidden_channels,
-                    out_channels=encoder_out_channels,
-                    num_layers=encoder_num_layers,
-                    dropout=encoder_dropout,
-                    act=encoder_act,
-                    is_variational=is_argva_model,  # True for ARGVA, False for ARGA
-                )
-
-                logger.info(
-                    f"{metadata.name}: Created {'variational ' if is_argva_model else ''}"
-                    f"encoder using {encoder_type} "
-                    f"(in={encoder_in_channels}, hidden={encoder_hidden_channels}, "
-                    f"out={encoder_out_channels}, layers={encoder_num_layers})"
-                )
-
-                # Set encoder in processed params
-                processed["encoder"] = encoder
-
-            except Exception as e:
-                raise ModelInstantiationError(
-                    f"Failed to create encoder for adversarial autoencoder model '{metadata.name}': {e}. "
-                    f"Attempted encoder_type='{encoder_type}' with in_channels={encoder_in_channels}, "
-                    f"hidden_channels={encoder_hidden_channels}, out_channels={encoder_out_channels}. "
-                    f"Ensure encoder_type is a valid PyG BasicGNN model (GCN, GAT, GraphSAGE, GIN).",
-                    model_name=metadata.name,
-                ) from e
-
-            # -----------------------------------------------------------------
-            # CREATE DISCRIMINATOR MODULE DYNAMICALLY
-            # -----------------------------------------------------------------
-            # The discriminator is an MLP that takes the latent space z and
-            # outputs a scalar for GAN discrimination.
-            #
-            # Architecture based on PyG examples/argva_node_clustering.py:
-            #   class Discriminator(torch.nn.Module):
-            #       def __init__(self, in_channels, hidden_channels, out_channels):
-            #           self.lin1 = Linear(in_channels, hidden_channels)
-            #           self.lin2 = Linear(hidden_channels, hidden_channels)
-            #           self.lin3 = Linear(hidden_channels, out_channels)
-            #       def forward(self, x):
-            #           x = F.relu(self.lin1(x))
-            #           x = F.relu(self.lin2(x))
-            #           return self.lin3(x)
-            #
-            # The discriminator output is then passed through sigmoid in ARGA's
-            # reg_loss() and discriminator_loss() methods.
-            # -----------------------------------------------------------------
-            try:
-                discriminator = self._create_adversarial_discriminator(
-                    in_channels=encoder_out_channels,  # Takes latent embeddings
-                    hidden_channels=discriminator_hidden_channels,
-                    out_channels=discriminator_out_channels,
-                )
-
-                logger.info(
-                    f"{metadata.name}: Created discriminator MLP "
-                    f"(in={encoder_out_channels}, hidden={discriminator_hidden_channels}, "
-                    f"out={discriminator_out_channels})"
-                )
-
-                # Set discriminator in processed params
-                processed["discriminator"] = discriminator
-
-            except Exception as e:
-                raise ModelInstantiationError(
-                    f"Failed to create discriminator for adversarial autoencoder model '{metadata.name}': {e}. "
-                    f"Attempted with in_channels={encoder_out_channels}, "
-                    f"hidden_channels={discriminator_hidden_channels}, out_channels={discriminator_out_channels}.",
-                    model_name=metadata.name,
-                ) from e
-
-            # -----------------------------------------------------------------
-            # REMOVE CONFIG PARAMS (not needed by ARGA/ARGVA constructor)
-            # -----------------------------------------------------------------
-            # ARGA/ARGVA only accept 'encoder', 'discriminator', and 'decoder'
-            encoder_config_params = [
-                "encoder_type",
-                "encoder_hidden_channels",
-                "encoder_num_layers",
-                "encoder_out_channels",
-                "encoder_dropout",
-                "encoder_act",
-                "encoder_in_channels",
-                "in_channels",
-                "hidden_channels",
-                "num_layers",
-                "dropout",
-                "act",
-                "out_channels",
-                "discriminator_hidden_channels",
-                "discriminator_out_channels",
-            ]
-            for param in encoder_config_params:
-                processed.pop(param, None)
-
-            logger.debug(
-                f"ARGA/ARGVA: Final processed params after encoder/discriminator creation: {list(processed.keys())}"
             )
 
         # =====================================================================
@@ -3820,108 +3627,6 @@ class ModelFactory:
             )
 
         return encoder
-
-    def _create_adversarial_discriminator(
-        self, in_channels: int, hidden_channels: int, out_channels: int
-    ) -> torch.nn.Module:
-        """
-        Dynamically create a discriminator module for ARGA/ARGVA models.
-
-        The discriminator is an MLP that takes latent space embeddings and
-        outputs a scalar for GAN discrimination. It distinguishes between
-        embeddings from the encoder and random samples from a prior distribution.
-
-        DYNAMIC: Creates discriminator with configurable architecture via parameters
-        PRODUCTION-READY: Architecture follows PyG official examples
-        FUTURE-PROOF: Works with any latent dimension
-
-        Architecture based on PyG examples/argva_node_clustering.py:
-            class Discriminator(torch.nn.Module):
-                def __init__(self, in_channels, hidden_channels, out_channels):
-                    self.lin1 = Linear(in_channels, hidden_channels)
-                    self.lin2 = Linear(hidden_channels, hidden_channels)
-                    self.lin3 = Linear(hidden_channels, out_channels)
-                def forward(self, x):
-                    x = F.relu(self.lin1(x))
-                    x = F.relu(self.lin2(x))
-                    return self.lin3(x)
-
-        Note: The discriminator output is passed through sigmoid in ARGA's
-        reg_loss() and discriminator_loss() methods:
-            real = torch.sigmoid(self.discriminator(torch.randn_like(z)))
-            fake = torch.sigmoid(self.discriminator(z.detach()))
-
-        Args:
-            in_channels: Input dimension (latent space dimension from encoder)
-            hidden_channels: Hidden layer dimension for the MLP
-            out_channels: Output dimension before final projection to scalar
-                         (following PyG example architecture)
-
-        Returns:
-            torch.nn.Module: Discriminator module ready for ARGA/ARGVA
-
-        Example:
-            >>> discriminator = factory._create_adversarial_discriminator(
-            ...     in_channels=32,      # Latent dim from encoder
-            ...     hidden_channels=64,  # Hidden layer size
-            ...     out_channels=32      # Intermediate output before sigmoid
-            ... )
-            >>> model = ARGA(encoder, discriminator)
-        """
-        import torch.nn.functional as F
-
-        class Discriminator(torch.nn.Module):
-            """
-            Discriminator MLP for adversarial autoencoder models (ARGA/ARGVA).
-
-            Takes latent space embeddings z and outputs a score that is passed
-            through sigmoid in ARGA's loss functions to distinguish real prior
-            samples from encoded graph embeddings.
-
-            Architecture follows PyG examples/argva_node_clustering.py:
-            - 3-layer MLP with ReLU activations
-            - Input: latent embeddings [num_nodes, in_channels]
-            - Output: scores [num_nodes, out_channels]
-
-            The output is then processed by ARGA.reg_loss() and
-            ARGA.discriminator_loss() which apply sigmoid internally.
-            """
-
-            def __init__(self, in_channels: int, hidden_channels: int, out_channels: int):
-                super().__init__()
-
-                # 3-layer MLP architecture following PyG examples
-                self.lin1 = torch.nn.Linear(in_channels, hidden_channels)
-                self.lin2 = torch.nn.Linear(hidden_channels, hidden_channels)
-                self.lin3 = torch.nn.Linear(hidden_channels, out_channels)
-
-            def forward(self, x: torch.Tensor) -> torch.Tensor:
-                """
-                Forward pass through the discriminator.
-
-                Args:
-                    x: Latent embeddings [num_nodes, in_channels]
-                       Can be either encoder output z or random prior samples
-
-                Returns:
-                    Discrimination scores [num_nodes, out_channels]
-                    (sigmoid applied in ARGA.reg_loss() / discriminator_loss())
-                """
-                x = F.relu(self.lin1(x))
-                x = F.relu(self.lin2(x))
-                return self.lin3(x)
-
-            def reset_parameters(self):
-                """Reset all learnable parameters."""
-                self.lin1.reset_parameters()
-                self.lin2.reset_parameters()
-                self.lin3.reset_parameters()
-
-        discriminator = Discriminator(
-            in_channels=in_channels, hidden_channels=hidden_channels, out_channels=out_channels
-        )
-
-        return discriminator
 
     @staticmethod
     def _count_parameters(model: torch.nn.Module) -> int:

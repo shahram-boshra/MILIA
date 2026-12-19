@@ -288,7 +288,9 @@ def test_resolve_submodule_indexes_module_lists():
 # --- capture on built models ---------------------------------------------------------------------
 def _build(name, hyperparameters, task_type, sample):
     torch.manual_seed(0)
-    return ModelFactory().create_model(name, dict(hyperparameters), task_type, sample_data=sample)
+    # A configuration also gives Polynormer its warm-up before its global phase (objectives.py)
+    params = {"local_epochs": 1, **hyperparameters}
+    return ModelFactory().create_model(name, params, task_type, sample_data=sample)
 
 
 def _forward(model, batch):

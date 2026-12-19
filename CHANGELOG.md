@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A network declares what it is trained with besides its task's loss (`milia_pipeline.models.objectives`): its own
+  loss terms and its training phases, read by the `Trainer`. PyG `VGAE` adds its KL divergence (`kl_loss()`, one
+  over the batch's node count, as PyG's example), so it trains on its evidence lower bound; `val_loss` stays the task's
+  loss. PyG `Polynormer` trains its local attention alone for `local_epochs` epochs, then its local and global
+  attention (Deng et al., ICLR 2024); `models.hyperparameters.local_epochs` (shipped `1`) is required, recorded with the
+  build inputs, and logged with the epoch each phase starts. The phase a network is in is part of its state dict, so a
+  checkpoint reloads in the phase it was saved in; early stopping does not stop a warm-up and counts its patience from
+  the last phase's start (`Callback.on_phase_start`); the representation follows the phase (`pred_global`'s input).
+- A model's call plan records the plans of the networks a wrapper or ensemble calls (`members`), and a checkpoint
+  is refused when a member is called otherwise than when it was trained.
 - A model declares where its learned representation is, the input of its prediction head or of its last
   layer: `RepresentationSpec` (submodule path, `input` or `output`, node or graph level) in `ModelCapabilities`,
   from a model's own `milia_capabilities`, a `milia_representation(hyperparameters)` classmethod, or a provider
@@ -270,6 +280,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- PyG `ARLinkPredictor` scores a pair with its attract inner product minus its repel inner product (its own `decode`;
+  Peysakhovich et al.), and its node embedding is both parts concatenated for edge regression and classification;
+  before, only the attract embedding was used and the repel layer never trained. A checkpoint scored the old way, or
+  written before plans recorded their members, is refused at load (retrain it).
+- PyG `ARGA` and `ARGVA` are refused for every task, with the reason: their discriminator and encoder losses oppose
+  each other and are minimised in alternate steps with two optimizers (Pan et al., IJCAI 2018, Algorithm 1), which the
+  one-optimizer `Trainer` does not do; their discriminator never trained. Their encoder and discriminator construction
+  is removed.
 - Each task type is declared once, in `milia_pipeline.models.task_spec` (`TaskSpec`, `task_spec`): its level, kind,
   target attributes, preparation, splitting, output width rule and activation, prediction convention, default loss
   and metrics, and whether targets are scaled and conformal intervals apply. Data preparation, the factory, the

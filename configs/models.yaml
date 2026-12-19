@@ -24,8 +24,7 @@ models:
                                           # link_prediction, edge_regression, edge_classification
 
 
-    model_name: "ensemble"                   # ARGA + ARGVA ensemble - Adversarial autoencoder ensemble
-                                             # Use "ensemble" when mode="ensemble"
+    model_name: "ensemble"                   # Use "ensemble" when mode="ensemble" (members below)
 
     # ─────────────────────────────────────────────────────────
     # GLOBAL POOLING METHOD (For graph-level tasks)
@@ -249,7 +248,7 @@ models:
   # ───────────────────────────────────────────────────────────
 
   ensemble:
-    enabled: true                        # Enabled for ARGA + ARGVA ensemble
+    enabled: true                        # The members below
     name: "MyEnsemble"                  # Optional name for the ensemble
 
     strategy: "parallel"                # "parallel", "sequential", "hierarchical"
@@ -286,38 +285,9 @@ models:
         level: 0                           # Level 0 - parallel tier
 
 
-      # ─────────────────────────────────────────────────────────
-      # ARGA + ARGVA Adversarial Autoencoder Ensemble
-      # Both models require dynamic encoder + discriminator creation
-      # Validates Fix 31 works in ensemble context
-      # *** LIGHTWEIGHT CONFIG for limited resources ***
-      # ─────────────────────────────────────────────────────────
-
-      #  - name: "ARGA"
-      #    hyperparameters:
-      #      # ARGA: Adversarially Regularized Graph Auto-Encoder (IJCAI 2018)
-      #      # Uses standard encoder + discriminator for adversarial training
-      #      # Encoder + discriminator created dynamically via Fix 31
-      #      encoder_type: "GCN"              # "GCN", "GAT", "GraphSAGE", "GIN", "PNA", "EdgeCNN"
-      #      hidden_channels: 64              # Encoder hidden dimension
-      #      num_layers: 2                    # Encoder depth
-      #      out_channels: 32                 # Latent embedding dimension
-      #      dropout: 0.0
-      #    weight: 0.5                        # Equal weight in mean fusion
-      #    level: 0                           # Level 0 - parallel tier
-
-      #  - name: "ARGVA"
-      #    hyperparameters:
-      #      # ARGVA: Adversarially Regularized Variational Graph Auto-Encoder (IJCAI 2018)
-      #      # Uses variational encoder (outputs mu, logstd) + discriminator
-      #      # Variational encoder + discriminator created dynamically via Fix 31
-      #      encoder_type: "GCN"              # GCN encoder backbone
-      #      hidden_channels: 64              # Encoder hidden dimension
-      #      num_layers: 2                    # Encoder depth
-      #      out_channels: 32                 # Latent embedding dimension
-      #      dropout: 0.0
-      #    weight: 0.5                        # Equal weight in mean fusion
-      #  s  level: 0                           # Level 0 - parallel tier
+      # ARGA and ARGVA are refused for every task: their discriminator and encoder losses oppose
+      # each other and are minimised in alternate steps with two optimizers (Pan et al., IJCAI
+      # 2018, Algorithm 1); MILIA's Trainer has one optimizer.
 
       # ─────────────────────────────────────────────────────────
       # Previous: GAE + VGAE Autoencoder Ensemble
@@ -463,11 +433,8 @@ models:
   # Model Hyperparameters
   hyperparameters:
     # ─────────────────────────────────────────────────────────
-    # ARGA + ARGVA Ensemble parameters (Test 57 - Fix 31)
+    # Model hyperparameters: each model takes the keys it defines
     # ─────────────────────────────────────────────────────────
-    # Test 57: ARGA + ARGVA ensemble with mean fusion
-    # Individual model hyperparameters defined in ensemble.models section
-    # This section provides fallback defaults
     # *** LIGHTWEIGHT CONFIG for limited resources ***
     # ─────────────────────────────────────────────────────────
 
@@ -522,7 +489,7 @@ models:
     # Uses z, pos, batch signature (3D molecular graphs)
     # *** MINIMAL/LIGHTWEIGHT CONFIG for limited resources ***
     # ─────────────────────────────────────────────────────────
-    # out_channels: 1                       # Output dimension (commented - using 32 for ARGA)
+    # out_channels: set by the task and the data (output_width.task_output_width)
     num_blocks: 2                         # Reduced from 4 (2x fewer building blocks)
     int_emb_size: 32                      # DimeNetPlusPlus-specific: interaction embedding size (minimal)
     basis_emb_size: 4                     # DimeNetPlusPlus-specific: basis embedding size (minimal)
@@ -539,6 +506,11 @@ models:
     # ─────────────────────────────────────────────────────────
     num_timesteps: 2                      # AttentiveFP: refinement steps of the global readout
     depth: 2                              # GraphUNet: pooling levels of the U-Net (>= 1)
+    # Polynormer: epochs its local attention trains alone before its global phase (Deng et al.,
+    # ICLR 2024, Appendix H.2: a warm-up of 100-200 epochs; the authors' code: --local_epochs).
+    # LOW RESOURCE: 1, so the global phase starts within the 3 epochs above. A run whose epochs
+    # do not exceed it stays in the local phase (logged, and recorded in the checkpoint).
+    local_epochs: 1
 
   # Training Configuration
   training:
@@ -840,7 +812,7 @@ models:
     #       The hpo/ module provides optimization functionality when invoked,
     #       but does NOT determine when/whether HPO runs.
     # =========================================================================
-    enabled: false                  # Test57: HPO disabled - ARGA + ARGVA ensemble
+    enabled: false                  # HPO off (--hpo runs it)
 
     # =========================================================================
     # BACKEND CONFIGURATION

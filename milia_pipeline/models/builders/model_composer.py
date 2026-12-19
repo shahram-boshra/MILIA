@@ -900,6 +900,7 @@ class ParallelEnsemble(nn.Module):
         return CallPlan(
             combined_inputs(*(plan.inputs for plan in self.member_plans), ("batch", "num_graphs")),
             network=type(self).__name__,
+            members=tuple(self.member_plans),
         )
 
     def forward(
@@ -1200,7 +1201,9 @@ class SequentialStack(nn.Module):
         later = (tuple(n for n in plan.inputs if n != "x") for plan in self.member_plans[1:])
         first = self.member_plans[0].inputs if self.member_plans else ()
         return CallPlan(
-            combined_inputs(first, *later, ("batch", "num_graphs")), network=type(self).__name__
+            combined_inputs(first, *later, ("batch", "num_graphs")),
+            network=type(self).__name__,
+            members=tuple(self.member_plans),
         )
 
     def forward(
@@ -1367,7 +1370,9 @@ class HierarchicalComposition(nn.Module):
         later = (tuple(n for n in plan.inputs if n != "x") for plan in plans[1:])
         first = plans[0].inputs if plans else ()
         return CallPlan(
-            combined_inputs(first, *later, ("batch", "num_graphs")), network=type(self).__name__
+            combined_inputs(first, *later, ("batch", "num_graphs")),
+            network=type(self).__name__,
+            members=tuple(plans),
         )
 
     @property

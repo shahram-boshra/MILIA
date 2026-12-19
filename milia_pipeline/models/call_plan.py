@@ -9,7 +9,9 @@ The plan is resolved once, when the model is built, from declarations:
   features only with ``edge_dim``); a network without them: its class's declared capabilities,
   else ``default_capabilities`` (an undeclared plugin);
 - a network whose primary output comes from another method (PyG graph autoencoders: ``encode``):
-  its registered :class:`EntryPoint`;
+  its registered :class:`EntryPoint`, which may also declare that the method's outputs are parts
+  of one embedding (concatenated) and the network's own method that scores node pairs from them
+  (PyG ``ARLinkPredictor``: attract and repel embeddings, ``decode``);
 - a MILIA wrapper or composition: its class's ``milia_call_plan`` (the inputs of its members,
   plus what it consumes itself: ``batch`` and ``num_graphs`` to pool, ``edge_label_index`` to
   decode).
@@ -29,6 +31,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+import torch
 from torch import nn
 
 from milia_pipeline.models.capabilities import ModelCapabilityError
@@ -81,6 +84,14 @@ class CallPlan:
             PyG ViSNet's energy and forces), else ``None``: the output as returned.
         network: The model's class, for messages.
         version: :data:`CALL_PLAN_VERSION`.
+        combine: ``"concat"``: the entry method returns parts of one embedding, concatenated on
+            the last dimension as the primary output; else ``None``.
+        decoder: The network's method scoring node pairs from the parts (``decode(*parts,
+            edge_index)``), which an edge decoder's inner product defers to; else ``None``.
+        part_widths: The network's attributes giving each part's width, in order, to split the
+            embedding back into its parts for ``decoder``.
+        members: The plans of the networks a MILIA wrapper or composition calls, in order, so a
+            checkpoint records how each of them is called too.
     """
 
     inputs: tuple[str, ...]
@@ -88,6 +99,10 @@ class CallPlan:
     output: int | None = None
     network: str = ""
     version: int = CALL_PLAN_VERSION
+    combine: str | None = None
+    decoder: str | None = None
+    part_widths: tuple[str, ...] | None = None
+    members: tuple[CallPlan, ...] = ()
 
     def __post_init__(self) -> None:
         unknown = [name for name in self.inputs if name not in CALL_INPUTS]
@@ -99,6 +114,9 @@ class CallPlan:
         ordered = tuple(name for name in CALL_INPUTS if name in self.inputs)
         if ordered != tuple(self.inputs):
             object.__setattr__(self, "inputs", ordered)
+        _check_parts(
+            self.network or "a model", self.output, self.combine, self.decoder, self.part_widths
+        )
 
     def takes(self, name: str) -> bool:
         """Whether the plan passes input ``name``."""
@@ -111,6 +129,10 @@ class CallPlan:
             self.entry,
             self.output,
             self.network,
+            combine=self.combine,
+            decoder=self.decoder,
+            part_widths=self.part_widths,
+            members=self.members,
         )
 
     def kwargs(self, source: Any) -> dict[str, Any]:
@@ -146,6 +168,8 @@ class CallPlan:
         """
         if not isinstance(result, tuple):
             return result
+        if self.combine == "concat":
+            return torch.cat(result, dim=-1)
         if self.output is None or not 0 <= self.output < len(result):
             raise ModelCapabilityError(
                 f"{self.network or 'The model'} returned a tuple of {len(result)}, but its "
@@ -158,6 +182,28 @@ class CallPlan:
         """Call ``module`` as planned on the inputs in ``source``; return the primary output."""
         return self.select(self.method(module)(**self.kwargs(source)))
 
+    def decode(self, module: nn.Module, embeddings: Any, edge_index: Any) -> Any:
+        """The network's own scores of the pairs ``edge_index`` from its ``embeddings``.
+
+        Raises:
+            ModelCapabilityError: The plan declares no pair decoder.
+        """
+        if self.decoder is None or self.part_widths is None:
+            raise ModelCapabilityError(f"{self.network or 'The model'} declares no pair decoder")
+        network = _eager(module)
+        widths = [int(getattr(network, name)) for name in self.part_widths]
+        parts = torch.split(embeddings, widths, dim=-1)
+        return getattr(network, self.decoder)(*parts, edge_index)
+
+    def calls_like(self, other: CallPlan) -> bool:
+        """Whether ``other`` calls the model, and each member, the same way (inputs, entry, output
+        and decoding)."""
+        return _calling(self) == _calling(other)
+
+    def declares_decoding(self) -> bool:
+        """Whether this plan or a member's combines parts or decodes pairs itself."""
+        return self.combine is not None or any(m.declares_decoding() for m in self.members)
+
     def method(self, module: nn.Module) -> Callable[..., Any]:
         """The callable of ``module`` the plan enters through (the module itself for forward)."""
         if self.entry == "forward":
@@ -166,13 +212,23 @@ class CallPlan:
 
     def to_record(self) -> dict[str, Any]:
         """The plan as checkpoints record it (JSON)."""
-        return {
+        record: dict[str, Any] = {
             "version": self.version,
             "inputs": list(self.inputs),
             "entry": self.entry,
             "output": self.output,
             "network": self.network,
         }
+        # Written only when declared, so the records of every other network are unchanged
+        if self.combine is not None:
+            record["combine"] = self.combine
+        if self.decoder is not None:
+            record["decoder"] = self.decoder
+        if self.part_widths is not None:
+            record["part_widths"] = list(self.part_widths)
+        if self.members:
+            record["members"] = [member.to_record() for member in self.members]
+        return record
 
     @classmethod
     def from_record(cls, record: Mapping[str, Any]) -> CallPlan:
@@ -192,11 +248,56 @@ class CallPlan:
             raise ModelCapabilityError(f"Recorded call plan has malformed inputs: {inputs!r}")
         if output is not None and (not isinstance(output, int) or isinstance(output, bool)):
             raise ModelCapabilityError(f"Recorded call plan has a malformed output: {output!r}")
+        combine, decoder, widths = (record.get(k) for k in ("combine", "decoder", "part_widths"))
+        if not all(value is None or isinstance(value, str) for value in (combine, decoder)) or not (
+            widths is None
+            or (isinstance(widths, list | tuple) and all(isinstance(n, str) for n in widths))
+        ):
+            raise ModelCapabilityError(f"Recorded call plan has a malformed decoding: {record!r}")
+        members = record.get("members", [])
+        if not isinstance(members, list | tuple):
+            raise ModelCapabilityError(f"Recorded call plan has malformed members: {members!r}")
         return cls(
             tuple(inputs),
             str(record.get("entry", "forward")),
             output,
             str(record.get("network", "")),
+            combine=combine,
+            decoder=decoder,
+            part_widths=tuple(widths) if widths is not None else None,
+            members=tuple(cls.from_record(member) for member in members),
+        )
+
+
+def _calling(plan: CallPlan) -> tuple[Any, ...]:
+    return (
+        plan.inputs,
+        plan.entry,
+        plan.output,
+        plan.combine,
+        plan.decoder,
+        plan.part_widths,
+        tuple(_calling(member) for member in plan.members),
+    )
+
+
+def _check_parts(
+    owner: str,
+    output: int | None,
+    combine: str | None,
+    decoder: str | None,
+    part_widths: tuple[str, ...] | None,
+) -> None:
+    if combine not in (None, "concat"):
+        raise ModelCapabilityError(f"{owner}: combine must be 'concat' or None, got {combine!r}")
+    if combine is not None and output is not None:
+        raise ModelCapabilityError(
+            f"{owner}: an output element and combined parts exclude each other"
+        )
+    if (decoder is None) != (part_widths is None) or (decoder is not None and combine is None):
+        raise ModelCapabilityError(
+            f"{owner}: a pair decoder reads the combined parts: declare combine, decoder and "
+            "part_widths together"
         )
 
 
@@ -230,12 +331,18 @@ class EntryPoint:
         inputs_from: The submodule the method passes its inputs to (PyG ``GAE.encode(*args,
             **kwargs)`` calls ``self.encoder``), whose plan names them.
         output: The tuple element the method returns as the primary output, else ``None``.
+        combine: ``"concat"``: the method returns parts of one embedding (:class:`CallPlan`).
+        decoder: The network's method scoring node pairs from the parts.
+        part_widths: The network's attributes giving each part's width, in order.
     """
 
     method: str
     inputs: tuple[str, ...] | None = None
     inputs_from: str | None = None
     output: int | None = None
+    combine: str | None = None
+    decoder: str | None = None
+    part_widths: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if (self.inputs is None) == (self.inputs_from is None):
@@ -243,6 +350,9 @@ class EntryPoint:
                 "EntryPoint declares its inputs either directly (inputs) or by the submodule it "
                 "passes them to (inputs_from), not both or neither"
             )
+        _check_parts(
+            f"EntryPoint {self.method}", self.output, self.combine, self.decoder, self.part_widths
+        )
 
 
 _ENTRY_POINTS: dict[str, EntryPoint] = {}
@@ -321,7 +431,15 @@ def network_plan(module: nn.Module) -> CallPlan:
                     "does not have"
                 )
             inputs = call_plan(inner).inputs
-        return CallPlan(tuple(inputs), entry.method, entry.output, name)
+        return CallPlan(
+            tuple(inputs),
+            entry.method,
+            entry.output,
+            name,
+            combine=entry.combine,
+            decoder=entry.decoder,
+            part_widths=entry.part_widths,
+        )
     if capabilities.requires_positions:
         inputs = ["z", "pos"]
     else:

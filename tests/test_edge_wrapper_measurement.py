@@ -56,7 +56,9 @@ def molecules() -> list[Data]:
 
 def _build(name: str, task: str, sample) -> torch.nn.Module:
     torch.manual_seed(0)
-    params = {"hidden_channels": 16, "out_channels": 8, **_TASK_SETTINGS.get(task, {})}
+    # local_epochs: Polynormer's warm-up before its global phase (objectives.py)
+    params = {"hidden_channels": 16, "out_channels": 8, "local_epochs": 1}
+    params.update(_TASK_SETTINGS.get(task, {}))
     params["in_channels"] = sample.x.size(1)
     return _FACTORY.create_model(name, params, task, sample_data=sample)
 

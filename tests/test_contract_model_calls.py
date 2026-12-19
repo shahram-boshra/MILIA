@@ -86,6 +86,7 @@ _CONFIGURATION = {
     "num_layers": 2,
     "num_timesteps": 2,
     "depth": 2,
+    "local_epochs": 1,
     "mode": "cat",
     "alpha": 0.9,
 }
@@ -373,22 +374,36 @@ def _evaluate(case: Case) -> dict:
         _same(trained, state["served"], "Trainer and Predictor")
 
     def train_step():
+        # One step per training phase (objectives.py), with the networks' own loss terms, as the
+        # Trainer trains: every parameter takes part in the loss of some phase
         model = state["model"]
-        model.train()
-        model.zero_grad(set_to_none=True)
-        out = _primary(trainer()._forward_pass(batch)).float()
-        target = torch.randn(out.shape, generator=torch.Generator().manual_seed(1))
-        loss = (out - target).pow(2).mean()
-        if not torch.isfinite(loss):
-            raise AssertionError(f"loss {loss.item()}")
-        loss.backward()
+        schedule = trainer().objectives
+        used: set[str] = set()
+        try:
+            for phase in range(schedule.phase_count + 1):
+                schedule.enter(phase)
+                model.train()
+                model.zero_grad(set_to_none=True)
+                out = _primary(trainer()._forward_pass(batch)).float()
+                target = torch.randn(out.shape, generator=torch.Generator().manual_seed(1))
+                loss = (out - target).pow(2).mean()
+                terms = schedule.loss_terms(batch.num_nodes)
+                if terms is not None:
+                    loss = loss + terms
+                if not torch.isfinite(loss):
+                    raise AssertionError(f"loss {loss.item()} (phase {phase})")
+                loss.backward()
+                used.update(n for n, p in model.named_parameters() if p.grad is not None)
+        finally:
+            schedule.enter(0)
+            model.zero_grad(set_to_none=True)
+            model.eval()
+        idle = schedule.idle_parameters()
         unused = [
             name
             for name, parameter in model.named_parameters()
-            if parameter.requires_grad and parameter.grad is None
+            if parameter.requires_grad and name not in used and name not in idle
         ]
-        model.zero_grad(set_to_none=True)
-        model.eval()
         if unused:
             raise AssertionError(
                 f"{len(unused)} parameters take no part in the loss, e.g. {', '.join(unused[:3])}"

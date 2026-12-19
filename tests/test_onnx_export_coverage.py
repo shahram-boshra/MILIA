@@ -58,7 +58,7 @@ CASES = [
     ("PNA", H, ()),
     ("MLP", H, ()),
     ("PMLP", {**H, "norm": False}, ()),
-    ("Polynormer", {"hidden_channels": 16, "out_channels": 2}, ()),
+    ("Polynormer", {"hidden_channels": 16, "out_channels": 2, "local_epochs": 1}, ()),
     ("AttentiveFP", {**H, "num_timesteps": 2, "edge_dim": "from_data"}, ()),
     ("NeuralFingerprint", H, ()),
     (

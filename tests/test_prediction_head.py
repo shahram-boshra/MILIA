@@ -57,6 +57,9 @@ H = {"hidden_channels": 16, "out_channels": 2}
 _DISCOVERED = sorted(discover_pyg_models())
 # What a class declares is read with these (heads that depend on hyperparameters need out_channels)
 _PROBE = {"in_channels": 9, "num_layers": 2, **H}
+# What a configuration gives a factory build besides the class's own arguments: Polynormer's warm-up
+# before its global phase (objectives.py); PyG's constructor takes no such argument
+_CONFIGURATION = {"local_epochs": 1}
 
 
 @pytest.fixture(scope="module")
@@ -253,7 +256,7 @@ _FACTORY_CASES = [
 
 @pytest.mark.parametrize(("name", "task_type"), _FACTORY_CASES)
 def test_the_factory_builds_a_declared_network_with_its_head(name, task_type, molecules):
-    params = {**_headed(molecules)[name], **_TASK_SETTINGS.get(task_type, {})}
+    params = {**_headed(molecules)[name], **_TASK_SETTINGS.get(task_type, {}), **_CONFIGURATION}
     torch.manual_seed(0)
     model, info = ModelFactory().create_model_with_info(
         name, params, task_type, sample_data=Batch.from_data_list(molecules[:1])
@@ -276,7 +279,7 @@ def test_a_rebuild_from_the_record_builds_the_same_network(name, molecules):
     factory = ModelFactory()
     torch.manual_seed(0)
     model, info = factory.create_model_with_info(
-        name, _headed(molecules)[name], "graph_regression", sample_data=molecules[0]
+        name, {**_headed(molecules)[name], **_CONFIGURATION}, "graph_regression", molecules[0]
     )
     record = info["hyperparameters_values"]
     rebuilt, _ = factory.create_model_with_info(name, dict(record), "graph_regression")
@@ -409,7 +412,9 @@ def test_the_site_follows_the_declaration_then_the_head_input(name, layers, mole
     torch.manual_seed(0)
     check_model_capabilities(getattr(pyg_models, name), params, molecules)
     torch.manual_seed(0)
-    model = ModelFactory().create_model(name, params, "graph_regression", sample_data=molecules[0])
+    model = ModelFactory().create_model(
+        name, {**params, **_CONFIGURATION}, "graph_regression", sample_data=molecules[0]
+    )
     (site,) = representation_sites(model)
     assert (site.spec.module, site.spec.site, site.spec.level) == _EXPECTED_SITES[(name, layers)]
     batch = Batch.from_data_list(molecules)
@@ -439,7 +444,7 @@ def test_a_one_layer_network_without_a_head_still_has_no_site(name, molecules):
 def test_networks_with_their_own_site_keep_it(name, module, molecules):
     torch.manual_seed(0)
     model = ModelFactory().create_model(
-        name, _headed(molecules)[name], "graph_regression", sample_data=molecules[0]
+        name, {**_headed(molecules)[name], **_CONFIGURATION}, "graph_regression", molecules[0]
     )
     (site,) = representation_sites(model)
     assert site.spec.module == module

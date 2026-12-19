@@ -14,6 +14,7 @@ Version: 1.1.0
 """
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -104,11 +105,21 @@ def _as_trained_call_plan(
             plan = CallPlan.from_record(recorded)
         except ValueError as error:
             raise CheckpointError(f"{model_name}: {error}") from error
-        if plan.inputs != built.inputs or (plan.entry, plan.output) != (built.entry, built.output):
+        if "members" not in recorded and built.members:
+            # Written before plans recorded their members: their calls cannot be compared. Only a
+            # member that combines parts or decodes pairs itself (PyG ARLinkPredictor) may have
+            # been trained otherwise (its attract embedding alone, scored by an inner product)
+            if built.declares_decoding():
+                raise CheckpointError(
+                    f"{model_name}: the checkpoint does not record how its networks were called, "
+                    "and the rebuilt model scores pairs with a network's own decoder; retrain it"
+                )
+            plan = replace(plan, members=built.members)
+        if not plan.calls_like(built):
             raise CheckpointError(
-                f"{model_name}: the checkpoint was trained with inputs {list(plan.inputs)} "
-                f"(entry {plan.entry}), but the rebuilt model takes {list(built.inputs)} (entry "
-                f"{built.entry}); rebuild it with the hyperparameters it was trained with"
+                f"{model_name}: the checkpoint was trained with the call plan {plan.to_record()}, "
+                f"but the rebuilt model's is {built.to_record()}; rebuild it with the "
+                "hyperparameters it was trained with, or retrain it"
             )
         return built
     if saved_model_info.get("uses_edge_features") is False and built.takes("edge_attr"):

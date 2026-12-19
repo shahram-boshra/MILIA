@@ -42,6 +42,7 @@ from milia_pipeline.models.call_plan import CallPlan, call_plan
 from milia_pipeline.models.capabilities import output_level
 from milia_pipeline.models.checkpoint_io import load_checkpoint_file, record_in_checkpoint
 from milia_pipeline.models.edge_rows import molecule_pair_rows, scored_pairs
+from milia_pipeline.models.objectives import TrainingSchedule
 from milia_pipeline.models.post_training.applicability_domain import (
     ApplicabilityDomainSettings,
     calibrate_domain,
@@ -407,6 +408,9 @@ class Trainer:
             self._call_plan = call_plan(self.model)
             self.model_info["call_plan"] = self._call_plan.to_record()
             self.model_info["uses_edge_features"] = self._call_plan.takes("edge_attr")
+        # What the model's networks are trained with besides the task's loss (objectives.py):
+        # their own loss terms, added to the training loss, and their phases, started by epoch
+        self.objectives = TrainingSchedule(self.unwrapped_model)
 
         # NEW: Move metrics to device
         for name, metric in self.metrics.items():
@@ -518,9 +522,22 @@ class Trainer:
                 self.input_reference = build_input_reference(self.train_loader)
 
             self._on_train_begin()
+            for line in self.objectives.phase_plan(self.max_epochs):
+                logger.info(f"Training phases: {line}")
+            if not self.objectives.reaches_last_phase(self.max_epochs):
+                logger.warning(
+                    "Training phases: a network's last phase does not start within the "
+                    f"{self.max_epochs} epochs; it is trained and saved in an earlier phase"
+                )
 
             for epoch in range(self.max_epochs):
                 self.current_epoch = epoch
+                for name, network, phase in self.objectives.begin_epoch(epoch):
+                    logger.info(
+                        f"Training phases: {name} ({type(network).__name__}) enters its "
+                        f"{phase.name} phase at epoch {epoch + 1}"
+                    )
+                    self._on_phase_start(phase.name)
 
                 epoch_start = datetime.now()
 
@@ -712,6 +729,9 @@ class Trainer:
                             scale_targets(target, self.target_scaler),
                             weighted_batch=batch if self.sample_weighting is not None else None,
                         )
+                        # The networks' own loss terms (VGAE's KL divergence), per node
+                        if self.objectives.has_terms:
+                            loss = loss + self.objectives.loss_terms(batch.num_nodes)
 
                     # Scale loss for gradient accumulation
                     loss = loss / self.accumulate_grad_batches
@@ -2293,6 +2313,14 @@ class Trainer:
                 callback.on_train_begin(self)
             except Exception as e:
                 logger.warning(f"Callback {callback.__class__.__name__}.on_train_begin failed: {e}")
+
+    def _on_phase_start(self, phase: str) -> None:
+        """Call on_phase_start for all callbacks (a network entered training phase ``phase``)."""
+        for callback in self.callbacks:
+            try:
+                callback.on_phase_start(self, phase)
+            except Exception as e:
+                logger.warning(f"Callback {callback.__class__.__name__}.on_phase_start failed: {e}")
 
     def _on_epoch_end(self, metrics: dict[str, float]):
         for callback in self.callbacks:
