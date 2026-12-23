@@ -12,6 +12,7 @@ trial number.
 
 import logging
 import multiprocessing
+import sys
 from unittest.mock import MagicMock, patch
 
 import optuna
@@ -232,6 +233,12 @@ def _objective(config, results=RESULTS, cv_folds=0):
         patch(f"{module}._TARGET_SELECTION_AVAILABLE", False),
         patch(f"{module}.create_hpo_callback", callback_factory),
         patch(f"{module}.DataSplitter"),
+        patch(
+            f"{module}.cross_validation_folds",
+            side_effect=lambda *_a, **_k: (
+                sys.modules[module].DataSplitter.k_fold_split.return_value
+            ),
+        ),
         patch(f"{module}._prepare_data_for_task_hpo", return_value=([1], [1], None)),
         patch("milia_pipeline.models.training.loaders.make_loader", return_value=MagicMock()),
         patch(
@@ -239,7 +246,7 @@ def _objective(config, results=RESULTS, cv_folds=0):
             return_value=None,
         ),
         patch(f"{module}.Trainer", trainer_cls),
-        patch.object(HPOManager, "_build_composite_hyperparameters", return_value={}),
+        patch("milia_pipeline.models.hpo.hpo_manager.tuned_hyperparameters", return_value={}),
     ]
     for p in patches:
         p.start()
@@ -251,7 +258,8 @@ def _objective(config, results=RESULTS, cv_folds=0):
         manager._model_factory = factory
         objective = manager._create_objective(
             model_name="GCN",
-            dataset=[MagicMock()],
+            # 10 graphs: the study's split 8/1/1 (a part requested above 0 is never empty)
+            dataset=[MagicMock() for _ in range(10)],
             base_hyperparameters={},
             trainer_kwargs={"max_epochs": 1},
             additional_callbacks=[],
@@ -329,6 +337,10 @@ def test_cross_validation_returns_tuple_per_metric():
     factory.create_model_with_info.return_value = (nn.Linear(3, 2), {})  # 8 parameters
     with (
         patch(f"{module}.DataSplitter") as splitter,
+        patch(
+            f"{module}.cross_validation_folds",
+            side_effect=lambda *_a, **_k: splitter.k_fold_split.return_value,
+        ),
         patch(f"{module}.Trainer", return_value=trainer),
         patch("milia_pipeline.models.training.loaders.make_loader", return_value=MagicMock()),
     ):
@@ -422,7 +434,7 @@ def test_optimize_end_to_end_selects_pareto_trial():
     trainer_cls.return_value.fit.side_effect = lambda: next(runs)
     try:
         with patch.object(type(manager), "_filter_search_space_for_model", return_value={}):
-            manager.optimize(model_name="GCN", dataset=[MagicMock()])
+            manager.optimize(model_name="GCN", dataset=[MagicMock() for _ in range(10)])
     finally:
         for p in patches:
             p.stop()
@@ -526,7 +538,17 @@ def test_main_reports_the_selected_pareto_trial():
     """A single-process multi-objective run logs the selected trial, the front size and its values."""
     import main
 
-    args = MagicMock(model_name="GCN", resume_study=None, hpo_worker=None, hpo_finalize=False)
+    args = MagicMock(
+        model_name="GCN",
+        resume_study=None,
+        hpo_worker=None,
+        hpo_finalize=False,
+        mode=None,
+        ensemble_config=None,
+        ensemble_strategy=None,
+        fusion_method=None,
+        architecture_config=None,
+    )
     manager = MagicMock()
     manager.optimize.return_value = {"lr": 0.01}
     manager.get_study_statistics.return_value = {"best_trial_number": 3, "pareto_front_size": 2}

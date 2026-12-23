@@ -254,6 +254,7 @@ from milia_pipeline.exceptions import (
     BaseProjectError,
     ConfigurationError,
     DataCompatibilityError,
+    DataError,
     ExperimentalSetupError,
     HandlerCompatibilityError,
     HandlerConfigurationError,
@@ -262,6 +263,7 @@ from milia_pipeline.exceptions import (
     HandlerOperationError,
     HPOError,
     ModelError,
+    ModelSelectionError,
     TrainingError,
     TransformCompositionError,
     TransformConfigurationError,
@@ -283,7 +285,6 @@ except ImportError as e:
 # MODELS TRAINING SYSTEM (Conditional Import)
 try:
     from milia_pipeline.models import (
-        DataSplitter,
         # Training
         Trainer,
         get_factory,
@@ -3809,6 +3810,7 @@ def _run_standard_training(
     config: dict[str, Any],
     deployment_settings: "DeploymentSettings | None" = None,
     applicability_domain: "ApplicabilityDomainSettings | None" = None,
+    model_selection: Any = None,
 ) -> int:
     """Execute standard (non-HPO) training workflow.
 
@@ -3816,7 +3818,10 @@ def _run_standard_training(
     (:func:`_deploy_after_training`); ``deployment_settings`` is the validated section
     (``None``: read it from ``config``). ``applicability_domain`` is the validated
     ``models.evaluation.applicability_domain`` section (``None``: read it from ``config``);
-    with it enabled, the best checkpoint records its applicability domain.
+    with it enabled, the best checkpoint records its applicability domain. ``model_selection``
+    is the model to train when the caller resolved it (the HPO final model: the selection with
+    the study's best parameters, ``selection.tuned_hyperparameters``); ``None``: resolved from
+    ``args`` and ``config``.
     """
     logger.info("=" * 60)
     logger.info("STANDARD TRAINING MODE")
@@ -3849,9 +3854,17 @@ def _run_standard_training(
             logger.error(str(exc))
             return 1
 
+        # The model this run trains: a registered model or a named ensemble (one resolution with
+        # HPO and the task check)
+        if model_selection is None:
+            try:
+                model_selection = _model_selection(args, models_config)
+            except ModelSelectionError as exc:
+                logger.error(f"Model selection: {exc}")
+                return 1
+        model_name = model_selection.selected
+
         # CLI overrides (getattr with None default, then fallback to config)
-        mode = getattr(args, "mode", None) or selection.get("mode", "single")
-        model_name = getattr(args, "model_name", None) or selection.get("model_name", "GCN")
         task_type_override = getattr(args, "task_type", None) or selection.get("task_type", None)
         epochs = getattr(args, "epochs", None) or training_config.get("epochs", 100)
         batch_size = getattr(args, "batch_size", None) or training_config.get("batch_size", 32)
@@ -3865,7 +3878,7 @@ def _run_standard_training(
         sample_data = dataset[0] if hasattr(dataset, "__getitem__") and len(dataset) > 0 else None
         inferred_task_type = infer_task_type(
             dataset=dataset,
-            metric=training_config.get("loss", {}).get("name", "mse"),
+            metric=(training_config.get("loss") or {}).get("name"),
             sample_data=sample_data,
         )
 
@@ -3884,6 +3897,11 @@ def _run_standard_training(
             if reason is not None:
                 logger.error(reason)
                 return 1
+        # A configured loss or metric the task cannot use: refused before any model is built
+        reason = _loss_metrics_refusal(models_config, task_type)
+        if reason is not None:
+            logger.error(reason)
+            return 1
 
         from milia_pipeline.models.capabilities import output_level
 
@@ -3893,8 +3911,7 @@ def _run_standard_training(
             # A graph-level model pools with the configured readout (an explicit one is kept)
             return with_readout(name, hyperparameters, readout) if graph_level else hyperparameters
 
-        logger.info(f"Mode: {mode}")
-        logger.info(f"Model: {model_name}")
+        logger.info(f"Model: {model_name} ({model_selection.kind})")
         if graph_level:
             logger.info(f"Readout: {readout} (models.selection.pooling_method)")
         logger.info(
@@ -3905,18 +3922,21 @@ def _run_standard_training(
         logger.info(f"Batch size: {batch_size}")
         logger.info(f"Learning rate: {lr}")
 
-        # 2. Split dataset
-        data_split_config = training_config.get("data_split", {})
-        train_data, val_data, test_data = DataSplitter.random_split(
-            dataset,
-            train_ratio=data_split_config.get("train_ratio", 0.8),
-            val_ratio=data_split_config.get("val_ratio", 0.1),
-            test_ratio=data_split_config.get("test_ratio", 0.1),
-            random_seed=data_split_config.get("random_seed", 42),
-        )
+        # 2. Split dataset: models.training.data_split's method (null: the dataset's recommended
+        #    one), checked against the data first (the HPO trials split alike)
+        from milia_pipeline.models.training.data_splitting import split_dataset
+
+        try:
+            split = split_dataset(dataset, training_config.get("data_split"), task_type)
+        except DataError as exc:
+            logger.error(str(exc))
+            return 1
+        train_data, val_data, test_data = split.train, split.val, split.test
+        data_split_config = split.record()
 
         logger.info(
-            f"Data split: train={len(train_data)}, val={len(val_data)}, test={len(test_data)}"
+            f"Data split ({split.method}): train={len(train_data)}, val={len(val_data)}, "
+            f"test={len(test_data)}"
         )
 
         # 2.5 Parse target_selection config BEFORE data preparation
@@ -3988,91 +4008,26 @@ def _run_standard_training(
         # 4. Create model via factory
         factory = get_factory()
 
-        # Initialize model_info to None (will be populated below based on mode)
-        model_info = None
+        # Use train_data[0] as sample (after task-specific data prep), so the model sees the data
+        # shape it will receive during training
+        sample_data = train_data[0] if len(train_data) > 0 else dataset[0]
 
-        # Determine model creation parameters based on mode
-        if mode == "custom":
-            # Custom architecture mode
-            arch_config_path = getattr(args, "architecture_config", None)
-            if arch_config_path:
-                from milia_pipeline._yaml_io import load_file
-
-                architecture_config = load_file(arch_config_path)
-            else:
-                architecture_config = models_config.get("custom_architecture", {})
-
-            # Use train_data[0] as sample (after task-specific data prep)
-            sample_data = train_data[0] if len(train_data) > 0 else dataset[0]
-
-            # The factory builds every mode's model and model_info alike: the target selection
-            # and the class count applied, the readout and the rebuild parameters recorded
-            model, model_info = factory.create_model_with_info(
-                name="custom",
-                hyperparameters={"architecture_config": architecture_config},
-                task_type=task_type,
-                sample_data=sample_data,
-                target_selection_config=target_selection_config,
-                num_classes_override=num_classes_override,
-            )
-        elif mode == "ensemble":
-            # Ensemble mode
-            ensemble_config = _ensemble_config(args, models_config)
-
-            # Use train_data[0] as sample (after task-specific data prep)
-            sample_data = train_data[0] if len(train_data) > 0 else dataset[0]
-
-            # For node/graph classification ensembles, each individual model needs
-            # the correct out_channels (num_classes) to produce the right output shape.
-            # The factory extracts num_classes_override from hyperparameters['out_channels']
-            # and propagates it to individual models in the ensemble.
-            #
-            # EXCEPTION: For edge_classification, models should output node EMBEDDINGS
-            # (not class logits). The EdgeLevelModelWrapper handles combining node
-            # embeddings into edge predictions, and its MLP decoder outputs num_classes.
-            # Injecting out_channels=num_classes would make models output class logits
-            # instead of embeddings, breaking the edge decoding architecture.
-            #
-            # DYNAMIC: Uses num_classes_override from prepare_data_for_task
-            # PRODUCTION-READY: Ensures correct output dimension per task type
-            # FUTURE-PROOF: Works with any ensemble strategy (parallel, hierarchical, etc.)
-            # ================================================================
-            ensemble_hyperparameters = _with_readout(
-                "ensemble", {"ensemble_config": ensemble_config}
-            )
-            # The factory builds every mode's model and model_info alike: the target selection
-            # (it set no output width for an ensemble before) and the class count applied, the
-            # readout and the rebuild parameters recorded
-            model, model_info = factory.create_model_with_info(
-                name="ensemble",
-                hyperparameters=ensemble_hyperparameters,
-                task_type=task_type,
-                sample_data=sample_data,
-                target_selection_config=target_selection_config,
-                num_classes_override=num_classes_override,
-            )
-
-        else:
-            # Single model mode (default)
-            # ================================================================
-            # TARGET SELECTION: Use already-parsed config from data preparation
-            # ================================================================
-            # The target_selection_config was already parsed before prepare_data_for_task
-            # and used for data extraction. We reuse the same config for model creation.
-            # ================================================================
-
-            # Use train_data[0] as sample_data (after target extraction) for proper inference
-            # This ensures model sees the actual data shape it will receive during training
-            sample_data = train_data[0] if len(train_data) > 0 else dataset[0]
-
-            model, model_info = factory.create_model_with_info(
-                name=model_name,
-                hyperparameters=_with_readout(model_name, models_config.get("hyperparameters", {})),
-                task_type=task_type,
-                sample_data=sample_data,
-                target_selection_config=target_selection_config,
-                num_classes_override=num_classes_override,  # From discretization
-            )
+        # The factory builds every selection's model and model_info alike: the target selection
+        # and the class count applied (an ensemble propagates it to its members), the readout and
+        # the rebuild parameters recorded. A custom architecture (deprecated) gets no readout.
+        hyperparameters = model_selection.hyperparameters
+        if model_selection.kind != "custom":
+            hyperparameters = _with_readout(model_selection.factory_name, hyperparameters)
+        model, model_info = factory.create_model_with_info(
+            name=model_selection.factory_name,
+            hyperparameters=hyperparameters,
+            task_type=task_type,
+            sample_data=sample_data,
+            target_selection_config=target_selection_config,
+            num_classes_override=num_classes_override,
+        )
+        if model_selection.kind == "ensemble":
+            model_info["selected_name"] = model_selection.selected
 
         logger.info(f"Model created: {model.__class__.__name__}")
 
@@ -4105,10 +4060,8 @@ def _run_standard_training(
         optimizer = _get_optimizer(model, training_config)
         scheduler = _get_scheduler(optimizer, training_config)
 
-        # 6.5 Create metrics via MetricsRegistry (NEW)
-        # DYNAMIC: Uses task-aware metric selection with fallback
-        # PRODUCTION-READY: Validates config metrics against task type
-        # FUTURE-PROOF: Reads from EvaluationConfig, extensible via registry
+        # 6.5 Create metrics via MetricsRegistry: models.evaluation.metrics, null: the task's
+        #     defaults (an incompatible metric was refused with the task)
         metrics = {}
         if METRICS_AVAILABLE:
             eval_config = models_config.get("evaluation", {})
@@ -4122,8 +4075,9 @@ def _run_standard_training(
                 )
                 logger.info(f"Metrics created for task '{task_type}': {list(metrics.keys())}")
             except Exception as e:
-                logger.warning(f"Failed to create metrics: {e}. Continuing without metrics.")
-                metrics = {}
+                # A run without its metrics reports nothing to compare: it stops here
+                logger.error(f"Metrics for task '{task_type}' could not be created: {e}")
+                return 1
 
         # ====================================================================
         # FIX 16: CAPTURE FEATURIZATION CONFIG FOR CHECKPOINT
@@ -4506,28 +4460,16 @@ def _deploy_after_training(
     return 0
 
 
-def _ensemble_config(args, models_config: dict) -> dict:
-    """The ensemble configuration of this run.
+def _model_selection(args, models_config: dict[str, Any]):
+    """The model this run trains (``milia_pipeline.models.selection``): a registered model of the
+    factory's registry, a named ensemble or a custom architecture (deprecated).
 
-    --ensemble-config's file, else models.ensemble; --ensemble-strategy and --fusion-method
-    override either (a command-line flag precedes a configuration file).
+    Raises:
+        ModelSelectionError: The selection cannot be resolved; the message says why.
     """
-    path = getattr(args, "ensemble_config", None)
-    if path:
-        from milia_pipeline._yaml_io import load_file
+    from milia_pipeline.models.selection import resolve_model_selection
 
-        ensemble_config = load_file(path) or {}
-        logger.info(f"Loaded ensemble config from: {path}")
-    else:
-        ensemble_config = models_config.get("ensemble", {})
-        logger.info("Using ensemble config from models.ensemble")
-    if getattr(args, "ensemble_strategy", None) is not None:
-        ensemble_config["strategy"] = args.ensemble_strategy
-    if getattr(args, "fusion_method", None) is not None:
-        if not isinstance(ensemble_config.get("fusion"), dict):
-            ensemble_config["fusion"] = {}
-        ensemble_config["fusion"]["method"] = args.fusion_method
-    return ensemble_config
+    return resolve_model_selection(args, models_config, get_factory().registry.has_model)
 
 
 def _cli_override(args: argparse.Namespace, name: str, fallback: Any) -> Any:
@@ -4551,10 +4493,11 @@ def _build_hpo_config(
     exactly the direction, metric and storage its workers will use.
 
     Returns:
-        ``(hpo_config, mode, model_name, task_type)``
+        ``(hpo_config, model_selection, task_type)``: the model selection resolved as standard
+        training resolves it (``milia_pipeline.models.selection``)
 
     Raises:
-        HPOConfigurationError: Invalid HPO configuration
+        HPOConfigurationError: Invalid HPO configuration or model selection
     """
     # 1. Get HPO configuration
     models_config = config.get("models", {})
@@ -4592,10 +4535,12 @@ def _build_hpo_config(
     logger.info(f"Sampler: {sampler_type}")
     logger.info(f"Pruner: {pruner_type}")
 
-    # 2. Get model name and task type FIRST (needed for HPOConfig)
+    # 2. The model selection and the task type
     selection = models_config.get("selection", {})
-    mode = getattr(args, "mode", None) or selection.get("mode", "single")
-    model_name = getattr(args, "model_name", None) or selection.get("model_name", "GCN")
+    try:
+        model_selection = _model_selection(args, models_config)
+    except ModelSelectionError as exc:
+        raise HPOConfigurationError(f"Model selection: {exc}") from exc
     task_type = getattr(args, "task_type", None) or selection.get("task_type", "graph_regression")
 
     # 3. Build HPOConfig with CLI overrides (including task_type)
@@ -4617,7 +4562,7 @@ def _build_hpo_config(
     hpo_config_dict_merged["pruner"]["type"] = pruner_type
 
     hpo_config = HPOConfig.from_dict(hpo_config_dict_merged)
-    return hpo_config, mode, model_name, task_type
+    return hpo_config, model_selection, task_type
 
 
 def handle_hpo_init_mode(
@@ -4649,7 +4594,7 @@ def handle_hpo_init_mode(
         return 1
 
     try:
-        hpo_config, _, _, _ = _build_hpo_config(args, logger, config)
+        hpo_config, _, _ = _build_hpo_config(args, logger, config)
         study = HPOManager(hpo_config).init_study()
     except HPOError as e:
         logger.error(f"HPO error: {e}")
@@ -4697,7 +4642,9 @@ def _run_hpo_training(
 
         # 1-3. HPOConfig from YAML + CLI overrides (shared with --hpo-init, P2-3e)
         models_config = config.get("models", {})
-        hpo_config, mode, model_name, task_type = _build_hpo_config(args, logger, config)
+        hpo_config, model_selection, task_type = _build_hpo_config(args, logger, config)
+        # The factory's name: the model's, or the composite's registry name for an ensemble
+        model_name = model_selection.factory_name
 
         # 4. Create HPO Manager. P2-3e: --hpo-worker INDEX makes this process worker INDEX of a shared
         #    study (derived sampler seed, no progress bar); its storage is checked for sharing here.
@@ -4739,67 +4686,41 @@ def _run_hpo_training(
             resume_storage = build_storage(hpo_config.study)
             logger.info(f"Resuming study: {resume_study_name}")
 
-        # For custom/ensemble modes, use the mode name
-        if mode == "custom":
-            model_name = "custom"
-        elif mode == "ensemble":
-            model_name = "ensemble"
-
-        logger.info(f"Model: {model_name}")
+        logger.info(f"Model: {model_selection.selected} ({model_selection.kind})")
         logger.info(f"Task: {task_type}")
 
-        # 6. Prepare base hyperparameters (non-optimized params)
-        base_hyperparameters = models_config.get("hyperparameters", {})
-
-        # 6b. Inject mode-specific configurations into base_hyperparameters
-        # These define model structure (not optimized by HPO). HPO optimizes
-        # individual hyperparameters within these structures.
-        # Pattern: Mirrors _run_standard_training() lines 2957-2970
-        if mode == "ensemble":
-            # Load ensemble configuration from CLI arg or config.yaml
-            ensemble_config = _ensemble_config(args, models_config)
-
-            if not ensemble_config:
+        # 6. Base hyperparameters (not optimized): the selection's. An ensemble's or a custom
+        #    architecture's configuration defines the model's structure; HPO optimizes
+        #    individual hyperparameters within it (as standard training builds it)
+        base_hyperparameters = dict(model_selection.hyperparameters)
+        if model_selection.kind == "ensemble":
+            ensemble_config = base_hyperparameters["ensemble_config"]
+            if not ensemble_config.get("models"):
                 raise HPOError(
-                    "Ensemble mode requires ensemble configuration",
-                    details="Provide --ensemble-config or configure models.ensemble in config.yaml",
+                    f"Ensemble '{model_selection.selected}' has no members",
+                    details="Give the ensemble a non-empty 'models' list",
                 )
-
-            base_hyperparameters["ensemble_config"] = ensemble_config
             logger.info(
                 f"Ensemble config: {len(ensemble_config.get('models', []))} models, "
                 f"strategy={ensemble_config.get('strategy', 'parallel')}, "
                 f"fusion={ensemble_config.get('fusion', {}).get('method', 'mean')}"
             )
-
-        elif mode == "custom":
-            # Load custom architecture configuration from CLI arg or config.yaml
-            architecture_config_path = getattr(args, "architecture_config", None)
-            if architecture_config_path:
-                from milia_pipeline._yaml_io import load_file
-
-                architecture_config = load_file(architecture_config_path)
-                logger.info(f"Loaded architecture config from: {architecture_config_path}")
-            else:
-                architecture_config = models_config.get("custom_architecture", {})
-                logger.info("Using custom architecture config from config.yaml")
-
+        elif model_selection.kind == "custom":
+            architecture_config = base_hyperparameters["architecture_config"]
             if not architecture_config:
                 raise HPOError(
                     "Custom mode requires architecture configuration",
                     details="Provide --architecture-config or configure models.custom_architecture in config.yaml",
                 )
-
-            base_hyperparameters["architecture_config"] = architecture_config
             logger.info(
                 f"Custom architecture config: {len(architecture_config.get('layers', []))} layers"
             )
 
-        # 7. Prepare trainer kwargs
+        # 7. Trainer overrides: none. Every trial and fold reads its epochs and batch size from
+        #    its training section (the configuration with the trial's parameters), as the final
+        #    model's standard training does
         training_config = models_config.get("training", {})
-        trainer_kwargs = {
-            "max_epochs": training_config.get("epochs", 100),
-        }
+        trainer_kwargs: dict[str, Any] = {}
 
         # 8. Run optimization (P1-2c: --resume-study continues the named study; resume_study()
         #    requires it to exist and to match the configured direction/metric — P1-2a/P1-2b)
@@ -4889,6 +4810,29 @@ def _run_hpo_training(
             manager.best_params or {},
             final_epochs=training_config.get("final_training_epochs"),
         )
+        # The best trial's model: the selection with the best model parameters, applied by the
+        # rule every trial used (a single model's own hyperparameters, each ensemble member's
+        # accepted ones)
+        from milia_pipeline.models.selection import tuned_hyperparameters
+
+        best_model = {
+            key.split(".", 1)[1]: value
+            for key, value in (manager.best_params or {}).items()
+            if key.startswith("hyperparameters.")
+        }
+        try:
+            final_selection = model_selection.model_copy(
+                update={
+                    "hyperparameters": tuned_hyperparameters(
+                        model_selection.factory_name,
+                        _model_selection(args, final_config["models"]).hyperparameters,
+                        best_model,
+                    )
+                }
+            )
+        except ModelSelectionError as exc:
+            logger.error(f"Final model: {exc}")
+            return 1
         logger.info("=" * 60)
         logger.info(
             f"FINAL MODEL: standard training with the best parameters {manager.best_params}"
@@ -4906,6 +4850,7 @@ def _run_hpo_training(
             final_config,
             deployment_settings=final_deployment,
             applicability_domain=final_domain,
+            model_selection=final_selection,
         )
         if status != 0:
             logger.error(
@@ -5042,9 +4987,10 @@ def _get_loss_function(training_config: dict, task_type: str | None = None):
                     task-to-default mappings in LossRegistry
 
     Loss Selection Strategy (handled by LossRegistry):
-    1. If user explicitly configured a task-compatible loss → use it
-    2. If user configured a task-incompatible loss → override with warning
-    3. If no loss configured → auto-select based on task_type
+    1. If no loss configured → the task's default loss
+    2. If user configured a task-compatible loss → use it
+    3. If user configured a task-incompatible loss → refused (ValueError; the configuration
+       is checked before any dataset is processed when the task is declared)
 
     This prevents the common dtype mismatch errors:
     - "Found dtype Long but expected Float" (regression loss with classification targets)
@@ -5992,29 +5938,48 @@ def _task_refusal(
     The factory's check (``ModelFactory.task_refusal``: a refusal declared in the model's
     capabilities, named with its reason), applied to the model the run selects, so a declared
     task is refused before any dataset is processed and an inferred one before any model is built.
-    """
-    import copy
 
+    Raises:
+        ModelSelectionError: The model selection cannot be resolved.
+    """
     from milia_pipeline.models.factory.model_factory import ModelFactory
 
-    selection = models_config.get("selection", {})
-    mode = getattr(args, "mode", None) or selection.get("mode", "single")
-    if mode == "custom":
+    model_selection = _model_selection(args, models_config)
+    if model_selection.kind == "custom":
         return None
-    if mode == "ensemble":
-        name = "ensemble"
-        hyperparameters = {"ensemble_config": _ensemble_config(args, copy.deepcopy(models_config))}
-    else:
-        name = getattr(args, "model_name", None) or selection.get("model_name", "GCN")
-        hyperparameters = {}
-    reason = ModelFactory().task_refusal(name, task_type, hyperparameters)
+    hyperparameters = model_selection.hyperparameters if model_selection.kind == "ensemble" else {}
+    reason = ModelFactory().task_refusal(model_selection.factory_name, task_type, hyperparameters)
+    name = model_selection.selected
     return None if reason is None else f"model '{name}' cannot serve task '{task_type}': {reason}"
+
+
+def _loss_metrics_refusal(models_config: dict[str, Any], task_type: str) -> str | None:
+    """Why the configured loss (``models.training.loss.name``) cannot train ``task_type`` or the
+    configured metrics (``models.evaluation.metrics``) cannot evaluate it, or ``None`` (null:
+    the task's defaults)."""
+    loss = ((models_config.get("training") or {}).get("loss") or {}).get("name")
+    if loss:
+        from milia_pipeline.models.training.loss_functions import LossRegistry
+
+        reason = LossRegistry.incompatibility(loss, task_type)
+        if reason is not None:
+            return f"models.training.loss: {reason}"
+    metrics = (models_config.get("evaluation") or {}).get("metrics")
+    if metrics:
+        from milia_pipeline.models.training.metrics import MetricsRegistry
+
+        reason = MetricsRegistry.incompatibility(list(metrics), task_type)
+        if reason is not None:
+            return f"models.evaluation.metrics: {reason}"
+    return None
 
 
 def _validated_declared_task(
     config: dict[str, Any], args: argparse.Namespace, logger: logging.Logger
 ) -> None:
-    """Refuse, before any dataset is processed, a declared task the selected model cannot serve.
+    """Refuse, before any dataset is processed, a model selection that cannot be resolved, and
+    a declared task the selected model cannot serve or the configured loss or metrics cannot
+    train or evaluate.
 
     The task is declared by ``--task-type`` or ``models.selection.task_type`` (with HPO enabled,
     ``graph_regression`` when neither is set, as the HPO configuration resolves it); an inferred
@@ -6025,12 +5990,17 @@ def _validated_declared_task(
     task_type = getattr(args, "task_type", None) or selection.get("task_type")
     if task_type is None and models_config.get("hpo", {}).get("enabled", False):
         task_type = "graph_regression"
-    if task_type is None:
-        return
     from milia_pipeline.exceptions import ModelNotFoundError
 
     try:
-        reason = _task_refusal(args, models_config, task_type)
+        if task_type is None:
+            _model_selection(args, models_config)
+            return
+        reason = _task_refusal(args, models_config, task_type) or _loss_metrics_refusal(
+            models_config, task_type
+        )
+    except ModelSelectionError as exc:
+        reason = f"model selection: {exc}"
     except ModelNotFoundError as exc:
         reason = str(exc)
     if reason is not None:

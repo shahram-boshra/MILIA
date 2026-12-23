@@ -9,6 +9,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- One name selects a run's model (`models.selection.model_name`, `--model-name`): a registered model or an ensemble
+  defined by name under `models.ensembles` (`models.ensembles.<name>: {strategy, fusion, models}`), so several
+  ensembles can be kept and selected; `--ensemble-config FILE` adds its ensemble under its `name` and selects it when
+  `--model-name` is not given. Training, HPO and the task check resolve it once
+  (`milia_pipeline.models.selection.resolve_model_selection`, validated as a tagged union); a name that is both a model
+  and an ensemble, an unknown name, or `--ensemble-strategy`/`--fusion-method` for a single model are refused before
+  any dataset is processed. The checkpoint format is unchanged; an ensemble's checkpoint also records the selected
+  name (`model_info.selected_name`).
+- `models.training.data_split.method` is honoured by training and by every HPO trial (`split_dataset`): `random`,
+  `stratified`, `temporal` or `scaffold`, or `null` (shipped) for the dataset's recommended split
+  (`DatasetSchema.recommended_split`, `random` for every shipped dataset). Each method's needs are checked on every
+  graph before splitting and refused with counts: class labels in `y` (stratified, a classification task), a time
+  field (temporal, `data_split.temporal.time_field`), a SMILES or InChI (scaffold). A trial trains and validates on
+  the configured split's train and validation parts, so the test part stays out of the search.
+- Scaffold split: the molecule is read from the graph's `smiles`, else its `inchi` (`data_split.scaffold.identifiers`);
+  Bemis–Murcko scaffolds (`include_chirality`, default false); acyclic molecules form one group; allocation
+  `largest_first` (default, rarest scaffolds in test: MoleculeNet, OGB) or Chemprop's seeded `balanced`; the achieved
+  fractions are logged. An identifier that fails only RDKit's valence check (an InChI holds no bond orders; those RDKit
+  rebuilds for an unusual species, e.g. a DFT N-Si-Si ring, exceed its valence table) is read with RDKit's partial
+  sanitization, as the dataset converter reads it, and its scaffold taken with `MurckoDecompose` (the scaffold of a
+  valid molecule is unchanged); such molecules are counted in a warning, and an unparseable identifier is refused.
+- Every split part a run uses holds data. `data_split.train_ratio` and `val_ratio` must be greater than 0 (training
+  fits on the train part and selects on the validation part: best checkpoint, early stopping, calibration, the HPO
+  objective); `test_ratio` may be 0. `split_dataset` refuses a part requested above 0 that comes out empty, for every
+  method, with each part's size and the requested ratios; for a scaffold split also the parts' and the scaffold
+  groups' sizes (DFT's first 200 molecules: 187 acyclic, more than the train part, so whole groups leave validation
+  empty), and the dataset's recommended split when it is another method. scikit-learn's splitter errors (split and
+  cross-validation folds) are `DataError`s, and every cross-validation fold has a training and a validation part. The
+  trainer refuses an empty training or validation loader before the first epoch (it trained with `val_loss` inf and
+  failed in conformal calibration), and skips the test evaluation when the test part is empty.
+- One hyperparameter type vocabulary (`milia_pipeline.models._param_types`), JSON Schema's names (`float` for
+  `number`) plus `module`, `callable` and `tensor`, nullable as a list with `null` (`["integer", "null"]`): the PyG
+  introspector writes it, the factory checks values against it and plugin manifests are validated with it.
+
 - A network declares what it is trained with besides its task's loss (`milia_pipeline.models.objectives`): its own
   loss terms and its training phases, read by the `Trainer`. PyG `VGAE` adds its KL divergence (`kl_loss()`, one
   over the batch's node count, as PyG's example), so it trains on its evidence lower bound; `val_loss` stays the task's
@@ -280,6 +314,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- An ensemble's HPO search space is filtered to the parameters its members accept, as a single model's is; a parameter
+  both set by a member and searched is refused before any trial runs.
+- HPO computes the study's split, or its cross-validation folds, and its task once, before the first trial (as
+  scikit-learn's search evaluates every candidate on the same splits); every trial uses them. A `data_split` that
+  cannot partition the dataset stops HPO there with its cause (`HPOConfigurationError`, key
+  `models.training.data_split`) instead of failing every trial and ending with "No completed trials".
+
+- Hyperparameter types come from a parameter's annotation (structurally: unions, `Optional`, containers, `nn.Module`,
+  `Callable`, `Tensor`), else its Google-style docstring type (`out_channels (int, optional)`), else its default's
+  type; nothing is guessed from a parameter's name. Every parameter of the 44 discovered PyG models now has a type:
+  the 17 that were `"any"` (and accepted any value with an "Unknown type" warning) are checked, and annotations such
+  as `Optional[Dict[str, Any]]` (`act_kwargs`, read as a string before) or `Union[str, Callable, None]` (`act`) accept
+  what they declare. A schema type outside the vocabulary is refused (`HyperparameterError`); a legacy plugin manifest
+  with one has it ignored, with a deprecation warning.
+- The shipped `models.training.loss.name` and `models.evaluation.metrics` are `null`: the task's default loss and
+  metrics. A configured loss or metric the task cannot use is refused (before any dataset is processed when the task
+  is declared), instead of being replaced by the default with a warning; a run whose metrics cannot be created stops
+  instead of training without them. The task is no longer inferred from the loss name's default `mse`.
+- The shipped ensemble is `models.ensembles.MyEnsemble`, selected by `models.selection.model_name: "MyEnsemble"`;
+  `models.ensemble.enabled` and `models.custom_architecture.enabled`, read by nothing, are removed.
+- `DataSplitter.random_split` and `k_fold_split` shuffle with their own seeded generator (the same order as before)
+  instead of reseeding Python's global `random`.
+- Note for library users: under `DDPStrategy` (`find_unused_parameters=False` by default), PyG `Polynormer` needs
+  `find_unused_parameters=True`: its global attention is unused in the local phase and its `lin_in` is never called.
+  MILIA's CLI training does not use DDP.
+
 - PyG `ARLinkPredictor` scores a pair with its attract inner product minus its repel inner product (its own `decode`;
   Peysakhovich et al.), and its node embedding is both parts concatenated for edge regression and classification;
   before, only the attract embedding was used and the repel layer never trained. A checkpoint scored the old way, or
@@ -490,6 +550,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deprecated
 
+- `models.selection.mode` and `--mode` (and `--ensemble`): the selected name says what is selected; a mode that
+  contradicts it is refused. The single `models.ensemble` section is read as the ensemble named by its `name`
+  (`model_name: "ensemble"` selects the one configured ensemble). Removed in 2.0.0.
+
 - `SDFConverter` (`convert_to_pyg` on an SDF/MOL file) and `convert_sdf_to_pyg_list`: they read the file without its
   hydrogens and their coordinates (RDKit's default `removeHs=True`) and featurize the molecule from its SMILES. Their
   output is kept and they warn with a `DeprecationWarning` (a Python API no configuration or command reaches) naming
@@ -588,6 +652,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unused dependency).
 
 ### Fixed
+
+- After HPO of an ensemble, the final model ignored the best model parameters: they went to `models.hyperparameters`,
+  which an ensemble's training does not read. Trials and the final model now apply tuned parameters by one rule
+  (`selection.tuned_hyperparameters`): a single model's own hyperparameters, each ensemble member's accepted ones.
+- HPO cross-validation folded the whole dataset (test part included) at random with seed 42, whatever the split
+  method. Folds now come from the configured split's train and validation parts (`cross_validation_folds`), by its
+  method: seeded `KFold`, scaffold `GroupKFold`, `StratifiedKFold`, forward `TimeSeriesSplit` (scikit-learn); the
+  test part never informs a trial.
+- HPO trials trained with batch size 32 (the configured `batch_size` was read only by the final model) and with the
+  configured epochs even when `training.epochs` was searched; trials and folds now read both from their training
+  section, as the final model does.
+- The stratified split read a graph label of shape `[1]` (PyG's graph label) as class 0 (`argmax` of one value):
+  every graph had one class and nothing was stratified.
+
+- `milia --train --model-name X` trained the configured ensemble without a word when `models.selection.mode` was
+  `ensemble` (as shipped): `mode` and `model_name` were resolved separately in three places.
+- `models.training.data_split.method` was read by nothing: every run and HPO trial split randomly, the trials 80/20
+  over the whole dataset with seed 42 (its test part included).
+- The scaffold split read a `mol` attribute MILIA's graphs do not carry, and gave a molecule whose scaffold failed a
+  scaffold of its own with a warning; it now reads the identifiers and refuses such molecules, counted.
+- HPO ensemble trials rebuilt the ensemble from `models.ensemble`, ignoring `--ensemble-config` and the CLI overrides.
 
 - A key repeated in one YAML mapping is refused instead of silently keeping the last value (YAML 1.2.2,
   section 3.2.1.1: the keys of a mapping are unique; PyYAML's `safe_load` does not check). Every YAML read

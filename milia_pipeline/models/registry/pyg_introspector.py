@@ -21,11 +21,14 @@ import functools
 import importlib
 import inspect
 import logging
+import re
 from enum import Enum
-from typing import Any, Union, get_args, get_origin, get_type_hints
+from typing import Any, get_type_hints
 
 import torch.nn as nn
 from pydantic import BaseModel, ConfigDict, Field
+
+from .. import _param_types as param_types
 
 logger = logging.getLogger(__name__)
 
@@ -141,7 +144,9 @@ class ParameterInfo(BaseModel):
     """
 
     name: str
-    param_type: str  # 'int', 'float', 'bool', 'str', 'optional' (no hint, default=None), 'any'
+    # The schema type (``milia_pipeline.models._param_types``): a name, a list of names, or None
+    # when nothing declares one
+    param_type: param_types.SchemaType | None
     required: bool
     default: Any = None
     description: str = ""
@@ -174,7 +179,7 @@ def introspect_model_signature(model_class: type) -> dict[str, ParameterInfo]:
         >>> from torch_geometric.nn.models import GCN
         >>> params = introspect_model_signature(GCN)
         >>> print(params['hidden_channels'])
-        ParameterInfo(name='hidden_channels', param_type='int', required=True, ...)
+        ParameterInfo(name='hidden_channels', param_type='integer', required=True, ...)
     """
     params = {}
 
@@ -189,6 +194,7 @@ def introspect_model_signature(model_class: type) -> dict[str, ParameterInfo]:
         hints = get_type_hints(model_class.__init__)
     except Exception:
         hints = {}
+    docstring = model_class.__init__.__doc__ or model_class.__doc__ or ""
 
     for param_name, param in sig.parameters.items():
         if param_name in ("self", "args", "kwargs"):
@@ -198,12 +204,9 @@ def introspect_model_signature(model_class: type) -> dict[str, ParameterInfo]:
         required = param.default is inspect.Parameter.empty
         default = None if required else param.default
 
-        # Infer type from annotation or default value
-        param_type = _infer_param_type(param_name, param, hints)
-
         params[param_name] = ParameterInfo(
             name=param_name,
-            param_type=param_type,
+            param_type=_infer_param_type(param_name, param, hints, docstring),
             required=required,
             default=default,
             description=_extract_param_description(model_class, param_name),
@@ -378,12 +381,11 @@ def introspect_forward_signature(model_class: type) -> dict[str, ParameterInfo]:
         required = param.default is inspect.Parameter.empty
         default = None if required else param.default
 
-        # Infer type from annotation or default value
-        param_type = _infer_param_type(param_name, param, hints)
-
         params[param_name] = ParameterInfo(
             name=param_name,
-            param_type=param_type,
+            param_type=_infer_param_type(
+                param_name, param, hints, model_class.forward.__doc__ or ""
+            ),
             required=required,
             default=default,
             description=_extract_forward_param_description(model_class, param_name),
@@ -465,123 +467,43 @@ def _extract_forward_param_description(model_class: type, param_name: str) -> st
     return ""
 
 
-def _infer_param_type(param_name: str, param: inspect.Parameter, hints: dict[str, Any]) -> str:
-    """Infer parameter type from hints, default, or name conventions."""
-
-    # Check type hints first
-    if param_name in hints:
-        hint = hints[param_name]
-        return _type_hint_to_string(hint)
-
-    # Infer from default value
-    if param.default is not inspect.Parameter.empty:
-        default = param.default
-        if isinstance(default, bool):
-            return "bool"
-        elif isinstance(default, int):
-            return "int"
-        elif isinstance(default, float):
-            return "float"
-        elif isinstance(default, str):
-            return "str"
-        elif default is None:
-            return "optional"
-
-    # Infer from parameter name conventions
-    if any(x in param_name.lower() for x in ["channels", "dim", "size", "num", "layers", "heads"]):
-        return "int"
-    if any(x in param_name.lower() for x in ["dropout", "ratio", "rate", "alpha", "eps"]):
-        return "float"
-    if any(x in param_name.lower() for x in ["use_", "is_", "has_", "enable", "normalize"]):
-        return "bool"
-
-    return "any"
+def _documented_type(docstring: str, param_name: str) -> str | None:
+    """The type a Google-style ``name (type[, optional]): ...`` docstring entry gives, if any."""
+    match = re.search(rf"^\s*\**{re.escape(param_name)}\s*\((.+)\)\s*:", docstring, re.MULTILINE)
+    return match.group(1) if match else None
 
 
-def _type_hint_to_string(hint: Any) -> str:
-    """Convert type hint to string representation.
-
-    Properly unwraps Optional[X] (== Union[X, None]) to extract the inner
-    type X, so that Optional[int] → "int", Optional[float] → "float", etc.
-
-    Uses typing.get_origin / typing.get_args (Python 3.8+) for robust
-    introspection instead of fragile string matching.
-
-    PRODUCTION-READY: Handles Optional[X], Union[X, None], X | None (3.10+)
-    FUTURE-PROOF: Works with any inner type, including custom types
-    NON-BREAKING: Returns the same strings as before for non-Optional hints
-    """
-    # -------------------------------------------------------------------------
-    # Step 1: Unwrap Optional[X] / Union[X, None] / X | None
-    # -------------------------------------------------------------------------
-    # Optional[X] is equivalent to Union[X, None]. When detected, extract
-    # the non-None inner type and recurse so that Optional[int] → "int",
-    # Optional[float] → "float", Optional[str] → "str", etc.
-    #
-    # Evidence: Python docs (typing module):
-    #   get_origin(Optional[int]) returns typing.Union
-    #   get_args(Optional[int]) returns (int, NoneType)
-    #
-    # Also handles Python 3.10+ union syntax: int | None
-    #   get_origin(int | None) returns types.UnionType
-    #   get_args(int | None) returns (int, NoneType)
-    # -------------------------------------------------------------------------
-    origin = get_origin(hint)
-    if origin is Union:
-        # Filter out NoneType to get the "real" type(s)
-        args = [a for a in get_args(hint) if a is not type(None)]
-        if len(args) == 1:
-            # Simple Optional[X] — recurse to resolve the inner type
-            return _type_hint_to_string(args[0])
-        elif len(args) > 1:
-            # Union of multiple non-None types (e.g., Union[int, str])
-            # Return the first concrete type as best effort
-            return _type_hint_to_string(args[0])
-        else:
-            # Union[None] edge case — effectively NoneType only
-            return "any"
-
-    # Python 3.10+ union syntax: int | None creates types.UnionType
-    # which has a different origin than typing.Union
-    try:
-        import types as _types
-
-        if isinstance(hint, _types.UnionType):
-            args = [a for a in get_args(hint) if a is not type(None)]
-            if len(args) == 1 or len(args) > 1:
-                return _type_hint_to_string(args[0])
-            else:
-                return "any"
-    except AttributeError:
-        pass  # Python < 3.10, no UnionType
-
-    # -------------------------------------------------------------------------
-    # Step 2: Match concrete primitive types
-    # -------------------------------------------------------------------------
-    # Check the actual type object first (most reliable), then fall back
-    # to string matching for complex or stringified annotations.
-    # -------------------------------------------------------------------------
-    if hint is int:
-        return "int"
-    if hint is float:
-        return "float"
-    if hint is bool:
-        return "bool"
-    if hint is str:
-        return "str"
-
-    # Fallback: string-based matching for complex annotations
-    hint_str = str(hint).lower()
-    if "int" in hint_str:
-        return "int"
-    elif "float" in hint_str:
-        return "float"
-    elif "bool" in hint_str:
-        return "bool"
-    elif "str" in hint_str:
-        return "str"
-    else:
-        return "any"
+def _infer_param_type(
+    param_name: str, param: inspect.Parameter, hints: dict[str, Any], docstring: str = ""
+) -> param_types.SchemaType | None:
+    """The parameter's schema type (``param_types``): its annotation, else its documented type,
+    else its default's type; None when none of them names one (PEP 484: unannotated is ``Any``),
+    or for an explicit ``typing.Any``. A ``None`` default makes the type nullable."""
+    annotation = hints.get(param_name, param.annotation)
+    candidates: list[tuple[str, Any]] = []
+    if annotation is not inspect.Parameter.empty and not isinstance(annotation, str):
+        candidates.append(("annotation", annotation))
+    documented = _documented_type(docstring, param_name)
+    if documented is not None:
+        candidates.append(("docstring", documented))
+    if param.default is not inspect.Parameter.empty and param.default is not None:
+        candidates.append(("default", param.default))
+    readers = {
+        "annotation": param_types.from_annotation,
+        "docstring": param_types.from_docstring_type,
+        "default": param_types.from_value,
+    }
+    schema_type = None
+    for source, evidence in candidates:
+        try:
+            schema_type = readers[source](evidence)
+        except param_types.UnsupportedParameterType as error:
+            logger.debug(f"Parameter '{param_name}': {error}")
+            continue
+        break
+    if schema_type is not None and param.default is None:
+        schema_type = param_types.with_null(schema_type)
+    return schema_type
 
 
 def _extract_param_description(model_class: type, param_name: str) -> str:
@@ -802,7 +724,9 @@ def build_metadata_for_class(
     )
 
 
-def _infer_intelligent_default(param_name: str, param_type: str) -> Any | None:
+def _infer_intelligent_default(
+    param_name: str, param_type: param_types.SchemaType | None
+) -> Any | None:
     """
     Infer intelligent default values for required parameters based on name patterns.
 
@@ -818,7 +742,7 @@ def _infer_intelligent_default(param_name: str, param_type: str) -> Any | None:
 
     Args:
         param_name: Name of the parameter (e.g., 'num_blocks', 'hidden_channels')
-        param_type: Type of the parameter ('int', 'float', 'bool', 'str')
+        param_type: The parameter's schema type; only a single configurable scalar gets a default
 
     Returns:
         Intelligent default value, or None if no pattern matches
@@ -828,15 +752,16 @@ def _infer_intelligent_default(param_name: str, param_type: str) -> Any | None:
         6
         >>> _infer_intelligent_default('num_spherical', 'int')
         7
-        >>> _infer_intelligent_default('hidden_channels', 'int')
+        >>> _infer_intelligent_default('hidden_channels', 'integer')
         128
     """
     param_lower = param_name.lower()
+    param_type = param_types.configurable(param_type) if param_type is not None else None
 
     # =========================================================================
     # INTEGER PARAMETERS
     # =========================================================================
-    if param_type == "int":
+    if param_type == "integer":
         # ---------------------------------------------------------------------
         # Architectural block/layer counts (evidence: DimeNet, SchNet papers)
         # ---------------------------------------------------------------------
@@ -923,7 +848,7 @@ def _infer_intelligent_default(param_name: str, param_type: str) -> Any | None:
     # =========================================================================
     # BOOLEAN PARAMETERS
     # =========================================================================
-    elif param_type == "bool":
+    elif param_type == "boolean":
         if "use_" in param_lower or "enable_" in param_lower:
             return True  # Default to enabling features
         if "normalize" in param_lower:
@@ -934,7 +859,7 @@ def _infer_intelligent_default(param_name: str, param_type: str) -> Any | None:
     # =========================================================================
     # STRING PARAMETERS
     # =========================================================================
-    elif param_type == "str":
+    elif param_type == "string":
         if "act" in param_lower or "activation" in param_lower:
             return "relu"  # Common default activation
         if "aggr" in param_lower or "aggregation" in param_lower:
@@ -952,90 +877,51 @@ def _parameters_to_hyperparameters_dict(parameters: dict[str, ParameterInfo]) ->
     This matches the original model_categories.py format:
     {
         "param_name": {
-            "type": "integer",
+            "type": "integer",            # or ["integer", "null"]; absent when none is declared
             "required": True,
             "default": 64,
             "min": 1,
-            "description": "..."
+            "description": "Parameter description"
         }
     }
 
-    ENHANCED: For required parameters without explicit defaults, this function
-    now infers intelligent defaults based on parameter name patterns and
-    domain knowledge from original paper implementations.
+    ``type`` comes from the shared vocabulary (``milia_pipeline.models._param_types``), so the
+    factory's validator knows every name written here.
 
-    This enables models like DimeNet, SchNet, PaiNN to be instantiated
-    without requiring users to specify every parameter manually.
-
-    FIX 27: Added handling for module-type parameters (encoder, decoder,
-    discriminator) used by autoencoder models. These are marked with
-    type='module' and special handling notes.
+    For required parameters without explicit defaults, intelligent defaults are inferred from
+    parameter name patterns and domain knowledge from original paper implementations, so models
+    like DimeNet, SchNet, PaiNN can be instantiated without every parameter being specified.
     """
     hyperparameters = {}
 
-    type_mapping = {
-        "int": "integer",
-        "float": "float",
-        "bool": "boolean",
-        "str": "string",
-        "optional": "any",  # No type hint available; accept any type
-        "any": "any",
-    }
-
-    # Module-type parameters (typically for autoencoder models)
-    # These require special handling and will be auto-created by model_factory
-    module_params = {"encoder", "decoder", "discriminator"}
-
     for param_name, param_info in parameters.items():
-        # =================================================================
-        # FIX 27: Special handling for module-type parameters
-        # =================================================================
-        # Autoencoder models (GAE, VGAE, ARGA, ARGVA) require torch.nn.Module
-        # objects as parameters (encoder, decoder, discriminator).
-        # These are marked with type='module' so model_factory can handle
-        # them specially (auto-create from configuration).
-        # =================================================================
-        if param_name in module_params:
-            hp_entry = {
-                "type": "module",
-                "required": param_info.required,
-                "description": param_info.description
-                or f"{param_name.capitalize()} module (torch.nn.Module)",
-                "auto_created": True,  # Flag indicating model_factory will create this
-            }
-            # decoder typically has default (InnerProductDecoder)
-            if param_info.default is not None or not param_info.required:
-                hp_entry["required"] = False
-                hp_entry["default"] = None  # Will use PyG default (e.g., InnerProductDecoder)
-        else:
-            hp_entry = {
-                "type": type_mapping.get(param_info.param_type, "any"),
-                "required": param_info.required,
-            }
+        hp_entry: dict[str, Any] = {"required": param_info.required}
+        if param_info.param_type is not None:
+            hp_entry = {"type": param_info.param_type, **hp_entry}
 
-            # Use explicit default if available
-            if param_info.default is not None:
-                hp_entry["default"] = param_info.default
-            # For required parameters without defaults, infer intelligent defaults
-            elif param_info.required:
-                inferred_default = _infer_intelligent_default(param_name, param_info.param_type)
-                if inferred_default is not None:
-                    hp_entry["default"] = inferred_default
-                    logger.debug(
-                        f"Inferred default for required parameter '{param_name}': {inferred_default}"
-                    )
+        # Use explicit default if available
+        if param_info.default is not None:
+            hp_entry["default"] = param_info.default
+        # For required parameters without defaults, infer intelligent defaults
+        elif param_info.required:
+            inferred_default = _infer_intelligent_default(param_name, param_info.param_type)
+            if inferred_default is not None:
+                hp_entry["default"] = inferred_default
+                logger.debug(
+                    f"Inferred default for required parameter '{param_name}': {inferred_default}"
+                )
 
-            if param_info.description:
-                hp_entry["description"] = param_info.description
+        if param_info.description:
+            hp_entry["description"] = param_info.description
 
-            if param_info.min_value is not None:
-                hp_entry["min"] = param_info.min_value
+        if param_info.min_value is not None:
+            hp_entry["min"] = param_info.min_value
 
-            if param_info.max_value is not None:
-                hp_entry["max"] = param_info.max_value
+        if param_info.max_value is not None:
+            hp_entry["max"] = param_info.max_value
 
-            if param_info.choices:
-                hp_entry["options"] = param_info.choices
+        if param_info.choices:
+            hp_entry["options"] = param_info.choices
 
         hyperparameters[param_name] = hp_entry
 
@@ -1161,8 +1047,13 @@ def _param_to_search_space(param_name: str, param_info: ParameterInfo) -> dict[s
     - SchNet: num_filters 64-256, num_gaussians 25-100
     """
     param_lower = param_name.lower()
+    scalar = (
+        param_types.configurable(param_info.param_type)
+        if param_info.param_type is not None
+        else None
+    )
 
-    if param_info.param_type == "int":
+    if scalar == "integer":
         # =================================================================
         # DimeNet-specific parameters with known constraints
         # Evidence: PyG PR #4424 - num_spherical must be >= 2
@@ -1251,7 +1142,7 @@ def _param_to_search_space(param_name: str, param_info: ParameterInfo) -> dict[s
             # Conservative fallback - minimum 2 to avoid edge cases
             return {"type": "int", "low": 2, "high": 10}
 
-    elif param_info.param_type == "float":
+    elif scalar == "float":
         if "dropout" in param_lower:
             return {"type": "float", "low": 0.0, "high": 0.6}
         elif "cutoff" in param_lower:
@@ -1268,10 +1159,10 @@ def _param_to_search_space(param_name: str, param_info: ParameterInfo) -> dict[s
         else:
             return {"type": "float", "low": 0.0, "high": 1.0}
 
-    elif param_info.param_type == "bool":
+    elif scalar == "boolean":
         return {"type": "categorical", "choices": [True, False]}
 
-    elif param_info.param_type == "str":
+    elif scalar == "string":
         # Would need to infer valid choices from docs or defaults
         if param_info.choices:
             return {"type": "categorical", "choices": param_info.choices}

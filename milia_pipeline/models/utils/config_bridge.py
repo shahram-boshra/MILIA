@@ -56,6 +56,7 @@ except ImportError:
 
 
 # Import exceptions
+from milia_pipeline.datasets.base import SPLIT_METHODS
 from milia_pipeline.exceptions import (
     ConfigurationError,
 )
@@ -80,13 +81,8 @@ TaskType = Enum("TaskType", {name.upper(): name for name in TASK_SPECS}, module=
 TaskType.__doc__ = "Supported task types."
 
 
-class DataSplitMethod(Enum):
-    """Data splitting methods."""
-
-    RANDOM = "random"
-    STRATIFIED = "stratified"
-    TEMPORAL = "temporal"
-    SCAFFOLD = "scaffold"
+# Data splitting methods: the one list declared with the datasets (DatasetSchema.recommended_split)
+DataSplitMethod = Enum("DataSplitMethod", {method.upper(): method for method in SPLIT_METHODS})
 
 
 class LossFunction(Enum):
@@ -318,9 +314,10 @@ class ModelSelectionConfig(BaseModel):
 
 
 class DataSplitConfig(BaseModel):
-    """Data splitting configuration."""
+    """Data splitting configuration (``models.training.data_split``; ``method`` None: the
+    dataset's recommended split)."""
 
-    method: str = "random"
+    method: str | None = None
     train_ratio: float = 0.8
     val_ratio: float = 0.1
     test_ratio: float = 0.1
@@ -330,8 +327,10 @@ class DataSplitConfig(BaseModel):
 
     @field_validator("method")
     @classmethod
-    def validate_method(cls, v: str) -> str:
-        """Validate method is a valid DataSplitMethod enum value."""
+    def validate_method(cls, v: str | None) -> str | None:
+        """Validate method is a valid DataSplitMethod enum value (or None)."""
+        if v is None:
+            return v
         try:
             DataSplitMethod(v)
         except ValueError:
@@ -350,6 +349,13 @@ class DataSplitConfig(BaseModel):
 
         if not all(0 <= r <= 1 for r in [self.train_ratio, self.val_ratio, self.test_ratio]):
             raise ValueError("All split ratios must be between 0 and 1")
+        # Training fits on the train part and selects on the validation part
+        # (data_splitting.SplitSettings): both are required; the test part may be 0
+        if self.train_ratio <= 0 or self.val_ratio <= 0:
+            raise ValueError(
+                "train_ratio and val_ratio must be greater than 0 (training fits on the train "
+                "part and selects on the validation part); test_ratio may be 0"
+            )
         return self
 
     def validate(self):
@@ -358,15 +364,17 @@ class DataSplitConfig(BaseModel):
 
 
 class LossConfig(BaseModel):
-    """Loss function configuration."""
+    """Loss function configuration (``name`` None: the task's default loss)."""
 
-    name: str = "mse"
+    name: str | None = None
     params: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("name")
     @classmethod
-    def validate_name(cls, v: str) -> str:
-        """Validate name is a valid LossFunction enum value."""
+    def validate_name(cls, v: str | None) -> str | None:
+        """Validate name is a valid LossFunction enum value (or None)."""
+        if v is None:
+            return v
         try:
             LossFunction(v)
         except ValueError:
@@ -504,9 +512,9 @@ class TrainingConfig(BaseModel):
 
 
 class EvaluationConfig(BaseModel):
-    """Evaluation configuration."""
+    """Evaluation configuration (``metrics`` None: the task's default metrics)."""
 
-    metrics: list[str] = Field(default_factory=lambda: ["mse", "mae", "r2"])
+    metrics: list[str] | None = None
     test_after_training: bool = True
     save_predictions: bool = True
     predictions_dir: str | None = None
@@ -1439,7 +1447,7 @@ class ModelConfig(BaseModel):
         # Data split
         split_dict = training_dict.get("data_split", {})
         data_split = DataSplitConfig(
-            method=split_dict.get("method", "random"),
+            method=split_dict.get("method"),
             train_ratio=split_dict.get("train_ratio", 0.8),
             val_ratio=split_dict.get("val_ratio", 0.1),
             test_ratio=split_dict.get("test_ratio", 0.1),
@@ -1450,7 +1458,7 @@ class ModelConfig(BaseModel):
 
         # Loss config
         loss_dict = training_dict.get("loss", {})
-        loss = LossConfig(name=loss_dict.get("name", "mse"), params=loss_dict.get("params", {}))
+        loss = LossConfig(name=loss_dict.get("name"), params=loss_dict.get("params", {}))
 
         # Optimizer config
         opt_dict = training_dict.get("optimizer", {})
@@ -1516,7 +1524,7 @@ class ModelConfig(BaseModel):
         # Parse evaluation config
         eval_dict = get_config("evaluation", {})
         evaluation = EvaluationConfig(
-            metrics=eval_dict.get("metrics", ["mse", "mae", "r2"]),
+            metrics=eval_dict.get("metrics"),
             test_after_training=eval_dict.get("test_after_training", True),
             save_predictions=eval_dict.get("save_predictions", True),
             predictions_dir=eval_dict.get("predictions_dir"),

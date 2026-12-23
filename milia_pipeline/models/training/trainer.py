@@ -27,7 +27,7 @@ import copy
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sized
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -37,7 +37,7 @@ import torch.nn as nn
 from torch.utils.data import DataLoader, Subset
 from torch_geometric.data import Batch, Data
 
-from milia_pipeline.exceptions import CheckpointError, TrainingError
+from milia_pipeline.exceptions import CheckpointError, DataError, TrainingError
 from milia_pipeline.models.call_plan import CallPlan, call_plan
 from milia_pipeline.models.capabilities import output_level
 from milia_pipeline.models.checkpoint_io import load_checkpoint_file, record_in_checkpoint
@@ -135,6 +135,16 @@ logger = logging.getLogger(__name__)
 # counts only those states). Optuna is imported lazily: the Trainer must keep working
 # where Optuna is not installed.
 # =============================================================================
+
+
+def _holds_graphs(loader: Any) -> bool:
+    """Whether ``loader`` yields at least one batch: its dataset's length when it has one (a
+    DataLoader), else its own length; a loader of unknown length is taken as non-empty."""
+    dataset = getattr(loader, "dataset", None)
+    for sized in (dataset, loader):
+        if sized is not None and isinstance(sized, Sized):
+            return len(sized) > 0
+    return True
 
 
 def _is_trial_pruned(exc: BaseException) -> bool:
@@ -460,6 +470,28 @@ class Trainer:
                 f"accumulate_grad_batches must be >= 1, got {self.accumulate_grad_batches}"
             )
 
+    def _require_data(self) -> None:
+        """Refuse an empty training or validation loader before the first epoch.
+
+        The model trains on the training part and is selected on the validation part (best
+        checkpoint, early stopping, conformal calibration, the HPO objective): an empty one
+        gives no result (Lightning likewise refuses a DataLoader of 0 length).
+
+        Raises:
+            DataError: The empty parts.
+        """
+        empty = [
+            name
+            for name, loader in (("training", self.train_loader), ("validation", self.val_loader))
+            if loader is not None and not _holds_graphs(loader)
+        ]
+        if empty:
+            raise DataError(
+                f"The {' and '.join(empty)} loader{'s hold' if len(empty) > 1 else ' holds'} no "
+                "graph: the model trains on the training part and is selected on the "
+                "validation part (models.training.data_split)"
+            )
+
     def fit(self, test: bool = True) -> dict[str, Any]:
         """
         Main training loop.
@@ -510,6 +542,7 @@ class Trainer:
         self.failed = False
 
         try:
+            self._require_data()
             if (
                 self.target_scaling is not None
                 and self.is_regression
@@ -592,7 +625,9 @@ class Trainer:
             # Test evaluation: the best checkpoint's weights when one was saved
             test_metrics = {}
             tested_checkpoint = None
-            if test and self.test_loader is not None:
+            if test and self.test_loader is not None and not _holds_graphs(self.test_loader):
+                logger.info("No test evaluation: the test part is empty (test_ratio 0)")
+            elif test and self.test_loader is not None:
                 tested_checkpoint = self.best_checkpoint_path
                 if tested_checkpoint is None:
                     logger.info(

@@ -1160,53 +1160,24 @@ class TestGetLossForTask:
         loss_fn = LossRegistry.get_loss_for_task("graph_regression", "huber")
         assert isinstance(loss_fn, nn.HuberLoss)
 
-    def test_get_loss_for_task_incompatible_loss_corrected(self, caplog):
-        """Test that incompatible loss gets auto-corrected with warning."""
-        with caplog.at_level(logging.WARNING):
-            # MSE is regression loss, not compatible with classification
-            loss_fn = LossRegistry.get_loss_for_task("graph_classification", "mse")
-
-        # Should return cross_entropy instead of mse
-        assert isinstance(loss_fn, nn.CrossEntropyLoss)
-
-        # Should have logged a warning
-        assert any("Auto-selecting" in record.message for record in caplog.records)
-
-    def test_get_loss_for_task_classification_with_regression_loss_warning(self, caplog):
-        """Test classification task with regression loss logs appropriate warning."""
-        with caplog.at_level(logging.WARNING):
+    def test_get_loss_for_task_incompatible_loss_refused(self):
+        """A regression loss for a classification task is refused, not replaced."""
+        with pytest.raises(ValueError, match="'mse' is a regression loss"):
             LossRegistry.get_loss_for_task("graph_classification", "mse")
 
-        # Check warning message content
-        warning_logged = any(
-            "classification" in record.message.lower()
-            and "mse" in record.message.lower()
-            and "regression" in record.message.lower()
-            for record in caplog.records
-        )
-        assert warning_logged
+    def test_get_loss_for_task_classification_with_regression_loss_names_the_default(self):
+        """The refusal names the task and its default loss."""
+        with pytest.raises(ValueError, match="class labels.*default is 'cross_entropy'"):
+            LossRegistry.get_loss_for_task("graph_classification", "mse")
 
-    def test_get_loss_for_task_regression_with_classification_loss_warning(self, caplog):
-        """Test regression task with classification loss logs appropriate warning."""
-        with caplog.at_level(logging.WARNING):
+    def test_get_loss_for_task_regression_with_classification_loss_refused(self):
+        """A classification loss for a regression task is refused."""
+        with pytest.raises(ValueError, match="'cross_entropy' is a classification loss"):
             LossRegistry.get_loss_for_task("graph_regression", "cross_entropy")
 
-        # Check warning message content
-        warning_logged = any(
-            "regression" in record.message.lower()
-            and "cross_entropy" in record.message.lower()
-            and "classification" in record.message.lower()
-            for record in caplog.records
-        )
-        assert warning_logged
-
-    def test_get_loss_for_task_regression_with_ce_corrected(self, caplog):
-        """Test regression task with cross_entropy gets auto-corrected."""
-        with caplog.at_level(logging.WARNING):
-            loss_fn = LossRegistry.get_loss_for_task("graph_regression", "cross_entropy")
-
-        # Should return MSE instead of cross_entropy
-        assert isinstance(loss_fn, nn.MSELoss)
+    def test_incompatibility_reason(self):
+        assert LossRegistry.incompatibility("mse", "graph_regression") is None
+        assert "default is 'mse'" in LossRegistry.incompatibility("ce", "node_regression")
 
     def test_get_loss_for_task_with_params(self):
         """Test get_loss_for_task with custom parameters."""
@@ -1240,12 +1211,12 @@ class TestGetLossForTask:
         with pytest.raises(UnknownTaskError, match="graph_regression"):
             LossRegistry.get_loss_for_task(None)
 
-    def test_get_loss_for_task_logs_auto_selection(self, caplog):
-        """Test that auto-selection logs info message."""
+    def test_get_loss_for_task_logs_the_task_default(self, caplog):
+        """Without a name, the task's default loss is used and logged."""
         with caplog.at_level(logging.INFO):
             LossRegistry.get_loss_for_task("graph_classification")
 
-        assert any("Auto-selected" in record.message for record in caplog.records)
+        assert any("the default of task" in record.message for record in caplog.records)
 
     def test_get_loss_for_task_with_unknown_loss_name_raises_error(self):
         """Test get_loss_for_task with unknown loss name raises ValueError.

@@ -61,12 +61,6 @@ CASES = [
     ),
     (["--disable-descriptors"], lambda c: get_descriptor_config()["enabled"], False),
     (["--enable-descriptors"], lambda c: get_descriptor_config()["enabled"], True),
-    (
-        ["--ensemble-strategy", "sequential"],
-        lambda c: c["models"]["ensemble"]["strategy"],
-        "sequential",
-    ),
-    (["--fusion-method", "mean"], lambda c: c["models"]["ensemble"]["fusion"]["method"], "mean"),
     (["--train", "--epochs", "11"], lambda c: c["models"]["training"]["epochs"], 11),
     (["--train", "--batch-size", "5"], lambda c: c["models"]["training"]["batch_size"], 5),
     (
@@ -172,16 +166,45 @@ def test_every_flag_is_read_or_deprecated():
 
 
 def test_the_ensemble_flags_override_an_ensemble_config_file(tmp_path):
-    import main
+    from milia_pipeline.models.selection import resolve_model_selection
 
     path = tmp_path / "ensemble.yaml"
-    path.write_text("strategy: parallel\nfusion: mean\n")
+    path.write_text("name: FromFile\nstrategy: parallel\nfusion: mean\nmodels: [{name: GCN}]\n")
     args = SimpleNamespace(
         ensemble_config=str(path), ensemble_strategy="hierarchical", fusion_method="attention"
     )
-    config = main._ensemble_config(args, {})
+    selection = resolve_model_selection(args, {}, lambda name: name == "GCN")
+    config = selection.hyperparameters["ensemble_config"]
+    assert selection.selected == "FromFile" and selection.factory_name == "ensemble"
     assert config["strategy"] == "hierarchical" and config["fusion"] == {"method": "attention"}
-    untouched = SimpleNamespace(
-        ensemble_config=str(path), ensemble_strategy=None, fusion_method=None
-    )
-    assert main._ensemble_config(untouched, {}) == {"strategy": "parallel", "fusion": "mean"}
+    untouched = SimpleNamespace(ensemble_config=str(path))
+    config = resolve_model_selection(untouched, {}, lambda name: False).hyperparameters[
+        "ensemble_config"
+    ]
+    assert config == {
+        "name": "FromFile",
+        "strategy": "parallel",
+        "fusion": "mean",
+        "models": [{"name": "GCN"}],
+    }
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["--ensemble-strategy", "sequential"], ("strategy", "sequential")),
+        (["--fusion-method", "mean"], ("fusion", "mean")),
+    ],
+)
+def test_the_ensemble_flags_reach_the_selected_ensemble(argv, expected):
+    """The shipped selection names an ensemble; the flags reach its configuration."""
+    from milia_pipeline.models.selection import resolve_model_selection
+
+    manager = CLIManager(logger=logging.getLogger("overrides"))
+    args = manager.parse_args(argv)
+    models = manager.load_and_merge_config(args)["models"]
+    selection = resolve_model_selection(args, models, lambda name: False)
+    key, value = expected
+    assert selection.kind == "ensemble"
+    setting = selection.hyperparameters["ensemble_config"][key]
+    assert (setting["method"] if key == "fusion" else setting) == value

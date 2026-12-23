@@ -37,6 +37,7 @@ from milia_pipeline.exceptions import (
 )
 from milia_pipeline.models.objectives import attach_objective, declared_objective
 
+from .. import _param_types as param_types
 from .._deprecations import (
     BUILDER_TYPE_DEPRECATION,
     CUSTOM_ARCHITECTURE_DEPRECATION,
@@ -966,7 +967,8 @@ class ModelValidator:
         Schema format (JSON Schema style):
         {
             "param_name": {
-                "type": "integer" | "float" | "string" | "boolean" | "array" | "module",
+                "type": a name or list of names of milia_pipeline.models._param_types
+                        (e.g. "integer", ["integer", "null"]); absent: any value,
                 "required": True | False,
                 "default": value,
                 "min": min_value,
@@ -1048,34 +1050,19 @@ class ModelValidator:
 
         logger.debug("Hyperparameter validation passed")
 
-    def _validate_type(self, value: Any, expected_type: str, param_name: str) -> bool:
+    def _validate_type(self, value: Any, expected_type: Any, param_name: str) -> bool:
         """
-        Validate value type against expected type.
+        Whether ``value`` is of the schema type ``expected_type`` (a name or a list of names of
+        ``milia_pipeline.models._param_types``).
 
-        Args:
-            value: Value to validate
-            expected_type: Expected type string
-            param_name: Parameter name (for logging)
-
-        Returns:
-            True if type is valid, False otherwise
+        Raises:
+            HyperparameterError: ``expected_type`` is not a type of the vocabulary (a schema
+                defect, named with the parameter).
         """
-        if expected_type == "integer":
-            return isinstance(value, int) and not isinstance(value, bool)
-        elif expected_type == "float":
-            return isinstance(value, (int, float)) and not isinstance(value, bool)
-        elif expected_type == "string":
-            return isinstance(value, str)
-        elif expected_type == "boolean":
-            return isinstance(value, bool)
-        elif expected_type == "array":
-            return isinstance(value, (list, tuple))
-        elif expected_type == "module":
-            # For module types (like conv, norm in DeepGCN)
-            return True  # Skip validation for module types
-        else:
-            logger.warning(f"Unknown type '{expected_type}' for parameter '{param_name}'")
-            return True  # Allow unknown types
+        try:
+            return param_types.accepts(value, expected_type)
+        except param_types.UnsupportedParameterType as error:
+            raise HyperparameterError(f"Parameter '{param_name}': {error}") from error
 
     def validate_data_compatibility(self, data: Data, metadata: ModelMetadata) -> None:
         """

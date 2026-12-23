@@ -38,8 +38,8 @@ MILIA 2.0.0. A path that is not an existing directory is logged and skipped.
 
 ## Using a plugin model
 
-A registered plugin model is used by its declared `name`, exactly like a PyG model, in both
-model-selection modes and for every task type (node, graph and edge regression and
+A registered plugin model is selected by its declared `name`, exactly like a PyG model, alone
+or as an ensemble member, and for every task type (node, graph and edge regression and
 classification, link prediction). The factory adds what the task needs: pooling per graph for
 graph-level tasks, an edge decoder for edge tasks and link prediction.
 
@@ -47,26 +47,25 @@ graph-level tasks, an edge decoder for edge tasks and link prediction.
 # configs/models.yaml
 models:
   selection:
-    mode: "single"
     model_name: "ExampleGNN"
 ```
 
 ```yaml
 models:
   selection:
-    mode: "ensemble"
-    model_name: "ensemble"
-  ensemble:
-    strategy: "hierarchical"        # or "parallel", "sequential"
-    models:
-      - {name: "GCN", hyperparameters: {}, level: 0}
-      - {name: "ExampleGNN", hyperparameters: {}, level: 1}
+    model_name: "GCNThenExample"    # an ensemble's name selects it
+  ensembles:
+    GCNThenExample:
+      strategy: "hierarchical"      # or "parallel", "sequential"
+      models:
+        - {name: "GCN", hyperparameters: {}, level: 0}
+        - {name: "ExampleGNN", hyperparameters: {}, level: 1}
 ```
 
 An ensemble may combine PyG and plugin models in any proportion. Sequential and hierarchical
 ensembles feed each member the previous member's output, so their members must be chainable
-(see the model conventions in `user_template/README.md`). The deprecated `custom` mode
-(removal in 2.0.0) is replaced by a model plugin: write the architecture as a plugin model and
+(see the model conventions in `user_template/README.md`). The deprecated custom architecture
+(`model_name: custom`, removal in 2.0.0) is replaced by a model plugin: write the architecture as a plugin model and
 use it by name.
 
 ## Distributing a model plugin as a package

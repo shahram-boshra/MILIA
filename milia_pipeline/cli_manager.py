@@ -1318,9 +1318,8 @@ class CLIManager:
             type=str,
             default=None,
             choices=["single", "custom", "ensemble"],
-            help="Model selection mode: single (a registered PyG or plugin model) or ensemble "
-            "(registered models combined by ModelComposer). 'custom' (ArchitectureBuilder) is "
-            "deprecated and removed in 2.0.0. Overrides configs/ models.selection.mode",
+            help="Deprecated (removed in 2.0.0): --model-name says what is selected. A mode "
+            "that contradicts the selected name is refused. Overrides models.selection.mode",
         )
 
         training.add_argument(
@@ -1371,7 +1370,8 @@ class CLIManager:
             "--model-name",
             type=str,
             default=None,
-            help="Model name from registry (e.g., GCN, GAT, SchNet). Used with --mode single",
+            help="The model to train: a registered model (e.g., GCN, GAT, SchNet) or an "
+            "ensemble defined under models.ensembles. Overrides models.selection.model_name",
         )
 
         # =================================================================
@@ -1408,14 +1408,16 @@ class CLIManager:
             "--ensemble",
             action="store_true",
             default=False,
-            help="Enable ensemble mode (alternative to --mode ensemble)",
+            help="Deprecated (removed in 2.0.0), as --mode ensemble: select the ensemble with "
+            "--model-name",
         )
 
         training.add_argument(
             "--ensemble-config",
             type=str,
             default=None,
-            help="Path to YAML/JSON file with ensemble definition",
+            help="Path to YAML/JSON file with one ensemble definition, available under its "
+            "'name'; selected when --model-name is not given",
         )
 
         training.add_argument(
@@ -1423,7 +1425,7 @@ class CLIManager:
             type=str,
             default=None,
             choices=["parallel", "sequential", "hierarchical"],
-            help="Ensemble composition strategy (overrides models.ensemble.strategy)",
+            help="Composition strategy of the selected ensemble (overrides its strategy)",
         )
 
         training.add_argument(
@@ -1431,7 +1433,7 @@ class CLIManager:
             type=str,
             default=None,
             choices=["mean", "weighted", "attention", "voting"],
-            help="Ensemble output fusion method (overrides models.ensemble.fusion.method)",
+            help="Output fusion method of the selected ensemble (overrides its fusion.method)",
         )
 
         # =================================================================
@@ -2348,17 +2350,6 @@ For more information, see: https://docs.example.com/milia-cli
             descriptors = self.config["molecular_descriptors"]
             if "default_categories" in descriptors:  # the explicit list wins over the flags above
                 descriptors["default_categories"] = list(args.descriptor_categories)
-
-        # Ensemble composition (models.ensemble; main applies the same flags to --ensemble-config)
-        if getattr(args, "ensemble_strategy", None) is not None:
-            self.config.setdefault("models", {}).setdefault("ensemble", {})["strategy"] = (
-                args.ensemble_strategy
-            )
-        if getattr(args, "fusion_method", None) is not None:
-            ensemble = self.config.setdefault("models", {}).setdefault("ensemble", {})
-            if not isinstance(ensemble.get("fusion"), dict):
-                ensemble["fusion"] = {}
-            ensemble["fusion"]["method"] = args.fusion_method
 
         # Constants derived from the configuration (paths, file names) follow the overrides
         clear_configuration_constants()
@@ -3591,7 +3582,8 @@ results = runner.run_experiment(
 
         # Log training configuration
         self.logger.info("Training mode detected - will be handled by main.py")
-        self.logger.info(f"  Mode: {getattr(args, 'mode', 'single')}")
+        if getattr(args, "mode", None) is not None:
+            self.logger.info(f"  Mode (deprecated): {args.mode}")
         self.logger.info(f"  HPO enabled: {getattr(args, 'hpo', False)}")
 
         if getattr(args, "hpo", False):

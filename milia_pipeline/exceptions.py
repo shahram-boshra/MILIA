@@ -553,6 +553,11 @@ class ConfigurationError(BaseProjectError):
         return " ".join(parts)
 
 
+class ModelSelectionError(ConfigurationError):
+    """The run's model selection (``models.selection.model_name``, ``--model-name``, a named
+    ensemble) cannot be resolved; the message says why and what to change."""
+
+
 # =============================================================================
 # TIER 2: DATA PROCESSING EXCEPTIONS
 # =============================================================================

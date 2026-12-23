@@ -1980,7 +1980,9 @@ class TestEdgeCases:
     def test_trainer_empty_validation_loader(
         self, mock_model, mock_train_loader, mock_optimizer, mock_loss_fn
     ):
-        """Test with empty validation loader."""
+        """An empty validation loader is refused before the first epoch: the model is selected on
+        the validation part (best checkpoint, early stopping, calibration), so it would train with
+        val_loss inf and crash in calibration."""
         empty_loader = Mock(spec=DataLoader)
         empty_loader.__iter__ = Mock(return_value=iter([]))
         empty_loader.__len__ = Mock(return_value=0)
@@ -1994,9 +1996,45 @@ class TestEdgeCases:
             max_epochs=1,
         )
 
+        with pytest.raises(TrainingError, match="The validation loader holds no graph"):
+            trainer.fit()
+        assert trainer.current_epoch == 0 and not trainer.metrics_history.get("train_loss")
+
+    def test_trainer_empty_training_loader_is_refused(
+        self, mock_model, mock_val_loader, mock_optimizer, mock_loss_fn
+    ):
+        empty_loader = Mock(spec=DataLoader)
+        empty_loader.__iter__ = Mock(return_value=iter([]))
+        empty_loader.__len__ = Mock(return_value=0)
+        trainer = Trainer(
+            model=mock_model,
+            train_loader=empty_loader,
+            val_loader=mock_val_loader,
+            optimizer=mock_optimizer,
+            loss_fn=mock_loss_fn,
+            max_epochs=1,
+        )
+        with pytest.raises(TrainingError, match="The training loader holds no graph"):
+            trainer.fit()
+
+    def test_trainer_empty_test_loader_skips_the_test_evaluation(
+        self, mock_model, mock_train_loader, mock_val_loader, mock_optimizer, mock_loss_fn
+    ):
+        """test_ratio 0 leaves the test part empty: no test metrics instead of a crash."""
+        empty_loader = Mock(spec=DataLoader)
+        empty_loader.__iter__ = Mock(return_value=iter([]))
+        empty_loader.__len__ = Mock(return_value=0)
+        trainer = Trainer(
+            model=mock_model,
+            train_loader=mock_train_loader,
+            val_loader=mock_val_loader,
+            test_loader=empty_loader,
+            optimizer=mock_optimizer,
+            loss_fn=mock_loss_fn,
+            max_epochs=1,
+        )
         results = trainer.fit()
-        # Should handle empty validation gracefully
-        assert "val_loss" in results["train_metrics"]
+        assert results["test_metrics"] == {} and results["tested_checkpoint"] is None
 
     def test_trainer_with_nan_loss(self, mock_model, mock_train_loader, mock_optimizer):
         """Test handling of NaN loss values."""

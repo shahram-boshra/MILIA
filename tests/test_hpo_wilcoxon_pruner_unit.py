@@ -61,6 +61,10 @@ def _run_cv(trial, offset, n_folds=N_FOLDS, instance_pruning=True, order=None):
 
     with (
         patch("milia_pipeline.models.hpo.hpo_manager.DataSplitter", splitter),
+        patch(
+            "milia_pipeline.models.hpo.hpo_manager.cross_validation_folds",
+            side_effect=lambda *_a, **_k: splitter.k_fold_split.return_value,
+        ),
         patch("milia_pipeline.models.hpo.hpo_manager.Trainer", side_effect=make_trainer),
         patch(
             "milia_pipeline.models.training.loaders.make_loader",

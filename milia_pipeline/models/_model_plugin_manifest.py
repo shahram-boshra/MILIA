@@ -34,6 +34,8 @@ from milia_pipeline.exceptions import PluginValidationError
 from milia_pipeline.models.registry.pyg_introspector import ModelCategory
 from milia_pipeline.models.task_spec import TASK_SPECS
 
+from ._param_types import check_schema_type
+
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 2
@@ -47,7 +49,6 @@ KNOWN_TASKS = frozenset(TASK_SPECS)
 HYPERPARAMETER_KEYS = frozenset(
     {"type", "required", "default", "min", "max", "options", "description"}
 )
-HYPERPARAMETER_TYPES = frozenset({"integer", "float", "string", "boolean", "array", "module"})
 
 PLUGIN_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 MODEL_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -179,15 +180,18 @@ class ModelEntry(BaseModel):
             unknown = sorted(set(override) - HYPERPARAMETER_KEYS)
             if unknown:
                 problems.append(f"unknown key(s) {unknown}; allowed: {sorted(HYPERPARAMETER_KEYS)}")
-            if "type" in override and override["type"] not in HYPERPARAMETER_TYPES:
-                problems.append(
-                    f"unknown type {override['type']!r}; allowed: {sorted(HYPERPARAMETER_TYPES)}"
-                )
+            type_problem = check_schema_type(override["type"]) if "type" in override else None
+            if type_problem is not None:
+                problems.append(type_problem)
             if problems and not _is_legacy(info):
                 raise ValueError(f"{name!r}: " + "; ".join(problems))
-            for problem in problems:  # legacy: loaded as before (the factory does not check them)
+            override = dict(override)
+            if type_problem is not None:  # legacy: the unknown type is ignored (no type: any value)
+                override.pop("type")
+                problems[problems.index(type_problem)] = f"{type_problem}; ignored"
+            for problem in problems:  # legacy: loaded as before
                 _deprecated(f"hyperparameter {name!r}: {problem}.", info)
-            result[name] = dict(override)
+            result[name] = override
         return result
 
     @field_validator("supported_tasks")

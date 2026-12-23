@@ -140,3 +140,44 @@ def test_no_declared_task_leaves_the_check_to_inference():
 
     args = argparse.Namespace(task_type=None, mode="single", model_name="LINKX")
     main._validated_declared_task({"models": {"selection": {}}}, args, main.logger)
+
+
+@pytest.mark.parametrize(
+    ("models", "message"),
+    [
+        (
+            {"training": {"loss": {"name": "cross_entropy"}}},
+            "models.training.loss: loss 'cross_entropy' is a classification loss",
+        ),
+        (
+            {"evaluation": {"metrics": ["mae", "accuracy"]}},
+            "models.evaluation.metrics: metrics ['accuracy'] are classification metrics",
+        ),
+    ],
+)
+def test_a_loss_or_metric_the_declared_task_cannot_use_is_refused(models, message, caplog):
+    """A configured loss or metric is checked against the task, never replaced by another."""
+    import main
+
+    args = argparse.Namespace(task_type="graph_regression", model_name="GCN")
+    with pytest.raises(SystemExit) as stop:
+        main._validated_declared_task({"models": models}, args, main.logger)
+    assert stop.value.code == 1
+    assert message in caplog.text
+
+
+def test_null_loss_and_metrics_take_the_task_defaults():
+    import main
+
+    models = {"training": {"loss": {"name": None}}, "evaluation": {"metrics": None}}
+    assert main._loss_metrics_refusal(models, "graph_classification") is None
+
+
+def test_an_unresolvable_model_selection_is_refused_without_a_task(caplog):
+    import main
+
+    args = argparse.Namespace(task_type=None, model_name="NoSuchModel")
+    with pytest.raises(SystemExit) as stop:
+        main._validated_declared_task({"models": {"selection": {}}}, args, main.logger)
+    assert stop.value.code == 1
+    assert "model selection: model_name 'NoSuchModel' is neither" in caplog.text

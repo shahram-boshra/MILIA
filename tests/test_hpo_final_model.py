@@ -63,16 +63,26 @@ def test_a_parameter_standard_training_does_not_read_is_refused(key):
     assert "hyperparameters" in BEST_PARAM_TARGETS
 
 
-def _hpo_run(final_status: int):
+def _hpo_run(final_status: int, model_name: str = "GCN", models: dict | None = None):
     import main
     from milia_pipeline.models.hpo.hpo_config import StudyConfig
 
-    args = Mock(model_name="GCN", resume_study=None, hpo_worker=None, hpo_finalize=False)
+    args = Mock(
+        model_name=model_name,
+        resume_study=None,
+        hpo_worker=None,
+        hpo_finalize=False,
+        mode=None,  # the model selection flags (default None, cli_manager.py)
+        ensemble_config=None,
+        ensemble_strategy=None,
+        fusion_method=None,
+        architecture_config=None,
+    )
     manager = MagicMock()
     manager.optimize.return_value = {"optimizer.lr": 0.01}
     manager.best_params = {"optimizer.lr": 0.01, "hyperparameters.hidden_channels": 32}
     manager.get_best_value.return_value = 0.1
-    config = {"models": {"hpo": {}, "training": {"final_training_epochs": 5}}}
+    config = {"models": {"hpo": {}, "training": {"final_training_epochs": 5}, **(models or {})}}
     with (
         patch("main.HPOConfig") as hpo_config_cls,
         patch("main.HPOManager", return_value=manager),
@@ -96,6 +106,26 @@ def test_the_final_model_is_trained_by_standard_training_with_the_best_parameter
     manager.train_final_model.assert_not_called()
 
 
+def test_the_final_model_is_the_best_trials_model():
+    """A single model takes the best model parameters as its own hyperparameters."""
+    _, standard, _, _ = _hpo_run(0)
+    selection = standard.call_args.kwargs["model_selection"]
+    assert (selection.kind, selection.selected) == ("model", "GCN")
+    assert selection.hyperparameters["hidden_channels"] == 32
+
+
+def test_the_final_ensemble_gives_each_member_the_best_parameters_it_accepts():
+    """The trials' rule (selection.tuned_hyperparameters): before, the best model parameters went
+    to models.hyperparameters, which an ensemble's training does not read."""
+    pair = {"models": [{"name": "GCN"}, {"name": "GAT", "hyperparameters": {"dropout": 0.2}}]}
+    _, standard, _, _ = _hpo_run(0, "Pair", {"ensembles": {"Pair": pair}})
+    selection = standard.call_args.kwargs["model_selection"]
+    assert (selection.kind, selection.selected) == ("ensemble", "Pair")
+    gcn, gat = selection.hyperparameters["ensemble_config"]["models"]
+    assert gcn["hyperparameters"] == {"hidden_channels": 32}
+    assert gat["hyperparameters"] == {"dropout": 0.2, "hidden_channels": 32}
+
+
 def test_a_failed_final_training_fails_the_run():
     status, _, _, _ = _hpo_run(1)
     assert status == 1
@@ -111,3 +141,57 @@ def test_train_final_model_is_deprecated():
         pytest.raises(HPOError),
     ):
         manager.train_final_model(dataset=Mock(), model_name="GCN")
+
+
+def _manager(search_space: dict):
+    from milia_pipeline.models.hpo.hpo_config import HPOConfig
+    from milia_pipeline.models.hpo.hpo_manager import HPOManager
+
+    return HPOManager(
+        HPOConfig.from_dict(
+            {"enabled": True, "task_type": "graph_regression", "search_space": search_space}
+        )
+    )
+
+
+ENSEMBLE = {"ensemble_config": {"models": [{"name": "GCN"}, {"name": "GraphSAGE"}]}}
+SPACE = {
+    "hyperparameters": {
+        "hidden_channels": {"type": "int", "low": 8, "high": 16},
+        "no_member_takes_this": {"type": "int", "low": 1, "high": 2},
+    }
+}
+
+
+def test_an_ensembles_search_space_keeps_what_a_member_accepts():
+    manager = _manager(SPACE)
+    filtered = manager._filter_search_space_for_model(
+        model_name="ensemble",
+        search_space=manager.config.search_space,
+        task_type="graph_regression",
+        base_hyperparameters=ENSEMBLE,
+    )
+    assert set(filtered["hyperparameters"]) == {"hidden_channels"}
+
+
+def test_a_searched_parameter_a_member_sets_is_refused_before_any_trial():
+    manager = _manager(SPACE)
+    base = {
+        "ensemble_config": {"models": [{"name": "GCN", "hyperparameters": {"hidden_channels": 8}}]}
+    }
+    with pytest.raises(HPOConfigurationError, match="GCN.hidden_channels: set by the ensemble"):
+        manager.optimize(model_name="ensemble", dataset=[MagicMock()], base_hyperparameters=base)
+
+
+@pytest.mark.parametrize(
+    ("training", "kwargs", "expected"),
+    [
+        ({"epochs": 3, "batch_size": 8}, {}, (3, 8)),  # as the final model trains
+        ({"epochs": 3, "batch_size": 8}, {"max_epochs": 1, "batch_size": 2}, (1, 2)),
+        ({}, {}, (100, 32)),  # standard training's defaults
+    ],
+)
+def test_trials_read_epochs_and_batch_size_as_standard_training_does(training, kwargs, expected):
+    from milia_pipeline.models.hpo.hpo_manager import _epochs_and_batch
+
+    assert _epochs_and_batch(training, kwargs) == expected

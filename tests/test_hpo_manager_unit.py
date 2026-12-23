@@ -982,7 +982,9 @@ class TestHPOManagerCreateObjective:
                 MockHPOConfig(enabled=True, cv_folds=3, pruner=MockPrunerConfig(type=pruner_type))
             )
             manager._model_factory = MagicMock()
-            with patch.object(HPOManager, "_build_composite_hyperparameters", return_value={}):
+            with patch(
+                "milia_pipeline.models.hpo.hpo_manager.tuned_hyperparameters", return_value={}
+            ):
                 objective = manager._create_objective(
                     model_name="GCN",
                     dataset=mock_dataset,
@@ -1855,6 +1857,10 @@ class TestHPOManagerTrainFinalModel:
             patch("milia_pipeline.models.hpo.hpo_manager.get_backend", return_value=mock_backend),
             patch("milia_pipeline.models.hpo.hpo_manager.Trainer", mock_trainer),
             patch("milia_pipeline.models.hpo.hpo_manager.DataSplitter", mock_datasplitter),
+            patch(
+                "milia_pipeline.models.hpo.hpo_manager.cross_validation_folds",
+                side_effect=lambda *_a, **_k: mock_datasplitter.k_fold_split.return_value,
+            ),
             patch("milia_pipeline.models.hpo.hpo_manager.get_factory", None),
         ):
             from milia_pipeline.models.hpo.hpo_manager import HPOManager
@@ -1880,8 +1886,6 @@ class TestHPOManagerTrainFinalModel:
         mock_trainer_instance.fit.return_value = {"best_val_loss": 0.05}
         mock_trainer_class = MagicMock(return_value=mock_trainer_instance)
 
-        mock_datasplitter = MagicMock()
-
         # Create properly typed mock data samples with real tensors
         mock_sample = MagicMock()
         mock_sample.y = torch.tensor([0.5, 1.2, 0.8])
@@ -1891,7 +1895,7 @@ class TestHPOManagerTrainFinalModel:
         mock_train = [mock_sample]
         mock_val = [mock_sample]
         mock_test = [mock_sample]
-        mock_datasplitter.random_split.return_value = (mock_train, mock_val, mock_test)
+        mock_split = MagicMock(train=mock_train, val=mock_val, test=mock_test, method="random")
 
         real_model = nn.Linear(10, 1)
         mock_factory = MagicMock()
@@ -1907,7 +1911,7 @@ class TestHPOManagerTrainFinalModel:
             patch("milia_pipeline.models.hpo.hpo_manager.HPOConfig", MockHPOConfig),
             patch("milia_pipeline.models.hpo.hpo_manager.get_backend", return_value=mock_backend),
             patch("milia_pipeline.models.hpo.hpo_manager.Trainer", mock_trainer_class),
-            patch("milia_pipeline.models.hpo.hpo_manager.DataSplitter", mock_datasplitter),
+            patch("milia_pipeline.models.hpo.hpo_manager.split_dataset", return_value=mock_split),
             patch("milia_pipeline.models.hpo.hpo_manager.get_factory", mock_get_factory),
             patch("torch_geometric.loader.DataLoader", return_value=mock_dataloader),
         ):
@@ -2238,6 +2242,10 @@ class TestRunCrossValidation:
 
         with (
             patch("milia_pipeline.models.hpo.hpo_manager.DataSplitter", mock_datasplitter),
+            patch(
+                "milia_pipeline.models.hpo.hpo_manager.cross_validation_folds",
+                side_effect=lambda *_a, **_k: mock_datasplitter.k_fold_split.return_value,
+            ),
             patch("milia_pipeline.models.hpo.hpo_manager.Trainer", None),
         ):
             from milia_pipeline.models.hpo.hpo_manager import _run_cross_validation
@@ -2278,6 +2286,10 @@ class TestRunCrossValidation:
 
         with (
             patch("milia_pipeline.models.hpo.hpo_manager.DataSplitter", mock_datasplitter),
+            patch(
+                "milia_pipeline.models.hpo.hpo_manager.cross_validation_folds",
+                side_effect=lambda *_a, **_k: mock_datasplitter.k_fold_split.return_value,
+            ),
             patch("milia_pipeline.models.hpo.hpo_manager.Trainer", mock_trainer_class),
             patch("torch_geometric.loader.DataLoader", return_value=MagicMock()),
         ):
@@ -2360,6 +2372,10 @@ class TestRunCrossValidation:
 
         with (
             patch("milia_pipeline.models.hpo.hpo_manager.DataSplitter", mock_datasplitter),
+            patch(
+                "milia_pipeline.models.hpo.hpo_manager.cross_validation_folds",
+                side_effect=lambda *_a, **_k: mock_datasplitter.k_fold_split.return_value,
+            ),
             patch("milia_pipeline.models.hpo.hpo_manager.Trainer", mock_trainer_class),
             patch("torch_geometric.loader.DataLoader", return_value=mock_dataloader),
         ):
@@ -2426,6 +2442,10 @@ class TestRunCrossValidation:
 
         with (
             patch("milia_pipeline.models.hpo.hpo_manager.DataSplitter", mock_datasplitter),
+            patch(
+                "milia_pipeline.models.hpo.hpo_manager.cross_validation_folds",
+                side_effect=lambda *_a, **_k: mock_datasplitter.k_fold_split.return_value,
+            ),
             patch("milia_pipeline.models.hpo.hpo_manager.Trainer", mock_trainer_class),
             patch("torch_geometric.loader.DataLoader", return_value=mock_dataloader),
         ):
@@ -2480,6 +2500,10 @@ class TestRunCrossValidation:
 
         with (
             patch("milia_pipeline.models.hpo.hpo_manager.DataSplitter", mock_datasplitter),
+            patch(
+                "milia_pipeline.models.hpo.hpo_manager.cross_validation_folds",
+                side_effect=lambda *_a, **_k: mock_datasplitter.k_fold_split.return_value,
+            ),
             patch("milia_pipeline.models.hpo.hpo_manager.Trainer", mock_trainer_class),
             patch("torch_geometric.loader.DataLoader", return_value=mock_dataloader),
         ):
@@ -4208,6 +4232,10 @@ class TestCrossValidationAggregation:
 
         with (
             patch("milia_pipeline.models.hpo.hpo_manager.DataSplitter", mock_datasplitter),
+            patch(
+                "milia_pipeline.models.hpo.hpo_manager.cross_validation_folds",
+                side_effect=lambda *_a, **_k: mock_datasplitter.k_fold_split.return_value,
+            ),
             patch("milia_pipeline.models.hpo.hpo_manager.Trainer", mock_trainer_class),
             patch("torch_geometric.loader.DataLoader", return_value=mock_dataloader),
         ):
@@ -4260,6 +4288,10 @@ class TestCrossValidationAggregation:
 
         with (
             patch("milia_pipeline.models.hpo.hpo_manager.DataSplitter", mock_datasplitter),
+            patch(
+                "milia_pipeline.models.hpo.hpo_manager.cross_validation_folds",
+                side_effect=lambda *_a, **_k: mock_datasplitter.k_fold_split.return_value,
+            ),
             patch("milia_pipeline.models.hpo.hpo_manager.Trainer", mock_trainer_class),
             patch("torch_geometric.loader.DataLoader", return_value=mock_dataloader),
         ):
@@ -4312,6 +4344,10 @@ class TestCrossValidationAggregation:
 
         with (
             patch("milia_pipeline.models.hpo.hpo_manager.DataSplitter", mock_datasplitter),
+            patch(
+                "milia_pipeline.models.hpo.hpo_manager.cross_validation_folds",
+                side_effect=lambda *_a, **_k: mock_datasplitter.k_fold_split.return_value,
+            ),
             patch("milia_pipeline.models.hpo.hpo_manager.Trainer", mock_trainer_class),
             patch("torch_geometric.loader.DataLoader", return_value=mock_dataloader),
         ):

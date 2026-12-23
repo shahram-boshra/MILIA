@@ -960,17 +960,13 @@ class TestMetricsRegistryGetMetricsForTask:
         assert len(metrics) == 2
 
     @pytest.mark.skipif(not TORCHMETRICS_AVAILABLE, reason="TorchMetrics required")
-    def test_get_metrics_for_task_incompatible_metrics_fallback(self, caplog):
-        """Test fallback to defaults when metrics incompatible with task."""
-        with caplog.at_level(logging.WARNING):
-            metrics = MetricsRegistry.get_metrics_for_task(
+    def test_get_metrics_for_task_incompatible_metrics_refused(self):
+        """Classification metrics for a regression task are refused, not replaced."""
+        with pytest.raises(ValueError, match=r"\['accuracy', 'f1'\] are classification metrics"):
+            MetricsRegistry.get_metrics_for_task(
                 "graph_regression",
-                metric_names=["accuracy", "f1"],  # Classification metrics for regression task
+                metric_names=["accuracy", "f1"],
             )
-
-        # Should fall back to default regression metrics
-        assert any(name in metrics for name in ["mae", "mse", "rmse", "r2"])
-        assert "incompatible" in caplog.text.lower()
 
     @pytest.mark.skipif(not TORCHMETRICS_AVAILABLE, reason="TorchMetrics required")
     def test_get_metrics_for_task_case_insensitive(self):
@@ -1033,16 +1029,13 @@ class TestMetricsRegistryGetMetricsForTask:
             MetricsRegistry.get_metrics_for_task(None)
 
     @pytest.mark.skipif(not TORCHMETRICS_AVAILABLE, reason="TorchMetrics required")
-    def test_get_metrics_for_task_partial_compatible_metrics(self, caplog):
-        """Test when some metrics are compatible and some are not."""
-        with caplog.at_level(logging.WARNING):
-            metrics = MetricsRegistry.get_metrics_for_task(
+    def test_get_metrics_for_task_partial_compatible_metrics(self):
+        """One incompatible metric refuses the list, naming only it."""
+        with pytest.raises(ValueError, match=r"metrics \['accuracy'\] are classification"):
+            MetricsRegistry.get_metrics_for_task(
                 "graph_regression",
-                metric_names=["mae", "accuracy"],  # mae is valid, accuracy is not
+                metric_names=["mae", "accuracy"],
             )
-
-        # Should fallback since there's an incompatible metric
-        assert "incompatible" in caplog.text.lower() or "mae" in metrics
 
     @pytest.mark.skipif(not TORCHMETRICS_AVAILABLE, reason="TorchMetrics required")
     def test_get_metrics_for_task_raises_when_all_creations_fail(self, cleanup_registry):
@@ -1676,20 +1669,11 @@ class TestLogging:
         assert len(caplog.records) >= 0  # At minimum, no errors
 
     @pytest.mark.skipif(not TORCHMETRICS_AVAILABLE, reason="TorchMetrics required")
-    def test_get_metrics_for_task_logs_warning_on_incompatible(self, caplog):
-        """Test get_metrics_for_task logs warning on incompatible metrics."""
-        with caplog.at_level(logging.WARNING):
-            _ = MetricsRegistry.get_metrics_for_task(
-                "graph_regression",
-                metric_names=["accuracy"],  # Classification metric for regression
-            )
-
-        # Should log warning about incompatibility
-        assert any(
-            "incompatible" in record.message.lower()
-            for record in caplog.records
-            if record.levelno == logging.WARNING
-        )
+    def test_incompatibility_names_the_task_defaults(self):
+        """The reason names the task's default metrics."""
+        reason = MetricsRegistry.incompatibility(["accuracy"], "graph_regression")
+        assert "its defaults are ['mae', 'mse', 'rmse', 'r2']" in reason
+        assert MetricsRegistry.incompatibility(["mae"], "graph_regression") is None
 
     @pytest.mark.skipif(not TORCHMETRICS_AVAILABLE, reason="TorchMetrics required")
     def test_get_metric_logs_ignored_params_at_debug(self, caplog):

@@ -251,8 +251,8 @@ def mock_config():
                 "batch_size": 32,
                 "learning_rate": 0.001,
                 "early_stopping": {"enabled": True, "patience": 10, "min_delta": 0.001},
+                "loss": {"name": "mse", "params": {}},
             },
-            "loss": {"function": "mse", "parameters": {}},
             "optimizer": {"type": "adam", "parameters": {"weight_decay": 0.0001}},
             "device": {"type": "auto", "device_ids": [0]},
         }

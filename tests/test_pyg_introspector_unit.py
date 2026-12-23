@@ -14,9 +14,11 @@ Module location: milia_pipeline/models/registry/pyg_introspector.py
 
 import inspect
 import types
+import typing
 from unittest.mock import patch
 
 import pytest
+import torch
 
 # ---------------------------------------------------------------------------
 # Helpers – lightweight stand-ins for torch.nn.Module and PyG models
@@ -340,9 +342,9 @@ class TestParameterInfo:
 
     def test_construction_with_required_fields(self):
         intro = pytest.importorskip(_MODULE_PATH)
-        pi = intro.ParameterInfo(name="x", param_type="int", required=True)
+        pi = intro.ParameterInfo(name="x", param_type="integer", required=True)
         assert pi.name == "x"
-        assert pi.param_type == "int"
+        assert pi.param_type == "integer"
         assert pi.required is True
         assert pi.default is None
         assert pi.description == ""
@@ -351,7 +353,7 @@ class TestParameterInfo:
         intro = pytest.importorskip(_MODULE_PATH)
         pi = intro.ParameterInfo(
             name="hidden_channels",
-            param_type="int",
+            param_type="integer",
             required=False,
             default=64,
             description="Number of hidden channels",
@@ -373,7 +375,7 @@ class TestParameterInfo:
 
     def test_mutable_instance(self):
         intro = pytest.importorskip(_MODULE_PATH)
-        pi = intro.ParameterInfo(name="x", param_type="int", required=True)
+        pi = intro.ParameterInfo(name="x", param_type="integer", required=True)
         pi.description = "Updated"
         assert pi.description == "Updated"
 
@@ -616,60 +618,78 @@ class TestConvKwargs:
 
 
 class TestTypeInference:
-    """Tests for _infer_param_type and _type_hint_to_string."""
+    """Tests for _infer_param_type: annotation, else documented type, else default's type."""
 
-    def test_hint_int(self):
-        intro = pytest.importorskip(_MODULE_PATH)
-        assert intro._type_hint_to_string(int) == "int"
-
-    def test_hint_float(self):
-        intro = pytest.importorskip(_MODULE_PATH)
-        assert intro._type_hint_to_string(float) == "float"
-
-    def test_hint_bool(self):
-        intro = pytest.importorskip(_MODULE_PATH)
-        assert intro._type_hint_to_string(bool) == "bool"
-
-    def test_hint_optional_int_unwraps_to_int(self):
-        intro = pytest.importorskip(_MODULE_PATH)
-        # _type_hint_to_string properly unwraps Optional[int] (== int | None)
-        # to extract the inner type "int", not a flat "optional"
-        assert intro._type_hint_to_string(int | None) == "int"
-
-    def test_hint_optional_float_unwraps_to_float(self):
-        intro = pytest.importorskip(_MODULE_PATH)
-        assert intro._type_hint_to_string(float | None) == "float"
-
-    def test_hint_optional_str_unwraps_to_str(self):
-        intro = pytest.importorskip(_MODULE_PATH)
-        assert intro._type_hint_to_string(str | None) == "str"
-
-    def test_name_convention_channels(self):
-        intro = pytest.importorskip(_MODULE_PATH)
-        param = inspect.Parameter("hidden_channels", inspect.Parameter.POSITIONAL_OR_KEYWORD)
-        assert intro._infer_param_type("hidden_channels", param, {}) == "int"
-
-    def test_name_convention_dropout(self):
-        intro = pytest.importorskip(_MODULE_PATH)
-        param = inspect.Parameter("dropout", inspect.Parameter.POSITIONAL_OR_KEYWORD)
-        assert intro._infer_param_type("dropout", param, {}) == "float"
-
-    def test_name_convention_use_bool(self):
-        intro = pytest.importorskip(_MODULE_PATH)
-        param = inspect.Parameter("use_bn", inspect.Parameter.POSITIONAL_OR_KEYWORD)
-        assert intro._infer_param_type("use_bn", param, {}) == "bool"
-
-    def test_default_none_infers_optional(self):
-        intro = pytest.importorskip(_MODULE_PATH)
-        param = inspect.Parameter(
-            "something", inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None
+    @staticmethod
+    def _param(name, annotation=inspect.Parameter.empty, default=inspect.Parameter.empty):
+        return inspect.Parameter(
+            name, inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=annotation, default=default
         )
-        assert intro._infer_param_type("something", param, {}) == "optional"
 
-    def test_fallback_any(self):
+    @pytest.mark.parametrize(
+        ("annotation", "expected"),
+        [
+            (int, "integer"),
+            (float, "float"),
+            (bool, "boolean"),
+            (str, "string"),
+            (list, "array"),
+            (dict, "object"),
+            (int | None, ["integer", "null"]),
+            (str | typing.Callable | None, ["string", "callable", "null"]),
+            (dict[str, typing.Any] | None, ["object", "null"]),
+            (float | list[float], ["float", "array"]),
+            (torch.nn.Module, "module"),
+            (torch.Tensor | None, ["tensor", "null"]),
+        ],
+    )
+    def test_annotation(self, annotation, expected):
         intro = pytest.importorskip(_MODULE_PATH)
-        param = inspect.Parameter("unknown_thing", inspect.Parameter.POSITIONAL_OR_KEYWORD)
-        assert intro._infer_param_type("unknown_thing", param, {}) == "any"
+        assert intro._infer_param_type("p", self._param("p", annotation), {}) == expected
+
+    def test_type_hints_take_precedence_over_signature_annotation(self):
+        intro = pytest.importorskip(_MODULE_PATH)
+        assert intro._infer_param_type("p", self._param("p", "int"), {"p": float}) == "float"
+
+    def test_explicit_any_has_no_type(self):
+        intro = pytest.importorskip(_MODULE_PATH)
+        assert intro._infer_param_type("p", self._param("p", typing.Any), {}) is None
+
+    def test_docstring_type_when_unannotated(self):
+        intro = pytest.importorskip(_MODULE_PATH)
+        doc = "Args:\n    out_channels (int, optional): Size. (default: :obj:`None`)\n"
+        param = self._param("out_channels", default=None)
+        assert intro._infer_param_type("out_channels", param, {}, doc) == ["integer", "null"]
+
+    def test_docstring_optional_with_default_is_not_nullable(self):
+        intro = pytest.importorskip(_MODULE_PATH)
+        doc = "    gcn_cache (bool, optional): Cache. (default: :obj:`False`)\n"
+        param = self._param("gcn_cache", default=False)
+        assert intro._infer_param_type("gcn_cache", param, {}, doc) == "boolean"
+
+    def test_default_value_type_when_nothing_else(self):
+        intro = pytest.importorskip(_MODULE_PATH)
+        assert intro._infer_param_type("n", self._param("n", default=3), {}) == "integer"
+
+    def test_name_alone_gives_no_type(self):
+        intro = pytest.importorskip(_MODULE_PATH)
+        assert (
+            intro._infer_param_type("hidden_channels", self._param("hidden_channels"), {}) is None
+        )
+
+    def test_none_default_alone_gives_no_type(self):
+        intro = pytest.importorskip(_MODULE_PATH)
+        param = self._param("something", default=None)
+        assert intro._infer_param_type("something", param, {}) is None
+
+    def test_unsupported_annotation_falls_back_to_docstring(self):
+        intro = pytest.importorskip(_MODULE_PATH)
+
+        class Opaque:
+            pass
+
+        doc = "    norm (str): Norm.\n"
+        assert intro._infer_param_type("norm", self._param("norm", Opaque), {}, doc) == "string"
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -682,15 +702,15 @@ class TestInferIntelligentDefault:
 
     def test_num_blocks(self):
         intro = pytest.importorskip(_MODULE_PATH)
-        assert intro._infer_intelligent_default("num_blocks", "int") == 6
+        assert intro._infer_intelligent_default("num_blocks", "integer") == 6
 
     def test_num_spherical(self):
         intro = pytest.importorskip(_MODULE_PATH)
-        assert intro._infer_intelligent_default("num_spherical", "int") == 7
+        assert intro._infer_intelligent_default("num_spherical", "integer") == 7
 
     def test_hidden_channels(self):
         intro = pytest.importorskip(_MODULE_PATH)
-        assert intro._infer_intelligent_default("hidden_channels", "int") == 128
+        assert intro._infer_intelligent_default("hidden_channels", "integer") == 128
 
     def test_dropout(self):
         intro = pytest.importorskip(_MODULE_PATH)
@@ -702,27 +722,27 @@ class TestInferIntelligentDefault:
 
     def test_activation(self):
         intro = pytest.importorskip(_MODULE_PATH)
-        assert intro._infer_intelligent_default("act", "str") == "relu"
+        assert intro._infer_intelligent_default("act", "string") == "relu"
 
     def test_normalize_bool(self):
         intro = pytest.importorskip(_MODULE_PATH)
-        assert intro._infer_intelligent_default("normalize", "bool") is True
+        assert intro._infer_intelligent_default("normalize", "boolean") is True
 
     def test_no_match_returns_none(self):
         intro = pytest.importorskip(_MODULE_PATH)
-        assert intro._infer_intelligent_default("some_obscure_param", "int") is None
+        assert intro._infer_intelligent_default("some_obscure_param", "integer") is None
 
     def test_num_layers(self):
         intro = pytest.importorskip(_MODULE_PATH)
-        assert intro._infer_intelligent_default("num_layers", "int") == 3
+        assert intro._infer_intelligent_default("num_layers", "integer") == 3
 
     def test_num_gaussians(self):
         intro = pytest.importorskip(_MODULE_PATH)
-        assert intro._infer_intelligent_default("num_gaussians", "int") == 50
+        assert intro._infer_intelligent_default("num_gaussians", "integer") == 50
 
     def test_aggr_string(self):
         intro = pytest.importorskip(_MODULE_PATH)
-        assert intro._infer_intelligent_default("aggr", "str") == "add"
+        assert intro._infer_intelligent_default("aggr", "string") == "add"
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -851,7 +871,7 @@ class TestParametersToHyperparametersDict:
         params = {
             "hidden_channels": intro.ParameterInfo(
                 name="hidden_channels",
-                param_type="int",
+                param_type="integer",
                 required=True,
             ),
             "dropout": intro.ParameterInfo(
@@ -865,24 +885,26 @@ class TestParametersToHyperparametersDict:
         assert hp["hidden_channels"]["type"] == "integer"
         assert hp["dropout"]["default"] == 0.5
 
-    def test_module_type_params(self):
+    def test_module_type_comes_from_the_parameter_type(self):
         intro = pytest.importorskip(_MODULE_PATH)
         params = {
-            "encoder": intro.ParameterInfo(name="encoder", param_type="any", required=True),
+            "encoder": intro.ParameterInfo(name="encoder", param_type="module", required=True),
             "decoder": intro.ParameterInfo(
-                name="decoder", param_type="any", required=False, default=None
+                name="decoder", param_type=["module", "null"], required=False, default=None
             ),
+            "untyped": intro.ParameterInfo(name="untyped", param_type=None, required=False),
         }
         hp = intro._parameters_to_hyperparameters_dict(params)
         assert hp["encoder"]["type"] == "module"
-        assert hp["encoder"]["auto_created"] is True
+        assert hp["decoder"] == {"type": ["module", "null"], "required": False}
+        assert "type" not in hp["untyped"]
 
     def test_intelligent_default_for_required(self):
         intro = pytest.importorskip(_MODULE_PATH)
         params = {
             "num_blocks": intro.ParameterInfo(
                 name="num_blocks",
-                param_type="int",
+                param_type="integer",
                 required=True,
             ),
         }
@@ -903,7 +925,7 @@ class TestGenerateSearchSpace:
         params = {
             "hidden_channels": intro.ParameterInfo(
                 name="hidden_channels",
-                param_type="int",
+                param_type="integer",
                 required=False,
                 default=64,
             )
@@ -930,7 +952,7 @@ class TestGenerateSearchSpace:
         params = {
             "normalize": intro.ParameterInfo(
                 name="normalize",
-                param_type="bool",
+                param_type="boolean",
                 required=False,
                 default=True,
             )
@@ -941,12 +963,14 @@ class TestGenerateSearchSpace:
     def test_required_in_out_channels_skipped(self):
         intro = pytest.importorskip(_MODULE_PATH)
         params = {
-            "in_channels": intro.ParameterInfo(name="in_channels", param_type="int", required=True),
+            "in_channels": intro.ParameterInfo(
+                name="in_channels", param_type="integer", required=True
+            ),
             "out_channels": intro.ParameterInfo(
-                name="out_channels", param_type="int", required=True
+                name="out_channels", param_type="integer", required=True
             ),
             "num_layers": intro.ParameterInfo(
-                name="num_layers", param_type="int", required=False, default=3
+                name="num_layers", param_type="integer", required=False, default=3
             ),
         }
         space = intro.generate_search_space(params)
@@ -956,7 +980,9 @@ class TestGenerateSearchSpace:
 
     def test_num_spherical_min_2(self):
         intro = pytest.importorskip(_MODULE_PATH)
-        pi = intro.ParameterInfo(name="num_spherical", param_type="int", required=False, default=7)
+        pi = intro.ParameterInfo(
+            name="num_spherical", param_type="integer", required=False, default=7
+        )
         space = intro._param_to_search_space("num_spherical", pi)
         assert space["low"] >= 2
 

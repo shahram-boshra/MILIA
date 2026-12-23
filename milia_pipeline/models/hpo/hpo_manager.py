@@ -50,9 +50,15 @@ except ImportError:
     Trainer = None
 
 try:
-    from milia_pipeline.models.training.data_splitting import DataSplitter
+    from milia_pipeline.models.training.data_splitting import (
+        DataSplitter,
+        cross_validation_folds,
+        split_dataset,
+    )
 except ImportError:
     DataSplitter = None
+    cross_validation_folds = None
+    split_dataset = None
 
 try:
     from milia_pipeline.models.factory.model_factory import ModelFactory, get_factory
@@ -131,11 +137,18 @@ import contextlib
 
 from milia_pipeline.exceptions import (
     DataCompatibilityError,
+    DataError,
     HPOConfigurationError,
     HPOError,
     StudyNotFoundError,
     TrialFailedError,
     redact_url,
+)
+from milia_pipeline.models.selection import (
+    ensemble_parameters,
+    resolve_model_selection,
+    tuned_hyperparameters,
+    tuned_parameter_conflicts,
 )
 
 from .backends import HPOBackendProtocol, build_storage, get_backend
@@ -172,6 +185,62 @@ def _check_search_space_categories(search_space: dict[str, Any]) -> None:
             actual_value=unknown,
             expected_value=sorted(BEST_PARAM_TARGETS),
         )
+
+
+def _composite_base(
+    model_name: str, base_hyperparameters: dict[str, Any] | None, config_dict: dict[str, Any] | None
+) -> dict[str, Any]:
+    """The base hyperparameters a composite needs: the run's resolved ensemble or architecture
+    (main passes the model selection's), else, for a library caller, the one configured
+    ensemble or ``models.custom_architecture``, resolved as training resolves them."""
+    base = dict(base_hyperparameters or {})
+    name = str(model_name).lower()
+    if name == "ensemble" and not isinstance(base.get("ensemble_config"), dict):
+        selection = resolve_model_selection(
+            None, {**(config_dict or {}), "selection": {"model_name": "ensemble"}}, lambda _: False
+        )
+        base["ensemble_config"] = selection.hyperparameters["ensemble_config"]
+    elif name == "custom" and not isinstance(base.get("architecture_config"), dict):
+        base["architecture_config"] = dict((config_dict or {}).get("custom_architecture") or {})
+    return base
+
+
+def _epochs_and_batch(training: dict[str, Any], trainer_kwargs: dict[str, Any]) -> tuple[int, int]:
+    """A trial's or fold's epochs and batch size: its training section (the configuration with
+    the trial's parameters), read as standard training reads it; ``trainer_kwargs`` is a library
+    caller's explicit override."""
+    epochs = trainer_kwargs.get("max_epochs", training.get("epochs", 100))
+    batch_size = trainer_kwargs.get("batch_size", training.get("batch_size", 32))
+    return epochs, batch_size
+
+
+def _study_partition(
+    dataset, data_split: dict[str, Any] | None, cv_folds: int, task_type: str
+) -> tuple[Any, list | None]:
+    """The study's data partition, computed once before the first trial: the cross-validation
+    folds of ``data_split``'s development part (``cv_folds`` > 0), else its split. Every trial
+    uses it, as scikit-learn's search evaluates every candidate on the same splits; both are
+    deterministic (``data_split.random_seed``).
+
+    Returns:
+        ``(split, None)`` or ``(None, folds)``; ``(None, None)`` without the data_splitting
+        module (the trial then reports it)
+
+    Raises:
+        HPOConfigurationError: ``data_split`` cannot partition the dataset (e.g. molecules
+            without a scaffold): HPO stops before any trial, with the cause
+    """
+    if split_dataset is None or cross_validation_folds is None:
+        return None, None
+    try:
+        if cv_folds > 0:
+            return None, cross_validation_folds(dataset, data_split, cv_folds, task_type)
+        return split_dataset(dataset, data_split, task_type), None
+    except DataError as error:
+        raise HPOConfigurationError(
+            f"The study's data split, computed before the first trial: {error}",
+            config_key="models.training.data_split",
+        ) from error
 
 
 def _configured_dataset_type() -> str | None:
@@ -681,7 +750,7 @@ class HPOManager:
         study and raises ``StudyNotFoundError`` if it is missing; the backend rejects a loaded study
         whose direction or recorded metric differs from ``self.config.study`` (P1-2b).
         """
-        base_hyperparameters = base_hyperparameters or {}
+        base_hyperparameters = _composite_base(model_name, base_hyperparameters, config_dict)
         trainer_kwargs = trainer_kwargs or {}
         callbacks = callbacks or []
 
@@ -714,7 +783,21 @@ class HPOManager:
             search_space=self.config.search_space,
             task_type=filter_task_type,  # M4 fix: pass task_type for loss filtering
             loss_name=((training_config.get("loss") or {}).get("name") or None),
+            base_hyperparameters=base_hyperparameters,
         )
+        # A parameter an ensemble member sets itself and the search space tunes: refused before
+        # any trial runs (the configuration would say two things; neither wins silently)
+        if str(model_name).lower() == "ensemble":
+            conflicts = tuned_parameter_conflicts(
+                base_hyperparameters,
+                set(self._filtered_search_space.get("hyperparameters") or {}),
+            )
+            if conflicts:
+                raise HPOConfigurationError(
+                    f"{', '.join(conflicts)}: set by the ensemble member and searched by "
+                    "models.hpo.search_space.hyperparameters",
+                    details="Remove each from the member's hyperparameters or from the search space",
+                )
         # A trial's parameters are applied by category, as the final model's (best_params): a
         # category standard training does not read is refused before any trial runs
         _check_search_space_categories(self._filtered_search_space)
@@ -919,6 +1002,30 @@ class HPOManager:
         objective_metrics = config.study.objective_metrics
         multi_objective = config.study.is_multi_objective
 
+        # The study's task: the configured one (checked against the data's), else the data's
+        sample_data = dataset[0] if hasattr(dataset, "__getitem__") else None
+        inferred_task_type = infer_task_type(
+            dataset=dataset,
+            metric=objective_metrics[0],
+            sample_data=sample_data,
+        )
+        task_type = config.task_type if config.task_type is not None else inferred_task_type
+        if task_type != inferred_task_type:
+            logger.warning(
+                f"Specified task_type '{task_type}' differs from data-inferred type "
+                f"'{inferred_task_type}'. Ensure your data is compatible with '{task_type}'. "
+                f"For classification tasks, targets should be integer class indices."
+            )
+
+        # The study's split or folds, once: a data_split that cannot partition the dataset stops
+        # HPO here, with its cause, instead of failing every trial
+        study_split, study_folds = _study_partition(
+            dataset,
+            (models_config.get("training") or {}).get("data_split"),
+            config.cv_folds,
+            task_type,
+        )
+
         def objective(trial) -> float | tuple[float, ...]:
             """Objective function for a single trial: one value, or one per objective (P3-1)."""
             trial_number = trial.number
@@ -937,57 +1044,16 @@ class HPOManager:
                 # standard training does (training/components.py)
                 trial_models_config = apply_best_params(models_config, suggested_params)
                 trial_training = trial_models_config.get("training") or {}
-                model_params = {
-                    **base_hyperparameters,
-                    **_category_values(suggested_params, "hyperparameters"),
-                }
-                training_params = _category_values(suggested_params, "training")
-
-                # 3b. Composite-model bridge: assemble factory contracts for
-                #     composite model dispatches ('ensemble' / 'custom').
-                # ----------------------------------------------------------------
-                # ModelFactory dispatches name.lower()=='ensemble' to
-                # _create_ensemble_model (requires hyperparameters['ensemble_config']
-                # with a 'models' field) and name.lower()=='custom' to
-                # _create_custom_model (requires hyperparameters['architecture_config']).
-                # For non-composite models this call returns model_params unchanged —
-                # single-model HPO behavior is preserved exactly.
-                #
-                # NON-BREAKING: Single-model code path is byte-identical to before.
-                # PRODUCTION-READY: Per-submodel param filtering uses registry
-                #                   introspection; no hardcoded model-to-param maps.
-                # FUTURE-PROOF: One injection point covers both the standard-training
-                #               factory call AND the cross-validation dispatch, since
-                #               both consume model_params downstream.
-                # ----------------------------------------------------------------
-                model_params = self._build_composite_hyperparameters(
-                    model_name=model_name,
-                    trial_model_params=model_params,
-                    models_config=models_config,
+                # The trial's model, as the final model applies the study's best parameters
+                # (selection.tuned_hyperparameters): a single model's own hyperparameters, or
+                # each ensemble member's accepted ones
+                model_params = tuned_hyperparameters(
+                    model_name,
+                    base_hyperparameters,
+                    _category_values(suggested_params, "hyperparameters"),
                 )
 
-                # 4. Determine task type with validation
-                sample_data = dataset[0] if hasattr(dataset, "__getitem__") else None
-                inferred_task_type = infer_task_type(
-                    dataset=dataset,
-                    metric=objective_metrics[0],
-                    sample_data=sample_data,
-                )
-
-                if config.task_type is not None:
-                    task_type = config.task_type
-                    # Validate CLI/config task type against inferred type (warn only once)
-                    if task_type != inferred_task_type and not hasattr(
-                        objective, "_task_type_warned"
-                    ):
-                        logger.warning(
-                            f"Specified task_type '{task_type}' differs from data-inferred type "
-                            f"'{inferred_task_type}'. Ensure your data is compatible with '{task_type}'. "
-                            f"For classification tasks, targets should be integer class indices."
-                        )
-                        objective._task_type_warned = True
-                else:
-                    task_type = inferred_task_type
+                # 4. The task: the study's (task_type, above)
 
                 # The graph-level readout, as in standard training (models.readout): the configured
                 # models.selection.pooling_method, unless the trial or the ensemble sets one
@@ -1069,6 +1135,8 @@ class HPOManager:
                     objective_values = _run_cross_validation(
                         model_name=model_name,
                         dataset=dataset,
+                        data_split=(models_config.get("training") or {}).get("data_split"),
+                        folds=study_folds,
                         model_params=model_params,
                         training_config=trial_training,
                         trainer_kwargs=trainer_kwargs,
@@ -1102,19 +1170,14 @@ class HPOManager:
                             details="Cannot split data without DataSplitter class",
                         )
 
-                    # Get batch_size from training_params or trainer_kwargs or default
-                    batch_size = training_params.get(
-                        "batch_size", trainer_kwargs.get("batch_size", 32)
-                    )
+                    # Epochs and batch size: the trial's training section (the configuration
+                    # with the trial's parameters), as the final model's standard training reads
+                    # them; trainer_kwargs is a library caller's explicit override
+                    max_epochs, batch_size = _epochs_and_batch(trial_training, trainer_kwargs)
 
-                    # Split dataset
-                    train_data, val_data, _ = DataSplitter.random_split(
-                        dataset=dataset,
-                        train_ratio=0.8,
-                        val_ratio=0.2,
-                        test_ratio=0.0,
-                        random_seed=42,
-                    )
+                    # The study's split (models.training.data_split, as the final model's
+                    # training splits); its test part stays out of the search
+                    train_data, val_data = study_split.train, study_split.val
 
                     # Apply task-specific data preparation (including discretization)
                     # This MUST happen BEFORE model creation for classification
@@ -1184,12 +1247,6 @@ class HPOManager:
                         + (", sample weighting" if sample_weighting is not None else "")
                     )
 
-                    # Get max_epochs from trainer_kwargs or training_params
-                    max_epochs = trainer_kwargs.get(
-                        "max_epochs",
-                        training_params.get("epochs", training_params.get("max_epochs", 100)),
-                    )
-
                     # Create trainer with all required components
                     trainer = Trainer(
                         model=train_model,
@@ -1245,226 +1302,18 @@ class HPOManager:
 
         return objective
 
-    def _build_composite_hyperparameters(
-        self,
-        model_name: str,
-        trial_model_params: dict[str, Any],
-        models_config: dict[str, Any],
-    ) -> dict[str, Any]:
-        """
-        Bridge a trial's flat hyperparameter suggestions to the ModelFactory's
-        composite-model contract.
-
-        ModelFactory dispatches `name.lower() == "ensemble"` to
-        _create_ensemble_model (which requires hyperparameters['ensemble_config']
-        with a 'models' field — see model_factory.py:2295-2300) and
-        `name.lower() == "custom"` to _create_custom_model (which requires
-        hyperparameters['architecture_config']). HPO trials, by contrast, suggest
-        a flat parameter dict drawn from hpo.search_space. This helper assembles
-        the composite-model contract from the user's authored composite config
-        (models.ensemble.* or models.custom_architecture.*) and overlays the
-        trial's suggestions onto each constituent submodel where applicable.
-
-        Per-submodel filtering applies the SAME registry-introspection mechanism
-        used by _filter_search_space_for_model: a trial-suggested parameter is
-        applied to a submodel only if it appears in that submodel's metadata
-        hyperparameters. For example, 'heads' is applied to GAT but skipped for
-        GCN/GraphSAGE — preventing factory-level signature mismatches that would
-        otherwise fail trials.
-
-        For non-composite models (any name other than 'ensemble' / 'custom'), the
-        trial parameters are returned unchanged so the existing single-model
-        registry path is preserved exactly. This method is purely additive: it
-        introduces no behavior change for single-model HPO.
-
-        Args:
-            model_name: The model name passed to optimize() (factory dispatch key).
-            trial_model_params: The trial's suggested model-bucket parameters
-                (output of _extract_param_categories()'s first return value).
-            models_config: The full models.* config subtree (the same dict already
-                used elsewhere in objective() for target_selection, etc.).
-
-        Returns:
-            A new hyperparameters dict suitable for passing to
-            factory.create_model_with_info(...). For composite models, includes
-            'ensemble_config' or 'architecture_config' assembled from models_config
-            with the trial overlay applied. For non-composite models, returns
-            trial_model_params unchanged.
-
-        Design:
-            - DYNAMIC: Per-submodel filtering uses live registry metadata — no
-              hardcoded model-to-param maps.
-            - PRODUCTION-READY: Failures during overlay (e.g., registry miss for a
-              submodel) downgrade gracefully to "no overlay" rather than aborting
-              the trial; the user's authored hyperparameters are then used as-is.
-            - FUTURE-PROOF: The same pattern extends symmetrically to 'custom'
-              architectures, and to any future composite model type that the
-              factory dispatches as a special token.
-            - NON-BREAKING: Single-model HPO returns trial_model_params unchanged.
-        """
-        from copy import deepcopy
-
-        name_lower = model_name.lower() if isinstance(model_name, str) else ""
-
-        # Fast path: not a composite model — preserve existing single-model behavior.
-        if name_lower not in ("ensemble", "custom"):
-            return trial_model_params
-
-        # =====================================================================
-        # ENSEMBLE PATH
-        # =====================================================================
-        # Lift the user-authored ensemble subtree from models_config and overlay
-        # trial_model_params onto each constituent submodel's hyperparameters,
-        # filtered against the submodel's registry metadata.
-        if name_lower == "ensemble":
-            ensemble_yaml = (
-                models_config.get("ensemble") if isinstance(models_config, dict) else None
-            )
-            if not isinstance(ensemble_yaml, dict):
-                logger.warning(
-                    "model_name='ensemble' was selected for HPO but 'models.ensemble' "
-                    "is not present in config. Trial will fail at factory dispatch. "
-                    "Provide an ensemble configuration with a non-empty 'models' list."
-                )
-                return trial_model_params
-
-            ensemble_config: dict[str, Any] = deepcopy(ensemble_yaml)
-            # The readout is applied by objective() for every model (models.readout.with_readout)
-
-            # Apply trial overlay to each submodel, filtered by registry metadata.
-            submodels = ensemble_config.get("models")
-            if isinstance(submodels, list) and trial_model_params:
-                for submodel_spec in submodels:
-                    if not isinstance(submodel_spec, dict):
-                        continue
-                    sub_name = submodel_spec.get("name")
-                    if not isinstance(sub_name, str):
-                        continue
-
-                    # Determine which trial params this submodel actually accepts.
-                    accepted_params = self._select_accepted_params_for_submodel(
-                        sub_name, trial_model_params
-                    )
-                    if not accepted_params:
-                        continue
-
-                    # Overlay accepted trial params WITHOUT clobbering values the
-                    # user explicitly authored in models.ensemble.models[].hyperparameters.
-                    sub_hparams = submodel_spec.get("hyperparameters")
-                    if not isinstance(sub_hparams, dict):
-                        sub_hparams = {}
-                        submodel_spec["hyperparameters"] = sub_hparams
-                    for k, v in accepted_params.items():
-                        if k not in sub_hparams:
-                            sub_hparams[k] = v
-
-            # Trial-bucket params that are NOT submodel hyperparameters (none today,
-            # but kept for forward-compatibility) flow through alongside ensemble_config.
-            return {**trial_model_params, "ensemble_config": ensemble_config}
-
-        # =====================================================================
-        # CUSTOM ARCHITECTURE PATH
-        # =====================================================================
-        # Lift models.custom_architecture and pass it through as architecture_config.
-        # Trial-suggested topology params are NOT auto-overlaid onto layer specs
-        # (custom architectures have explicit per-layer params authored by the user);
-        # they remain in the top-level hyperparameters dict where _create_custom_model
-        # / its downstream consumers can pick them up.
-        if name_lower == "custom":
-            custom_yaml = (
-                models_config.get("custom_architecture")
-                if isinstance(models_config, dict)
-                else None
-            )
-            if not isinstance(custom_yaml, dict):
-                logger.warning(
-                    "model_name='custom' was selected for HPO but 'models.custom_architecture' "
-                    "is not present in config. Trial will fail at factory dispatch."
-                )
-                return trial_model_params
-
-            architecture_config: dict[str, Any] = deepcopy(custom_yaml)
-            return {**trial_model_params, "architecture_config": architecture_config}
-
-        # Unreachable — name_lower is constrained above.
-        return trial_model_params
-
-    def _select_accepted_params_for_submodel(
-        self,
-        submodel_name: str,
-        trial_model_params: dict[str, Any],
-    ) -> dict[str, Any]:
-        """
-        Filter trial-suggested model parameters to the subset accepted by a
-        specific submodel, using the same registry-introspection mechanism as
-        _filter_search_space_for_model.
-
-        On any registry failure (registry unavailable, submodel not registered,
-        metadata missing) the method falls back conservatively by returning an
-        EMPTY dict — i.e., do not overlay anything onto that submodel and let
-        the user's authored hyperparameters / submodel defaults stand. This
-        preserves the principle of least surprise: a misnamed submodel surfaces
-        as "user's authored config used" rather than as a corrupted overlay.
-
-        Args:
-            submodel_name: Name of a submodel as it appears in
-                models.ensemble.models[].name (registry key).
-            trial_model_params: The trial's suggested model-bucket parameters.
-
-        Returns:
-            Subset of trial_model_params whose keys match the submodel's
-            metadata.hyperparameters. Empty dict if filtering is not possible.
-        """
-        if not trial_model_params:
-            return {}
-
-        if not _REGISTRY_AVAILABLE or ModelRegistry is None:
-            logger.debug(
-                f"ModelRegistry not available; skipping trial overlay for "
-                f"submodel '{submodel_name}'."
-            )
-            return {}
-
-        try:
-            _ensure_model_plugins_discovered()
-            registry = ModelRegistry.get_instance()
-            if not registry.has_model(submodel_name):
-                logger.debug(
-                    f"Submodel '{submodel_name}' not in registry; skipping trial "
-                    f"overlay (user-authored hyperparameters will be used as-is)."
-                )
-                return {}
-            metadata = registry.get_metadata(submodel_name)
-            if metadata is None or not getattr(metadata, "hyperparameters", None):
-                logger.debug(f"No metadata for submodel '{submodel_name}'; skipping trial overlay.")
-                return {}
-            valid_keys = set(metadata.hyperparameters.keys())
-        except Exception as e:
-            logger.debug(
-                f"Registry introspection failed for submodel '{submodel_name}': {e}. "
-                f"Skipping trial overlay."
-            )
-            return {}
-
-        accepted = {k: v for k, v in trial_model_params.items() if k in valid_keys}
-        if accepted and logger.isEnabledFor(logging.DEBUG):
-            logger.debug(
-                f"Trial overlay for submodel '{submodel_name}': "
-                f"applying {sorted(accepted.keys())} "
-                f"(skipped: {sorted(set(trial_model_params) - set(accepted))})"
-            )
-        return accepted
-
     def _filter_search_space_for_model(
         self,
         model_name: str,
         search_space: dict[str, dict[str, SearchSpaceParamConfig]],
         task_type: str | None = None,
         loss_name: str | None = None,
+        base_hyperparameters: dict[str, Any] | None = None,
     ) -> dict[str, dict[str, SearchSpaceParamConfig]]:
         """
         Filter search space to only include parameters valid for the specified model
-        and loss function.
+        and loss function. An ensemble's (``base_hyperparameters["ensemble_config"]``) valid
+        parameters are those any member accepts.
 
         This method ensures that only hyperparameters supported by the target model
         and loss function are included in the search space, preventing invalid
@@ -1515,21 +1364,16 @@ class HPOManager:
         _ensure_model_plugins_discovered()
         registry = ModelRegistry.get_instance()
 
+        # An ensemble tunes what any of its members accepts
+        is_ensemble = str(model_name).lower() == "ensemble"
         # Check if model exists in registry
-        if not registry.has_model(model_name):
-            # Architecturally-valid factory keywords ('ensemble', 'custom') are NOT
-            # registered as registry entries — they are dispatched as special tokens
-            # by ModelFactory.create_model (see model_factory.py: name.lower()=='ensemble'
-            # routes to _create_ensemble_model; name.lower()=='custom' routes to
-            # _create_custom_model). For these names, returning the unfiltered space is
-            # the intended behavior, and per-submodel filtering happens later at
-            # composition time. Lower the log level accordingly to avoid misleading
-            # 'not found' warnings during normal composite-model HPO.
-            if model_name.lower() in ("ensemble", "custom"):
+        if not is_ensemble and not registry.has_model(model_name):
+            # A custom architecture (deprecated) is no registry entry: its search space is
+            # used as configured
+            if model_name.lower() == "custom":
                 logger.info(
-                    f"Composite model '{model_name}' is not a registry entry "
-                    f"(handled by factory dispatch). Using unfiltered search space; "
-                    f"per-submodel parameter filtering is applied at composition time."
+                    "Custom architecture (deprecated) is not a registry entry: using the "
+                    "configured search space"
                 )
             else:
                 logger.warning(
@@ -1538,16 +1382,16 @@ class HPOManager:
                 )
             return deepcopy(search_space)
 
-        # Get model metadata
-        metadata = registry.get_metadata(model_name)
-        if metadata is None:
-            logger.warning(
-                f"No metadata found for model '{model_name}'. Using unfiltered search space."
-            )
-            return deepcopy(search_space)
-
-        # Get valid hyperparameter names from metadata
-        valid_hyperparams = set(metadata.hyperparameters.keys())
+        if is_ensemble:
+            valid_hyperparams = set(ensemble_parameters(base_hyperparameters or {}))
+        else:
+            metadata = registry.get_metadata(model_name)
+            if metadata is None:
+                logger.warning(
+                    f"No metadata found for model '{model_name}'. Using unfiltered search space."
+                )
+                return deepcopy(search_space)
+            valid_hyperparams = set(metadata.hyperparameters.keys())
 
         # Get valid loss parameters (M4 fix: filter loss params too)
         valid_loss_params = set()
@@ -1873,14 +1717,8 @@ class HPOManager:
         # =================================================================
         # 1. SPLIT DATA
         # =================================================================
-        data_split_config = training_config.get("data_split", {})
-        train_data, val_data, test_data = DataSplitter.random_split(
-            dataset=dataset,
-            train_ratio=data_split_config.get("train_ratio", 0.8),
-            val_ratio=data_split_config.get("val_ratio", 0.1),
-            test_ratio=data_split_config.get("test_ratio", 0.1),
-            random_seed=data_split_config.get("random_seed", 42),
-        )
+        split = split_dataset(dataset, training_config.get("data_split"))
+        train_data, val_data, test_data = split.train, split.val, split.test
         logger.info(
             f"Data split: train={len(train_data)}, val={len(val_data)}, test={len(test_data)}"
         )
@@ -2506,6 +2344,8 @@ def _run_cross_validation(
     discretize_config: dict[str, Any] | None = None,
     target_selection_config: TargetSelectionConfig | None = None,
     *,
+    data_split: dict[str, Any] | None = None,
+    folds: list | None = None,
     trial: Any | None = None,
     models_config: dict[str, Any] | None = None,
     metrics: Sequence[str] | None = None,
@@ -2514,12 +2354,14 @@ def _run_cross_validation(
     """
     Run k-fold cross-validation for a trial.
 
-    Uses DataSplitter.k_fold_split() from data_splitting.py to create
-    folds and trains a fresh model on each fold.
+    The folds are ``data_splitting.cross_validation_folds``: the configured split's
+    development part (train + validation), folded as ``data_split.method`` says (random,
+    scaffold groups, stratified, forward in time), so the test part never informs which trial
+    wins. Each fold trains a fresh model.
 
     P1-7 (F20): with ``trial`` given, each fold's score is reported at ``step=fold_idx`` and a pruning
     decision is taken between folds (``optuna.TrialPruned`` stops the remaining folds). Folds are
-    deterministic (``random_seed=42``), so step k compares fold k across trials. Callers must not pass an
+    deterministic (``data_split.random_seed``), so step k compares fold k across trials. Callers must not pass an
     epoch-level pruning callback in ``callbacks``: every fold would reuse the same epoch steps.
 
     P3-2b: with ``instance_pruning`` (``WilcoxonPruner``) the folds are the pruner's instances, as its
@@ -2545,6 +2387,8 @@ def _run_cross_validation(
         task_type: Task type string
         discretize_config: Optional config for DiscretizeTargets transform
         target_selection_config: Optional target selection config for node/edge tasks
+        folds: The study's folds, computed once before the first trial (``_study_partition``);
+            None computes them from ``data_split``
         trial: HPO trial for fold-level reporting and pruning (None: plain CV, no reporting); it
             reports ``metric``
         metrics: Several metrics, each aggregated over the folds (P3-1); then a tuple is returned in
@@ -2572,12 +2416,12 @@ def _run_cross_validation(
             details="Cannot run CV without Trainer class",
         )
 
-    # Get folds from DataSplitter
-    folds = DataSplitter.k_fold_split(
-        dataset=dataset,
-        n_splits=n_folds,
-        random_seed=42,
-    )
+    # The study's folds (_study_partition), else computed here (a library call)
+    if folds is None:
+        try:
+            folds = cross_validation_folds(dataset, data_split, n_folds, task_type)
+        except DataError as error:
+            raise HPOError(f"Cross-validation folds: {error}") from error
 
     fold_metrics = []
     requested_metrics: tuple[str, ...] = tuple(metrics) if metrics is not None else ()
@@ -2608,7 +2452,7 @@ def _run_cross_validation(
         )
 
         # Get batch_size from trainer_kwargs or default
-        batch_size = trainer_kwargs.get("batch_size", 32)
+        max_epochs, batch_size = _epochs_and_batch(training_config, trainer_kwargs)
 
         # Create DataLoaders from fold subsets (PA-2: shared factory)
         from milia_pipeline.models.training.loaders import loader_options_from_config, make_loader
@@ -2642,7 +2486,6 @@ def _run_cross_validation(
         )
 
         # Get max_epochs from trainer_kwargs
-        max_epochs = trainer_kwargs.get("max_epochs", 100)
 
         # Create trainer with all required components
         trainer = Trainer(

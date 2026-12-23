@@ -32,7 +32,7 @@ def test_messages_name_the_removal_and_the_migration():
     assert REMOVAL_VERSION == "2.0.0"
     assert "removed in MILIA 2.0.0" in CUSTOM_ARCHITECTURE_DEPRECATION
     assert "model plugin" in CUSTOM_ARCHITECTURE_DEPRECATION
-    assert "'single' and 'ensemble'" in CUSTOM_ARCHITECTURE_DEPRECATION
+    assert "select it by name, alone or as an ensemble member" in CUSTOM_ARCHITECTURE_DEPRECATION
     assert "has no effect" in BUILDER_TYPE_DEPRECATION
 
 

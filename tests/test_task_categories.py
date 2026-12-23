@@ -9,8 +9,6 @@ link prediction while ``is_loss_compatible_with_task`` refused it.
 
 from __future__ import annotations
 
-import logging
-
 import pytest
 import torch
 from torch import nn
@@ -40,24 +38,28 @@ def test_label_and_regression_tasks_partition_the_task_types():
 
 @pytest.mark.parametrize("task", TASKS)
 @pytest.mark.parametrize("loss", LOSSES)
-def test_the_selected_loss_is_the_configured_one_exactly_when_it_is_compatible(task, loss):
-    selected = LossRegistry.get_loss_for_task(task, loss)
-    configured = LossRegistry.get_loss(loss)
-    kept = type(selected) is type(configured)
-    assert kept == LossRegistry.is_loss_compatible_with_task(loss, task)
+def test_the_configured_loss_is_used_when_compatible_and_refused_otherwise(task, loss):
+    if LossRegistry.is_loss_compatible_with_task(loss, task):
+        selected = LossRegistry.get_loss_for_task(task, loss)
+        assert type(selected) is type(LossRegistry.get_loss(loss))
+    else:
+        with pytest.raises(ValueError, match=f"loss '{loss}' is a"):
+            LossRegistry.get_loss_for_task(task, loss)
 
 
 @pytest.mark.parametrize("loss", sorted(LossRegistry._regression_losses))
-def test_link_prediction_never_trains_with_a_regression_loss(loss, caplog):
-    with caplog.at_level(logging.WARNING):
-        selected = LossRegistry.get_loss_for_task("link_prediction", loss)
-    assert isinstance(selected, nn.BCEWithLogitsLoss)
-    assert "is classification but loss" in caplog.text
+def test_link_prediction_never_trains_with_a_regression_loss(loss):
+    with pytest.raises(ValueError, match="is a regression loss, but task 'link_prediction'"):
+        LossRegistry.get_loss_for_task("link_prediction", loss)
 
 
 def test_the_shipped_configuration_trains_link_prediction_with_binary_cross_entropy():
-    # configs/models.yaml: training.loss.name "mse"
-    selected = LossRegistry.get_loss_for_task("link_prediction", "mse")
+    from milia_pipeline.config.config_loader import load_config
+
+    # configs/models.yaml: training.loss.name null, the task's default
+    name = load_config("configs")["models"]["training"]["loss"]["name"]
+    assert name is None
+    selected = LossRegistry.get_loss_for_task("link_prediction", name)
     logits, labels = torch.tensor([3.0, -3.0]), torch.tensor([1.0, 0.0])
     assert isinstance(selected, nn.BCEWithLogitsLoss)
     assert float(selected(logits, labels)) < float(selected(-logits, labels))

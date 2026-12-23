@@ -278,7 +278,8 @@ def test_legacy_key_is_mapped_and_warns_against_the_manifest_file(legacy, check)
 
 
 def test_legacy_hyperparameter_forms_load_with_a_warning():
-    """A legacy bare value becomes ``{default: value}``; an unknown type is kept, with a warning."""
+    """A legacy bare value becomes ``{default: value}``; an unknown type is ignored, with a
+    warning (the model's own annotation or documented type then applies)."""
     legacy = _legacy_manifest(
         models=[_model(hyperparameters={"hidden": 64, "depth": {"type": "int"}})]
     )
@@ -288,10 +289,11 @@ def test_legacy_hyperparameter_forms_load_with_a_warning():
 
     assert manifest.models[0].hyperparameters == {
         "hidden": {"default": 64},
-        "depth": {"type": "int"},
+        "depth": {},
     }
     messages = " ".join(str(w.message) for w in record)
-    assert "bare value is read as {default: 64}" in messages and "unknown type 'int'" in messages
+    assert "bare value is read as {default: 64}" in messages
+    assert "unknown type 'int'" in messages and "ignored" in messages
 
 
 def test_legacy_manifest_without_class_keys_is_rejected():

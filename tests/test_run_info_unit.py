@@ -178,6 +178,10 @@ def test_milia_training_records_run_info(tmp_path):
     best = load_checkpoint_file(tmp_path / "checkpoints" / "best.pt", map_location="cpu")
     recorded = best["run_info"]
     assert recorded["targets"] == {"names": ["Etot", "gap"], "count": 2, "classes": None}
-    assert recorded["data_split"] == split and recorded["config_sha256"] == config_sha256(config)
+    # the split as configured, completed with its defaults and its resolved method (DFT's
+    # recommendation when the method is null)
+    assert {key: recorded["data_split"][key] for key in split} == split
+    assert recorded["data_split"]["method"] == "random"
+    assert recorded["config_sha256"] == config_sha256(config)
     assert len(recorded["input_example"]) == 5 and "test_metrics" in best
     assert recorded["dataset"]["type"] == "DFT" and recorded["task_type"] == "graph_regression"

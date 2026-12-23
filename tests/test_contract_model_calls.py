@@ -169,7 +169,8 @@ def _strategies() -> list[str]:
 
 
 def _member_sets(registry) -> dict[str, tuple[str, ...]]:
-    shipped = yaml.safe_load(_SHIPPED_MODELS.read_text(encoding="utf-8"))["models"]["ensemble"]
+    models = yaml.safe_load(_SHIPPED_MODELS.read_text(encoding="utf-8"))["models"]
+    shipped = models["ensembles"][models["selection"]["model_name"]]
     members = tuple(m["name"] for m in shipped["models"])
     edge_required = sorted(
         name

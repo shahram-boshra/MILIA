@@ -399,14 +399,13 @@ class MetricsRegistry:
         """
         Get metrics with task-aware automatic selection.
 
-        DYNAMIC: Validates config metrics against task type, falls back to defaults
-        PRODUCTION-READY: Logs warnings on incompatibility, never fails silently
-        FUTURE-PROOF: A task's default metrics come from its specification (models/task_spec.py)
+        A task's default metrics come from its specification (models/task_spec.py).
 
         Metric Selection Strategy:
-        1. If metric_names provided and ALL compatible with task → use them
-        2. If metric_names provided but ANY incompatible → warn and use defaults
-        3. If metric_names is None/empty → auto-select based on task_type
+        1. If metric_names is None/empty → the task's default metrics
+        2. If metric_names provided and ALL compatible with task → use them
+        3. If ANY is incompatible → refused (ValueError): the configuration says what it
+           reports
 
         Args:
             task_type: Task type string (e.g., 'graph_regression', 'graph_classification')
@@ -423,12 +422,14 @@ class MetricsRegistry:
             >>> metrics = MetricsRegistry.get_metrics_for_task('graph_regression')
             >>> # Returns {'mae': MAE(), 'mse': MSE(), 'rmse': RMSE(), 'r2': R2Score()}
 
-            >>> # Config metrics incompatible with task → fallback with warning
-            >>> metrics = MetricsRegistry.get_metrics_for_task(
-            ...     'graph_regression',
-            ...     metric_names=['accuracy', 'f1']  # WRONG for regression!
+            >>> # Config metrics incompatible with task → refused
+            >>> MetricsRegistry.get_metrics_for_task(
+            ...     'graph_regression', metric_names=['accuracy', 'f1']
             ... )
-            >>> # Warning logged, returns default regression metrics
+            >>> # ValueError: metrics ['accuracy', 'f1'] are classification metrics ...
+
+        Raises:
+            ValueError: An unknown task, or a metric incompatible with the task.
         """
         params = params or {}
 
@@ -442,32 +443,14 @@ class MetricsRegistry:
 
         # Determine which metrics to use
         if metric_names:
-            # Validate ALL config metrics against task type
-            incompatible = []
-            compatible = []
-
-            for name in metric_names:
-                name_lower = name.lower()
-                if cls.is_metric_compatible_with_task(name_lower, task_type):
-                    compatible.append(name_lower)
-                else:
-                    incompatible.append(name_lower)
-
-            if incompatible:
-                # MISMATCH DETECTED: Log warning and fall back to defaults
-                logger.warning(
-                    f"Config metrics {incompatible} incompatible with task '{task_type}'. "
-                    f"Falling back to default metrics: {default_metrics}. "
-                    f"Compatible metrics in config: {compatible if compatible else 'none'}"
-                )
-                final_metrics = default_metrics
-            else:
-                # All config metrics are compatible
-                final_metrics = compatible
+            reason = cls.incompatibility(metric_names, task_type)
+            if reason is not None:
+                raise ValueError(reason)
+            final_metrics = [name.lower() for name in metric_names]
         else:
-            # No metrics specified → auto-select based on task type
+            # No metrics specified → the task's defaults
             final_metrics = default_metrics
-            logger.info(f"Auto-selected metrics for task '{task_type}': {final_metrics}")
+            logger.info(f"Metrics {final_metrics}: the defaults of task '{task_type}'")
 
         # Build metric params (add task and num_classes for classification metrics)
         # CRITICAL FIX: TorchMetrics v1.0+ requires 'task' parameter for classification metrics
@@ -525,6 +508,21 @@ class MetricsRegistry:
             List of default metric names for the task type
         """
         return list(task_spec(task_type).default_metrics)
+
+    @classmethod
+    def incompatibility(cls, metric_names: list[str], task_type: str) -> str | None:
+        """Why metrics ``metric_names`` cannot evaluate task ``task_type``, or None."""
+        incompatible = [
+            name for name in metric_names if not cls.is_metric_compatible_with_task(name, task_type)
+        ]
+        if not incompatible:
+            return None
+        kind = "regression" if task_spec(task_type).has_labels else "classification"
+        return (
+            f"metrics {incompatible} are {kind} metrics and cannot evaluate task "
+            f"'{task_type}': name metrics of the task (its defaults are "
+            f"{list(task_spec(task_type).default_metrics)}) or set metrics to null"
+        )
 
     @classmethod
     def is_metric_compatible_with_task(cls, metric_name: str, task_type: str) -> bool:

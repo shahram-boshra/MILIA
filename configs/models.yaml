@@ -14,17 +14,13 @@ models:
   # ───────────────────────────────────────────────────────────
 
   selection:
-    # Mode determines how model is created
-
-    mode: "ensemble"                         # "single" or "ensemble" ("custom" is deprecated,
-                                             # removed in 2.0.0: write a model plugin instead)
-
     task_type: "graph_regression"         # node_regression, node_classification,
                                           # graph_regression, graph_classification,
                                           # link_prediction, edge_regression, edge_classification
 
 
-    model_name: "ensemble"                   # Use "ensemble" when mode="ensemble" (members below)
+    model_name: "MyEnsemble"                 # A registered model (GCN, SchNet, a plugin model, ...)
+                                             # or an ensemble under models.ensembles (below)
 
     # ─────────────────────────────────────────────────────────
     # GLOBAL POOLING METHOD (For graph-level tasks)
@@ -171,15 +167,14 @@ models:
       #     indices: null                    # Use all columns
 
   # ───────────────────────────────────────────────────────────
-  # CUSTOM ARCHITECTURE (DEPRECATED - for mode="custom"; removed in MILIA 2.0.0)
+  # CUSTOM ARCHITECTURE (DEPRECATED - selected by model_name "custom"; removed in MILIA 2.0.0)
   # Migration: write the architecture as a model plugin (milia_pipeline/plugins/models/
-  # user_template) and use it by name with mode "single" or "ensemble".
+  # user_template) and select it by name, alone or as an ensemble member.
   # Define your own architecture with ANY NUMBER of layers in ANY ORDER
   # Choose from 120+ registered layer types (GCN, GAT, SAGE, etc.)
   # ───────────────────────────────────────────────────────────
 
   custom_architecture:                  # Build custom architectures layer-by-layer
-    enabled: true                       # Set to true when mode="custom"
     name: "MyCustomArchitecture"         # Optional name for the architecture
 
     in_channels: null                    # null = auto-detect from data
@@ -244,187 +239,187 @@ models:
                                         # "expansion", "uniform"
 
   # ───────────────────────────────────────────────────────────
-  # MODEL ENSEMBLE (For mode="ensemble")
+  # MODEL ENSEMBLES (selected by name: selection.model_name)
   # ───────────────────────────────────────────────────────────
+  # Each ensemble is a model built from models; a name here must not be a registered model's.
 
-  ensemble:
-    enabled: true                        # The members below
-    name: "MyEnsemble"                  # Optional name for the ensemble
+  ensembles:
+    MyEnsemble:
 
-    strategy: "parallel"                # "parallel", "sequential", "hierarchical"
+      strategy: "parallel"                # "parallel", "sequential", "hierarchical"
 
-    # Models in ensemble
-    models:
+      # Models in ensemble
+      models:
 
-      # ─────────────────────────────────────────────────────────
-      # Previous 2D Model Ensemble (GCN + GAT + GraphSAGE)
-      # uncomment to restore
-      # ─────────────────────────────────────────────────────────
+        # ─────────────────────────────────────────────────────────
+        # Previous 2D Model Ensemble (GCN + GAT + GraphSAGE)
+        # uncomment to restore
+        # ─────────────────────────────────────────────────────────
 
-      - name: "GCN"
-        hyperparameters:
-          # GCN: Graph Convolutional Network (ICLR 2017)
-          # Uses x, edge_index signature (2D graph structure)
-          {}                               # Empty - use registry defaults
-        weight: 0.4                        # Test 15: Ensemble weighted fusion
-        level: 0                           # Level 0 - parallel tier
+        - name: "GCN"
+          hyperparameters:
+            # GCN: Graph Convolutional Network (ICLR 2017)
+            # Uses x, edge_index signature (2D graph structure)
+            {}                               # Empty - use registry defaults
+          weight: 0.4                        # Test 15: Ensemble weighted fusion
+          level: 0                           # Level 0 - parallel tier
 
-      - name: "GAT"
-        hyperparameters:
-          # GAT: Graph Attention Network (ICLR 2018)
-          # Uses x, edge_index signature (2D graph structure)
-          # *** MINIMAL CONFIG for Test ***
-          {}                               # Empty - use registry defaults
-        weight: 0.3                        # Test 15: Ensemble weighted fusion
-        level: 0                           # Level 0 - parallel tier
+        - name: "GAT"
+          hyperparameters:
+            # GAT: Graph Attention Network (ICLR 2018)
+            # Uses x, edge_index signature (2D graph structure)
+            # *** MINIMAL CONFIG for Test ***
+            {}                               # Empty - use registry defaults
+          weight: 0.3                        # Test 15: Ensemble weighted fusion
+          level: 0                           # Level 0 - parallel tier
 
-      - name: "GraphSAGE"
-        hyperparameters:
-          {}                               # Empty - use registry defaults
-        weight: 0.3                        # Test 15: Ensemble weighted fusion
-        level: 0                           # Level 0 - parallel tier
-
-
-      # ARGA and ARGVA are refused for every task: their discriminator and encoder losses oppose
-      # each other and are minimised in alternate steps with two optimizers (Pan et al., IJCAI
-      # 2018, Algorithm 1); MILIA's Trainer has one optimizer.
-
-      # ─────────────────────────────────────────────────────────
-      # Previous: GAE + VGAE Autoencoder Ensemble
-      # Uncomment to restore
-      # ─────────────────────────────────────────────────────────
-
-      # - name: "GAE"
-      #   hyperparameters:
-      #     encoder_type: "GCN"
-      #     hidden_channels: 64
-      #     num_layers: 2
-      #     out_channels: 16
-      #     dropout: 0.0
-      #   weight: 0.5
-      #   level: 0
-      #
-      # - name: "VGAE"
-      #   hyperparameters:
-      #     encoder_type: "GCN"
-      #     hidden_channels: 64
-      #     num_layers: 2
-      #     out_channels: 16
-      #     dropout: 0.0
-      #   weight: 0.5
-      #   level: 0
-
-      # ─────────────────────────────────────────────────────────
-      # Previous: Mixed Ensemble (GCN + SchNet)
-      # Uncomment to restore
-      # ─────────────────────────────────────────────────────────
-
-      # - name: "GCN"
-      #   hyperparameters:
-      #     # GCN: Graph Convolutional Network (ICLR 2017)
-      #     # Uses x, edge_index, batch signature (2D graph structure)
-      #     # Should NOT trigger 3D validation
-      #     hidden_channels: 32            # Reduced for limited resources
-      #     num_layers: 2                  # Minimal layers
-      #   weight: 0.5                      # Equal weight in mean fusion
-      #   level: 0                         # Level 0 - parallel tier
-      #
-      # - name: "SchNet"
-      #   hyperparameters:
-      #     # SchNet: Continuous-filter CNN for quantum interactions (NIPS 2017)
-      #     # Uses z, pos, batch signature (3D molecular graphs)
-      #     # SHOULD trigger 3D validation from Fix 25
-      #     hidden_channels: 32            # Reduced for limited resources
-      #     num_filters: 32                # Reduced from 128
-      #     num_interactions: 2            # Reduced from 6
-      #     cutoff: 5.0                    # MILIA default
-      #   weight: 0.5                      # Equal weight in mean fusion
-      #   level: 0                         # Level 0 - parallel tier
-
-      # ─────────────────────────────────────────────────────────
-      # Previous configs
-      # uncomment to restore
-      # ─────────────────────────────────────────────────────────
-
-      # - name: "SchNet"
-      #   hyperparameters:
-      #     hidden_channels: 32
-      #     num_filters: 32
-      #     num_interactions: 2
-      #     num_gaussians: 25
-      #     cutoff: 5.0
-      #     max_num_neighbors: 16
-      #   weight: 0.5
-      #   level: 0
-      #
-      # - name: "DimeNetPlusPlus"
-      #   hyperparameters:
-      #     hidden_channels: 32
-      #     out_channels: 1
-      #     num_blocks: 2
-      #     int_emb_size: 32
-      #     basis_emb_size: 4
-      #     out_emb_channels: 64
-      #     num_spherical: 3
-      #     num_radial: 3
-      #     cutoff: 5.0
-      #     max_num_neighbors: 16
-      #   weight: 0.5
-      #   level: 0
+        - name: "GraphSAGE"
+          hyperparameters:
+            {}                               # Empty - use registry defaults
+          weight: 0.3                        # Test 15: Ensemble weighted fusion
+          level: 0                           # Level 0 - parallel tier
 
 
+        # ARGA and ARGVA are refused for every task: their discriminator and encoder losses oppose
+        # each other and are minimised in alternate steps with two optimizers (Pan et al., IJCAI
+        # 2018, Algorithm 1); MILIA's Trainer has one optimizer.
+
+        # ─────────────────────────────────────────────────────────
+        # Previous: GAE + VGAE Autoencoder Ensemble
+        # Uncomment to restore
+        # ─────────────────────────────────────────────────────────
+
+        # - name: "GAE"
+        #   hyperparameters:
+        #     encoder_type: "GCN"
+        #     hidden_channels: 64
+        #     num_layers: 2
+        #     out_channels: 16
+        #     dropout: 0.0
+        #   weight: 0.5
+        #   level: 0
+        #
+        # - name: "VGAE"
+        #   hyperparameters:
+        #     encoder_type: "GCN"
+        #     hidden_channels: 64
+        #     num_layers: 2
+        #     out_channels: 16
+        #     dropout: 0.0
+        #   weight: 0.5
+        #   level: 0
+
+        # ─────────────────────────────────────────────────────────
+        # Previous: Mixed Ensemble (GCN + SchNet)
+        # Uncomment to restore
+        # ─────────────────────────────────────────────────────────
+
+        # - name: "GCN"
+        #   hyperparameters:
+        #     # GCN: Graph Convolutional Network (ICLR 2017)
+        #     # Uses x, edge_index, batch signature (2D graph structure)
+        #     # Should NOT trigger 3D validation
+        #     hidden_channels: 32            # Reduced for limited resources
+        #     num_layers: 2                  # Minimal layers
+        #   weight: 0.5                      # Equal weight in mean fusion
+        #   level: 0                         # Level 0 - parallel tier
+        #
+        # - name: "SchNet"
+        #   hyperparameters:
+        #     # SchNet: Continuous-filter CNN for quantum interactions (NIPS 2017)
+        #     # Uses z, pos, batch signature (3D molecular graphs)
+        #     # SHOULD trigger 3D validation from Fix 25
+        #     hidden_channels: 32            # Reduced for limited resources
+        #     num_filters: 32                # Reduced from 128
+        #     num_interactions: 2            # Reduced from 6
+        #     cutoff: 5.0                    # MILIA default
+        #   weight: 0.5                      # Equal weight in mean fusion
+        #   level: 0                         # Level 0 - parallel tier
+
+        # ─────────────────────────────────────────────────────────
+        # Previous configs
+        # uncomment to restore
+        # ─────────────────────────────────────────────────────────
+
+        # - name: "SchNet"
+        #   hyperparameters:
+        #     hidden_channels: 32
+        #     num_filters: 32
+        #     num_interactions: 2
+        #     num_gaussians: 25
+        #     cutoff: 5.0
+        #     max_num_neighbors: 16
+        #   weight: 0.5
+        #   level: 0
+        #
+        # - name: "DimeNetPlusPlus"
+        #   hyperparameters:
+        #     hidden_channels: 32
+        #     out_channels: 1
+        #     num_blocks: 2
+        #     int_emb_size: 32
+        #     basis_emb_size: 4
+        #     out_emb_channels: 64
+        #     num_spherical: 3
+        #     num_radial: 3
+        #     cutoff: 5.0
+        #     max_num_neighbors: 16
+        #   weight: 0.5
+        #   level: 0
 
 
-      # ─────────────────────────────────────────────────────────
-      # Previous 2D GNN Models
-      # Uncomment to restore default ensemble configuration
-      # ─────────────────────────────────────────────────────────
 
-      # - name: "GCN"
-      #   hyperparameters:
-      #     hidden_channels: 64
-      #     num_layers: 3
-      #     dropout: 0.5
-      #     add_self_loops: true
-      #   weight: 0.25                    # Weight in ensemble (for weighted fusion)
-      #   level: 0                        # Level 0 - first tier
 
-      # - name: "GAT"
-      #   hyperparameters:
-      #     hidden_channels: 64
-      #     num_layers: 3
-      #     heads: 4
-      #     dropout: 0.5
-      #     add_self_loops: true
-      #   weight: 0.25
-      #   level: 0                        # Level 0 - first tier
+        # ─────────────────────────────────────────────────────────
+        # Previous 2D GNN Models
+        # Uncomment to restore default ensemble configuration
+        # ─────────────────────────────────────────────────────────
 
-      # - name: "GIN"
-      #   hyperparameters:
-      #     hidden_channels: 64
-      #     num_layers: 3
-      #     dropout: 0.5
-      #     eps: 0.0           # Optional: Initial epsilon value (default: 0.0)
-      #     train_eps: false   # Optional: Make epsilon trainable (default: false)
-      #   weight: 0.25
-      #   level: 0
+        # - name: "GCN"
+        #   hyperparameters:
+        #     hidden_channels: 64
+        #     num_layers: 3
+        #     dropout: 0.5
+        #     add_self_loops: true
+        #   weight: 0.25                    # Weight in ensemble (for weighted fusion)
+        #   level: 0                        # Level 0 - first tier
 
-    # Fusion configuration
-    fusion:
+        # - name: "GAT"
+        #   hyperparameters:
+        #     hidden_channels: 64
+        #     num_layers: 3
+        #     heads: 4
+        #     dropout: 0.5
+        #     add_self_loops: true
+        #   weight: 0.25
+        #   level: 0                        # Level 0 - first tier
 
-      method: "weighted"                     # Test 15: "weighted" fusion for parallel ensemble
+        # - name: "GIN"
+        #   hyperparameters:
+        #     hidden_channels: 64
+        #     num_layers: 3
+        #     dropout: 0.5
+        #     eps: 0.0           # Optional: Initial epsilon value (default: 0.0)
+        #     train_eps: false   # Optional: Make epsilon trainable (default: false)
+        #   weight: 0.25
+        #   level: 0
 
-      # Optional fusion layer (for attention/learnable fusion)
-      fusion_layer:
-        enabled: false                  # Disabled for mean fusion
-        type: "Linear"                  # Layer type
-        params:
-          hidden_dim: 32
+      # Fusion configuration
+      fusion:
 
-    # Validation settings
-    validation:
-      check_compatibility: true         # Ensure all models compatible
-      check_output_dims: true           # Verify output dimensions match
+        method: "weighted"                     # Test 15: "weighted" fusion for parallel ensemble
+
+        # Optional fusion layer (for attention/learnable fusion)
+        fusion_layer:
+          enabled: false                  # Disabled for mean fusion
+          type: "Linear"                  # Layer type
+          params:
+            hidden_dim: 32
+
+      # Validation settings
+      validation:
+        check_compatibility: true         # Ensure all models compatible
+        check_output_dims: true           # Verify output dimensions match
 
   # ───────────────────────────────────────────────────────────
   # CORE CONFIGURATION (Always Active - UNCHANGED)
@@ -521,14 +516,24 @@ models:
     epochs: 3                            # LOW RESOURCE (--epochs overrides)
     batch_size: 8                        # LOW RESOURCE (--batch-size overrides)
     # Learning rate and weight decay: optimizer.params below (--learning-rate overrides lr)
-    # Data Splitting
+    # Data Splitting (training and every HPO trial; a trial never sees the test part)
     data_split:
-      method: "random"                   # random, stratified, temporal, scaffold
+      method: null                       # null: the dataset's recommended split; random,
+                                         # stratified (class labels in y), temporal (a time
+                                         # field), scaffold (a SMILES or InChI per molecule).
+                                         # A method the data cannot serve is refused.
       train_ratio: 0.8
       val_ratio: 0.1
       test_ratio: 0.1
-      random_seed: 42
-      shuffle: true
+      random_seed: 42                    # random shuffle and scaffold's balanced allocation
+      shuffle: true                      # random only
+      scaffold:
+        identifiers: ["smiles", "inchi"] # read in order: the first non-empty one
+        include_chirality: false
+        allocation: "largest_first"      # largest_first: rarest scaffolds in test
+                                         # (MoleculeNet/OGB); balanced: Chemprop's, seeded
+      temporal:
+        time_field: "time"
 
     # Regression targets: standardized per target with the mean and std of the training split (fit
     # on the training split only) for the loss and val_loss, so every target weighs alike in early
@@ -538,8 +543,10 @@ models:
 
     # Loss Function
     loss:
-      name: "mse"                        # Regression: mse, mae, huber, smooth_l1
-                                         # Classification: cross_entropy, bce, focal
+      name: null                         # null: the task's default (regression mse,
+                                         # classification cross_entropy). Regression: mse, mae,
+                                         # huber, smooth_l1; classification: cross_entropy, bce,
+                                         # focal. A loss the task cannot use is refused.
       params: {}                         # Loss-specific parameters
       # Per-molecule weights from each label's uncertainty (datasets with one: DMC's std, Ha).
       # Molecule i weighs 1/(σᵢ² + additional_variance) in the training loss, each batch a
@@ -619,17 +626,10 @@ models:
 
   # Evaluation
   evaluation:
-    metrics:
-      # Regression metrics
-      - "mse"
-      - "mae"
-      - "r2"
-      # Classification metrics (if applicable)
-      # - "accuracy"
-      # - "precision"
-      # - "recall"
-      # - "f1"
-      # - "auroc"
+    # null: the task's default metrics. A list names them: regression mse, mae, rmse, r2;
+    # classification accuracy, precision, recall, f1, auroc. A metric the task cannot use is
+    # refused.
+    metrics: null
 
     # Test set evaluation
     test_after_training: true
@@ -971,7 +971,9 @@ models:
     # =========================================================================
     # Optional k-fold CV for more robust evaluation
 
-    cv_folds: 0                       # 0 = no CV, >0 = k-fold CV
+    cv_folds: 0                       # 0 = no CV, >0 = k-fold CV of data_split's train +
+                                      # validation part, folded by its method (the test part
+                                      # never informs a trial)
     cv_metric_aggregation: "mean"     # mean, median, min, max
 
   # ───────────────────────────────────────────────────────────

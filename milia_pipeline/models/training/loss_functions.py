@@ -419,86 +419,63 @@ class LossRegistry:
         cls, task_type: str, name: str | None = None, params: dict[str, Any] | None = None
     ) -> nn.Module:
         """
-        Get loss function with task-aware automatic selection.
+        Get the loss function of a task: the named one, or the task's default.
 
-        DYNAMIC: Automatically selects appropriate loss based on task_type when
-                 name is not provided or is incompatible with the task type.
-        PRODUCTION-READY: Handles all task types with appropriate loss functions,
-                          provides clear logging for transparency, prevents dtype
-                          mismatch errors between loss functions and targets.
-        FUTURE-PROOF: A task's default loss comes from its specification
-                      (``models/task_spec.py``); loss families from the
-                      _classification_losses/_regression_losses class attributes.
+        The default comes from the task's specification (``models/task_spec.py``); loss families
+        from the _classification_losses/_regression_losses class attributes.
 
         Loss Selection Strategy:
-        1. If name is provided and compatible with task → use it
-        2. If name is provided but incompatible → override with warning
-        3. If name is None → auto-select based on task_type
-
-        This prevents the common dtype mismatch errors:
-        - "Found dtype Long but expected Float" (regression loss with classification targets)
-        - "Expected Long but got Float" (classification loss with regression targets)
+        1. If name is None → the task's default loss
+        2. If name is compatible with the task → use it
+        3. If name is incompatible → refused (a regression loss cannot fit class labels, a
+           classification loss cannot fit values): the configuration says what it trains with
 
         Args:
             task_type: Task type string (e.g., 'graph_classification', 'graph_regression')
-            name: Optional loss function name. If None, auto-selects based on task_type.
+            name: Optional loss function name. If None, the task's default.
             params: Optional dictionary of parameters to pass to loss constructor.
 
         Returns:
             Instantiated loss function appropriate for the task type
 
+        Raises:
+            ValueError: An unknown task or loss, or a loss incompatible with the task.
+
         Example:
-            >>> # Auto-select for classification task
             >>> loss_fn = LossRegistry.get_loss_for_task('graph_classification')
             >>> # Returns CrossEntropyLoss
-
-            >>> # Override with compatible loss
             >>> loss_fn = LossRegistry.get_loss_for_task('graph_classification', 'nll')
             >>> # Returns NLLLoss (compatible with classification)
-
-            >>> # Incompatible loss gets overridden with warning
-            >>> loss_fn = LossRegistry.get_loss_for_task('graph_classification', 'mse')
-            >>> # Warning logged, returns CrossEntropyLoss (auto-corrected)
+            >>> LossRegistry.get_loss_for_task('graph_classification', 'mse')
+            >>> # ValueError: loss 'mse' is a regression loss ...
         """
-        name_lower = name.lower() if name else ""
-
-        # The task's specification (models/task_spec.py): its kind and default loss, as the
-        # metrics, the Trainer and HPO read them; an unknown task type is refused
         spec = task_spec(task_type)
-        is_classification = spec.has_labels
-        is_regression = spec.is_regression
+        if not name:
+            logger.info(f"Loss '{spec.default_loss}': the default of task '{task_type}'")
+            return cls.get_loss(spec.default_loss, params)
+        reason = cls.incompatibility(name, task_type)
+        if reason is not None:
+            raise ValueError(reason)
+        return cls.get_loss(name.lower(), params)
 
-        final_loss_name = None
-
-        if name_lower:
-            # User specified a loss - check compatibility
-            if is_classification and name_lower in cls._regression_losses:
-                # INCOMPATIBLE: regression loss for a task whose targets are class labels
-                default = spec.default_loss
-                logger.warning(
-                    f"Task '{task_type}' is classification but loss '{name}' is for regression. "
-                    f"Its targets are class labels, not values, so '{name}' cannot fit them. "
-                    f"Auto-selecting '{default}'."
-                )
-                final_loss_name = default
-            elif is_regression and name_lower in cls._classification_losses:
-                # INCOMPATIBLE: classification loss for regression task
-                default = spec.default_loss
-                logger.warning(
-                    f"Task '{task_type}' is regression but loss '{name}' is for classification. "
-                    f"Regression targets are Float but '{name}' expects Long class indices. "
-                    f"Auto-selecting '{default}' to prevent dtype mismatch error."
-                )
-                final_loss_name = default
-            else:
-                # Compatible - use user's choice
-                final_loss_name = name_lower
-        else:
-            # No loss specified - auto-select based on task type
-            final_loss_name = spec.default_loss
-            logger.info(f"Auto-selected loss '{final_loss_name}' for task type '{task_type}'")
-
-        return cls.get_loss(final_loss_name, params)
+    @classmethod
+    def incompatibility(cls, loss_name: str, task_type: str) -> str | None:
+        """Why loss ``loss_name`` cannot train task ``task_type``, or None."""
+        name_lower = loss_name.lower()
+        spec = task_spec(task_type)
+        if spec.has_labels and name_lower in cls._regression_losses:
+            return (
+                f"loss '{loss_name}' is a regression loss, but task '{task_type}' has class "
+                f"labels: use a classification loss (its default is '{spec.default_loss}') or "
+                "set loss.name to null"
+            )
+        if spec.is_regression and name_lower in cls._classification_losses:
+            return (
+                f"loss '{loss_name}' is a classification loss, but task '{task_type}' is "
+                f"regression: use a regression loss (its default is '{spec.default_loss}') or "
+                "set loss.name to null"
+            )
+        return None
 
     @classmethod
     def get_default_loss_for_task(cls, task_type: str) -> str:
@@ -537,14 +514,7 @@ class LossRegistry:
             >>> LossRegistry.is_loss_compatible_with_task('mse', 'graph_classification')
             False
         """
-        name_lower = loss_name.lower() if loss_name else ""
-        spec = task_spec(task_type)
-        is_classification = spec.has_labels
-        is_regression = spec.is_regression
-
-        if is_classification and name_lower in cls._regression_losses:
-            return False
-        return not (is_regression and name_lower in cls._classification_losses)
+        return cls.incompatibility(loss_name or "", task_type) is None
 
 
 # =============================================================================
@@ -567,12 +537,8 @@ def get_loss_for_task(
     task_type: str, name: str | None = None, params: dict[str, Any] | None = None
 ) -> nn.Module:
     """
-    Convenience function to get task-aware loss function.
-
-    DYNAMIC: Automatically selects appropriate loss based on task_type when
-             name is not provided or is incompatible with the task type.
-    PRODUCTION-READY: Handles all task types, prevents dtype mismatch errors.
-    FUTURE-PROOF: Extensible via LossRegistry class attributes.
+    Convenience function to get task-aware loss function: the named one, or the task's default
+    when name is None; a loss incompatible with the task is refused (ValueError).
 
     Example:
         >>> from milia_pipeline.models import get_loss_for_task

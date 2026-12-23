@@ -93,7 +93,8 @@ def _build(name: str, readout: str, **extra):
 def _ensemble_config(strategy: str = "parallel") -> dict:
     from milia_pipeline.config.config_loader import load_config
 
-    ensemble = copy.deepcopy(load_config("configs")["models"]["ensemble"])
+    models = load_config("configs")["models"]
+    ensemble = copy.deepcopy(models["ensembles"][models["selection"]["model_name"]])
     for member in ensemble["models"]:
         member.setdefault("hyperparameters", {}).update(in_channels=FEATURES)
     ensemble["strategy"] = strategy
@@ -293,11 +294,10 @@ def test_hpo_refuses_an_unknown_readout_before_any_trial():
 
 def test_hpo_no_longer_hoists_the_readout_into_ensembles_itself():
     """The readout is applied once for every model (with_readout), not by the ensemble builder."""
-    from milia_pipeline.models.hpo.hpo_manager import HPOManager
+    from milia_pipeline.models.selection import tuned_hyperparameters
 
-    manager = HPOManager.__new__(HPOManager)
-    built = manager._build_composite_hyperparameters(
-        "ensemble", {}, {"selection": {"pooling_method": "add"}, "ensemble": _ensemble_config()}
+    built = tuned_hyperparameters(
+        "ensemble", {"ensemble_config": _ensemble_config()}, {}, lambda _member: frozenset()
     )
     assert "pooling_method" not in built["ensemble_config"]
     assert with_readout("ensemble", built, "add")["ensemble_config"]["pooling_method"] == "add"

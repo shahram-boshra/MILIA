@@ -235,22 +235,15 @@ class TestLossRegistryContract:
                 f"Default loss '{default}' for task '{task}' is not registered"
             )
 
-    def test_incompatible_loss_overridden_for_classification(self):
-        """Regression loss for classification task is auto-corrected."""
-        loss_fn = LossRegistry.get_loss_for_task("graph_classification", "mse")
-        # Must NOT be MSELoss — should be overridden to CrossEntropyLoss
-        assert not isinstance(loss_fn, nn.MSELoss), (
-            "MSE should be overridden for classification tasks"
-        )
-        assert isinstance(loss_fn, nn.Module)
+    def test_incompatible_loss_refused_for_classification(self):
+        """A regression loss for a classification task is refused, not replaced."""
+        with pytest.raises(ValueError, match="'mse' is a regression loss"):
+            LossRegistry.get_loss_for_task("graph_classification", "mse")
 
-    def test_incompatible_loss_overridden_for_regression(self):
-        """Classification loss for regression task is auto-corrected."""
-        loss_fn = LossRegistry.get_loss_for_task("graph_regression", "cross_entropy")
-        assert not isinstance(loss_fn, nn.CrossEntropyLoss), (
-            "CrossEntropy should be overridden for regression tasks"
-        )
-        assert isinstance(loss_fn, nn.Module)
+    def test_incompatible_loss_refused_for_regression(self):
+        """A classification loss for a regression task is refused, not replaced."""
+        with pytest.raises(ValueError, match="'cross_entropy' is a classification loss"):
+            LossRegistry.get_loss_for_task("graph_regression", "cross_entropy")
 
     # ----- 1g. Compatibility check contract -----
 

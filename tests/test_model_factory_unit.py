@@ -382,19 +382,37 @@ class TestModelValidatorTypeValidation:
             model_validator.validate_hyperparameters(hparams, schema)
         assert "invalid type" in str(exc_info.value).lower()
 
-    def test_module_type_always_passes(self, model_validator):
-        """Test module type validation always passes."""
+    def test_module_type_accepts_only_modules(self, model_validator):
+        """A module-typed parameter takes a built nn.Module, not a configured value."""
         schema = {"param": {"type": "module", "required": True}}
-        hparams = {"param": "any_value"}
-        # Module types skip validation
-        model_validator.validate_hyperparameters(hparams, schema)
+        model_validator.validate_hyperparameters({"param": torch.nn.Linear(2, 2)}, schema)
+        with pytest.raises(HyperparameterError, match="Expected module, got str"):
+            model_validator.validate_hyperparameters({"param": "any_value"}, schema)
 
-    def test_unknown_type_allows_any_value(self, model_validator):
-        """Test unknown type allows any value."""
+    def test_type_list_accepts_each_member(self, model_validator):
+        """A list type (JSON Schema form) accepts a value of any of its names, None with null."""
+        schema = {"param": {"type": ["string", "callable", "null"], "required": True}}
+        for value in ("relu", torch.relu, None):
+            model_validator.validate_hyperparameters({"param": value}, schema)
+        with pytest.raises(HyperparameterError, match="invalid type"):
+            model_validator.validate_hyperparameters({"param": 3}, schema)
+
+    def test_tensor_type(self, model_validator):
+        schema = {"param": {"type": "tensor", "required": True}}
+        model_validator.validate_hyperparameters({"param": torch.zeros(2)}, schema)
+        with pytest.raises(HyperparameterError, match="invalid type"):
+            model_validator.validate_hyperparameters({"param": [0.0, 0.0]}, schema)
+
+    def test_schema_without_type_accepts_any_value(self, model_validator):
+        """No ``type`` keyword: any value (JSON Schema), with no warning."""
+        schema = {"param": {"required": True}}
+        model_validator.validate_hyperparameters({"param": object()}, schema)
+
+    def test_unknown_type_is_a_schema_defect(self, model_validator):
+        """A type outside the vocabulary is refused, named with the parameter."""
         schema = {"param": {"type": "unknown_type", "required": True}}
-        hparams = {"param": "any_value"}
-        # Unknown types should be allowed
-        model_validator.validate_hyperparameters(hparams, schema)
+        with pytest.raises(HyperparameterError, match="Parameter 'param': unknown type"):
+            model_validator.validate_hyperparameters({"param": "any_value"}, schema)
 
 
 # =============================================================================

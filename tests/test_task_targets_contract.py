@@ -104,7 +104,11 @@ def _train(tmp_path: Path, task: str, indices: list[int] | None, mode: str = "si
     config = copy.deepcopy(load_config("configs"))
     config["global_paths"]["working_root_dir"] = str(tmp_path)
     models = config["models"]
-    models["selection"].update(mode=mode, model_name="GCN", task_type=task)
+    # A single model, or the shipped ensemble (selected by its name, models.ensembles)
+    ensemble = models["selection"]["model_name"]
+    assert ensemble in models["ensembles"]
+    selected = "GCN" if mode == "single" else ensemble
+    models["selection"].update(model_name=selected, task_type=task)
     models["selection"]["target_selection"].update(
         properties=None, indices=indices, target_source="auto"
     )

@@ -2176,6 +2176,15 @@ class TestStandardTraining(unittest.TestCase):
         self.mock_args.early_stopping = True
         self.mock_args.patience = 10
         self.mock_args.checkpoint = None
+        # the model selection flags (default None, cli_manager.py)
+        for flag in (
+            "mode",
+            "ensemble_config",
+            "ensemble_strategy",
+            "fusion_method",
+            "architecture_config",
+        ):
+            setattr(self.mock_args, flag, None)
 
         self.mock_dataset = Mock()
         self.mock_dataset.__len__ = Mock(return_value=100)
@@ -2198,7 +2207,7 @@ class TestStandardTraining(unittest.TestCase):
         self.assertTrue(callable(main._run_standard_training))
 
     @patch("milia_pipeline.models.hpo.infer_task_type")
-    @patch("main.DataSplitter")
+    @patch("milia_pipeline.models.training.data_splitting.split_dataset")
     @patch("main.get_factory")
     @patch("main.Trainer")
     @patch("main._create_callbacks")
@@ -2231,7 +2240,7 @@ class TestStandardTraining(unittest.TestCase):
         # Mock get_metrics_for_task to return empty metrics dict
         mock_get_metrics.return_value = {}
 
-        # Setup mocks - DataSplitter.random_split is a class method
+        # Setup mocks - split_dataset returns the split (DatasetSplit)
         mock_train_data = Mock()
         mock_train_data.__len__ = Mock(return_value=70)
         mock_train_data.__getitem__ = Mock(return_value=Mock())
@@ -2239,7 +2248,10 @@ class TestStandardTraining(unittest.TestCase):
         mock_val_data.__len__ = Mock(return_value=15)
         mock_test_data = Mock()
         mock_test_data.__len__ = Mock(return_value=15)
-        mock_splitter.random_split.return_value = (mock_train_data, mock_val_data, mock_test_data)
+        mock_splitter.return_value = Mock(
+            train=mock_train_data, val=mock_val_data, test=mock_test_data, method="random"
+        )
+        mock_splitter.return_value.record.return_value = {"method": "random"}
 
         # Mock prepare_data_for_task to return the data unchanged with num_classes=None
         mock_prepare_data.return_value = (mock_train_data, mock_val_data, mock_test_data, None)
@@ -2288,10 +2300,12 @@ class TestStandardTraining(unittest.TestCase):
             mock_factory.create_model_with_info.assert_called_once()
             mock_trainer.fit.assert_called_once()
 
-    @patch("main.DataSplitter")
+    @patch("milia_pipeline.models.training.data_splitting.split_dataset")
     def test_run_standard_training_split_error(self, mock_splitter):
-        """Test standard training handles split errors"""
-        mock_splitter.random_split.side_effect = Exception("Split failed")
+        """A split the data cannot serve stops standard training with its reason"""
+        from milia_pipeline.exceptions import DataError
+
+        mock_splitter.side_effect = DataError("Split failed")
 
         result = _run_standard_training(
             self.mock_args, self.mock_logger, self.mock_dataset, self.mock_config
@@ -2333,6 +2347,15 @@ class TestHPOTraining(unittest.TestCase):
         # likewise --hpo-worker (default None = not a worker; P2-3e) and --hpo-finalize (P2-3f)
         self.mock_args.hpo_worker = None
         self.mock_args.hpo_finalize = False
+        # likewise the model selection flags (default None, cli_manager.py)
+        for flag in (
+            "mode",
+            "ensemble_config",
+            "ensemble_strategy",
+            "fusion_method",
+            "architecture_config",
+        ):
+            setattr(self.mock_args, flag, None)
 
         self.mock_dataset = Mock()
         self.mock_dataset.__len__ = Mock(return_value=100)

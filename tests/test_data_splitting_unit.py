@@ -124,6 +124,7 @@ k_fold_split = _ds_module.k_fold_split
 
 # Optional dependency availability flags (using importlib.util.find_spec per Ruff F401)
 import importlib.util
+from types import SimpleNamespace
 
 _SKLEARN_AVAILABLE = importlib.util.find_spec("sklearn.model_selection") is not None
 
@@ -259,19 +260,23 @@ def temporal_dataset():
 
 @pytest.fixture
 def molecular_dataset():
-    """Create a molecular dataset with scaffolds."""
+    """100 molecules with SMILES over a few ring scaffolds and acyclic chains (and their RDKit
+    molecules as ``mol`` when RDKit is installed)."""
+    rings = ["c1ccccc1", "c1ccncc1", "C1CCCCC1", "c1ccoc1", "c1ccc2ccccc2c1"]
+    smiles = [rings[i % 5] + "C" * (i // 5 % 4 + 1) for i in range(90)]
+    smiles += ["C" * k + "O" for k in range(1, 11)]
+    try:
+        from rdkit import Chem
+    except ImportError:
+        Chem = None
 
     class MolecularDataset(Dataset):
-        def __init__(self, size=100):
-            self.size = size
-            self.data = []
-            # Create molecules with mock scaffolds
-            for _i in range(size):
-                item = Mock()
-                # Mock RDKit molecule
-                mol = Mock()
-                item.mol = mol
-                self.data.append(item)
+        def __init__(self):
+            self.data = [
+                SimpleNamespace(smiles=s, mol=Chem.MolFromSmiles(s) if Chem else None)
+                for s in smiles
+            ]
+            self.size = len(self.data)
 
         def __len__(self):
             return self.size
@@ -968,47 +973,18 @@ class TestScaffoldSplit:
             assert "rdkit" in str(exc_info.value)
 
     def test_scaffold_split_groups_by_scaffold(self, molecular_dataset):
-        """Test that molecules with same scaffold are grouped together."""
+        """Molecules with one scaffold go to one split, the largest group first."""
         if not _rdkit_available():
             pytest.skip("rdkit not installed - skipping scaffold grouping test")
 
-        # Create dataset with known scaffold groups
-        class KnownScaffoldDataset(Dataset):
-            def __init__(self):
-                self.data = []
-                # 3 scaffolds: A (40 samples), B (30 samples), C (30 samples)
-                for i in range(100):
-                    item = Mock()
-                    mol = Mock()
-                    # Assign scaffold based on index
-                    if i < 40:
-                        mol._scaffold_id = "A"
-                    elif i < 70:
-                        mol._scaffold_id = "B"
-                    else:
-                        mol._scaffold_id = "C"
-                    item.mol = mol
-                    self.data.append(item)
+        smiles = ["c1ccccc1C"] * 40 + ["c1ccncc1C"] * 30 + ["C1CCCCC1C"] * 30
+        dataset = [SimpleNamespace(smiles=s) for s in smiles]
 
-            def __len__(self):
-                return 100
+        train, val, test = DataSplitter.scaffold_split(dataset, 0.4, 0.3, 0.3)
 
-            def __getitem__(self, idx):
-                return self.data[idx]
-
-        dataset = KnownScaffoldDataset()
-
-        # Since we have real rdkit, we use a mol_getter that extracts
-        # the scaffold from our mock mol's _scaffold_id attribute
-        # by patching MurckoScaffoldSmiles at the exact import location
-        with patch.object(_ds_module, "DataSplitter") as mock_splitter:
-            # Create a custom implementation for this test
-            mock_splitter.scaffold_split = DataSplitter.scaffold_split
-
-        train, val, test = DataSplitter.scaffold_split(dataset)
-
-        # All indices should be accounted for
-        assert len(train) + len(val) + len(test) == 100
+        assert list(train.indices) == list(range(40))
+        assert list(val.indices) == list(range(40, 70))
+        assert list(test.indices) == list(range(70, 100))
 
     def test_scaffold_split_custom_ratios(self, molecular_dataset):
         """Test scaffold split with custom ratios."""
@@ -1122,7 +1098,9 @@ class TestScaffoldSplit:
             with pytest.raises(DataError) as exc_info:
                 DataSplitter.scaffold_split(dataset)
 
-            assert "missing 'mol' attribute" in str(exc_info.value)
+            assert "10 of 10 molecules have no scaffold (0: no smiles or inchi" in str(
+                exc_info.value
+            )
         else:
             # rdkit not available - should fail on import first
             with pytest.raises(DataError) as exc_info:
@@ -1134,12 +1112,10 @@ class TestScaffoldSplit:
         if not _rdkit_available():
             pytest.skip("rdkit not installed - skipping scaffold generation failure test")
 
-        # With real rdkit, we can't easily force scaffold generation failures
-        # on valid molecules, so we test that the function completes normally
-        train, val, test = DataSplitter.scaffold_split(molecular_dataset)
-
-        # Should complete without errors
-        assert len(train) + len(val) + len(test) == 100
+        # A molecule RDKit cannot read is refused, never given a made-up scaffold
+        molecular_dataset.data[7] = SimpleNamespace(smiles="C1CC", mol=None)
+        with pytest.raises(DataError, match=r"1 of 100 molecules have no scaffold \(7: RDKit"):
+            DataSplitter.scaffold_split(molecular_dataset)
 
 
 # =============================================================================

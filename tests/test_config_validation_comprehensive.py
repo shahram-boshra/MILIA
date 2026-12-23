@@ -1162,8 +1162,8 @@ class TestConfigBridgeModels:
         from milia_pipeline.models.utils.config_bridge import TrainingConfig
 
         tc = TrainingConfig()
-        assert tc.data_split.method == "random"
-        assert tc.loss.name == "mse"
+        assert tc.data_split.method is None  # the dataset's recommended split
+        assert tc.loss.name is None  # the task's default loss
         assert tc.optimizer.name == "adam"
 
     # ----- EvaluationConfig -----
@@ -1172,7 +1172,7 @@ class TestConfigBridgeModels:
         from milia_pipeline.models.utils.config_bridge import EvaluationConfig
 
         ec = EvaluationConfig()
-        assert "mse" in ec.metrics
+        assert ec.metrics is None  # the task's default metrics
         assert ec.test_after_training is True
 
     # ----- DistributedConfig -----

@@ -125,6 +125,8 @@ __author__ = "milia Team"
 #   - get_checkpoint_info(filepath) [STATIC] -> Dict with checkpoint metadata
 #   - is_v2_checkpoint(filepath) [STATIC] -> bool
 # Callback System
+from milia_pipeline.exceptions import DataError
+
 from .callbacks import (
     Callback,
     # Phase 3 Refactor: Add CallbackFactory for config-based callback creation
@@ -148,12 +150,17 @@ from .data_preparation import (
 
 # Data Splitting
 from .data_splitting import (
+    DatasetSplit,
     # Main Class
     DataSplitter,
+    SplitSettings,
+    cross_validation_folds,
     k_fold_split,
     # Convenience Functions
     random_split,
+    recommended_split,
     scaffold_split,
+    split_dataset,
     stratified_split,
     temporal_split,
 )
@@ -293,6 +300,11 @@ __all_schedulers__ = [
 # Data splitting components
 __all_data_splitting__ = [
     "DataSplitter",
+    "DatasetSplit",
+    "SplitSettings",
+    "split_dataset",
+    "cross_validation_folds",
+    "recommended_split",
     "random_split",
     "stratified_split",
     "temporal_split",
@@ -494,21 +506,18 @@ def create_training_pipeline(
         info["scheduler"] = scheduler_name
         info["scheduler_params"] = scheduler_params
 
-    # Split data
-    split_funcs = {
-        "random": random_split,
-        "stratified": stratified_split,
-        "temporal": temporal_split,
-        "scaffold": scaffold_split,
+    # Split data (the CLI's split: the method checked against the data first)
+    split = {
+        "method": split_strategy,
+        "train_ratio": train_ratio,
+        "val_ratio": val_ratio,
+        "test_ratio": test_ratio,
     }
-
-    if split_strategy not in split_funcs:
-        raise ValueError(
-            f"Unknown split strategy: {split_strategy}. Available: {list(split_funcs.keys())}"
-        )
-
-    split_func = split_funcs[split_strategy]
-    train_subset, val_subset, test_subset = split_func(dataset, train_ratio, val_ratio, test_ratio)
+    try:
+        result = split_dataset(dataset, split, task_type)
+    except DataError as error:
+        raise ValueError(str(error)) from error
+    train_subset, val_subset, test_subset = result.train, result.val, result.test
 
     info["split_strategy"] = split_strategy
     info["train_size"] = len(train_subset)
@@ -587,12 +596,7 @@ def create_training_pipeline(
             "batch_size": batch_size,
             "max_epochs": max_epochs,
         }
-        split = {
-            "method": split_strategy,
-            "train_ratio": train_ratio,
-            "val_ratio": val_ratio,
-            "test_ratio": test_ratio,
-        }
+        split = result.record()
         records = {
             "model_info": {**model_info, "task_type": resolved_task},
             "run_info": collect_run_info(

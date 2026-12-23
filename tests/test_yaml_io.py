@@ -277,8 +277,6 @@ class TestEntries:
 
         path = tmp_path / "ensemble.yaml"
         path.write_text("strategy: parallel\nstrategy: sequential\n", encoding="utf-8")
-        args = SimpleNamespace(
-            ensemble_config=str(path), ensemble_strategy=None, fusion_method=None
-        )
+        args = SimpleNamespace(ensemble_config=str(path))
         with pytest.raises(DuplicateKeyError, match="found duplicate key 'strategy'"):
-            main._ensemble_config(args, {})
+            main._model_selection(args, {})

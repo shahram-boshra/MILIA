@@ -337,6 +337,9 @@ def _worker_run(
 
     args = Mock()
     args.model_name = "GCN"
+    # the model selection flags (default None, cli_manager.py)
+    args.mode = args.ensemble_config = args.ensemble_strategy = None
+    args.fusion_method = args.architecture_config = None
     args.resume_study = resume_study
     args.hpo_worker = worker_index
     args.hpo_finalize = finalize

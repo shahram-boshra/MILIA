@@ -436,7 +436,7 @@ class TestDataSplitConfig:
     def test_default_values(self):
         """Test default configuration values."""
         config = DataSplitConfig()
-        assert config.method == "random"
+        assert config.method is None  # the dataset's recommended split
         assert config.train_ratio == 0.8
         assert config.val_ratio == 0.1
         assert config.test_ratio == 0.1
@@ -510,7 +510,7 @@ class TestLossConfig:
     def test_default_values(self):
         """Test default loss configuration."""
         config = LossConfig()
-        assert config.name == "mse"
+        assert config.name is None  # the task's default loss
         assert config.params == {}
 
     def test_custom_loss(self):
@@ -776,7 +776,7 @@ class TestEvaluationConfig:
     def test_default_values(self):
         """Test default evaluation configuration."""
         config = EvaluationConfig()
-        assert config.metrics == ["mse", "mae", "r2"]
+        assert config.metrics is None  # the task's default metrics
         assert config.test_after_training is True
         assert config.save_predictions is True
         assert config.predictions_dir is None
@@ -2546,3 +2546,16 @@ class TestPydanticModelMutability:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])
+
+
+def test_data_split_config_requires_a_train_and_a_validation_part():
+    """Training fits on the train part and selects on the validation part (as SplitSettings)."""
+    import pytest
+    from pydantic import ValidationError
+
+    from milia_pipeline.models.utils.config_bridge import DataSplitConfig
+
+    for ratios in ((0.0, 0.5, 0.5), (0.9, 0.0, 0.1)):
+        with pytest.raises(ValidationError, match="must be greater than 0"):
+            DataSplitConfig(train_ratio=ratios[0], val_ratio=ratios[1], test_ratio=ratios[2])
+    assert DataSplitConfig(train_ratio=0.9, val_ratio=0.1, test_ratio=0.0).test_ratio == 0.0

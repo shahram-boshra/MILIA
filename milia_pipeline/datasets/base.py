@@ -56,6 +56,10 @@ class DatasetMetadata:
             raise ValueError("DatasetMetadata.description must be a non-empty string")
 
 
+# The train/validation/test split methods (milia_pipeline.models.training.data_splitting)
+SPLIT_METHODS = ("random", "stratified", "temporal", "scaffold")
+
+
 @dataclass(frozen=True)
 class DatasetSchema:
     """
@@ -67,6 +71,8 @@ class DatasetSchema:
         identifier_keys: Mappings from NPZ key to identifier type
         coordinate_units: Unit of coordinates ('angstrom' or 'bohr')
         energy_units: Unit of energy values
+        recommended_split: The split method used when ``models.training.data_split.method`` is
+            null (one of ``SPLIT_METHODS``), as a benchmark publishes its suggested split
     """
 
     required_properties: tuple[str, ...]
@@ -74,6 +80,7 @@ class DatasetSchema:
     identifier_keys: tuple[tuple[str, str], ...] = ()
     coordinate_units: str = "angstrom"
     energy_units: str = "hartree"
+    recommended_split: str = "random"
 
     def __post_init__(self):
         if not isinstance(self.required_properties, tuple):
@@ -88,6 +95,9 @@ class DatasetSchema:
         valid_energy_units = ("hartree", "eV", "kcal/mol", "kJ/mol")
         if self.energy_units not in valid_energy_units:
             raise ValueError(f"energy_units must be one of {valid_energy_units}")
+
+        if self.recommended_split not in SPLIT_METHODS:
+            raise ValueError(f"recommended_split must be one of {SPLIT_METHODS}")
 
 
 @dataclass(frozen=True)

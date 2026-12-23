@@ -137,10 +137,11 @@ def test_objective_returns_configured_metric(metric, expected):
         splitter.random_split.return_value = ([MagicMock()], [MagicMock()], [])
         manager = HPOManager(config)
         manager._model_factory = factory
-        with patch.object(HPOManager, "_build_composite_hyperparameters", return_value={}):
+        with patch("milia_pipeline.models.hpo.hpo_manager.tuned_hyperparameters", return_value={}):
             objective = manager._create_objective(
                 model_name="GCN",
-                dataset=[MagicMock()],
+                # 10 graphs: the study's split 8/1/1 (a part requested above 0 is never empty)
+                dataset=[MagicMock() for _ in range(10)],
                 base_hyperparameters={},
                 trainer_kwargs={"max_epochs": 1},
                 additional_callbacks=[],
@@ -148,3 +149,79 @@ def test_objective_returns_configured_metric(metric, expected):
             trial = MagicMock(number=0)
             manager.backend.suggest_params.return_value = {}
             assert objective(trial) == expected
+
+
+def _study_manager(config):
+    """An HPOManager on a mock backend and factory (no trial runs)."""
+    from unittest.mock import MagicMock, patch
+
+    from milia_pipeline.models.hpo.hpo_manager import HPOManager
+
+    module = "milia_pipeline.models.hpo.hpo_manager"
+    with (
+        patch(f"{module}.get_backend", return_value=MagicMock()),
+        patch(f"{module}.get_factory", return_value=MagicMock()),
+    ):
+        return HPOManager(config)
+
+
+@pytest.mark.contract
+def test_a_split_that_cannot_partition_the_data_stops_hpo_before_any_trial():
+    """The study's split is computed once, before the first trial: a data error stops HPO with
+    its cause instead of failing every trial ("No completed trials")."""
+    from unittest.mock import patch
+
+    from torch_geometric.data import Data
+
+    from milia_pipeline.exceptions import HPOConfigurationError
+    from milia_pipeline.models.hpo.hpo_config import HPOConfig
+
+    pytest.importorskip("rdkit")
+    manager = _study_manager(HPOConfig(enabled=True, cv_folds=2))
+    graphs = [Data(x=torch.zeros(1, 1), y=torch.tensor([0.0]), smiles="") for _ in range(4)]
+    with (
+        patch(
+            "milia_pipeline.models.hpo.hpo_manager.infer_task_type",
+            return_value="graph_regression",
+        ),
+        pytest.raises(HPOConfigurationError, match="needs a smiles or inchi") as raised,
+    ):
+        manager._create_objective(
+            model_name="GCN",
+            dataset=graphs,
+            base_hyperparameters={},
+            trainer_kwargs={},
+            additional_callbacks=[],
+            config_dict={"training": {"data_split": {"method": "scaffold"}}},
+        )
+    assert raised.value.config_key == "models.training.data_split"
+
+
+@pytest.mark.contract
+def test_every_trial_uses_the_folds_computed_once_for_the_study():
+    from unittest.mock import MagicMock, patch
+
+    from milia_pipeline.models.hpo.hpo_config import HPOConfig
+
+    module = "milia_pipeline.models.hpo.hpo_manager"
+    manager = _study_manager(HPOConfig(enabled=True, cv_folds=2))
+    manager.backend.suggest_params.return_value = {}
+    folds = [("train0", "val0"), ("train1", "val1")]
+    with (
+        patch(f"{module}.infer_task_type", return_value="graph_regression"),
+        patch(f"{module}.cross_validation_folds", return_value=folds) as make_folds,
+        patch(f"{module}._run_cross_validation", return_value=(0.5,)) as run_cv,
+        patch(f"{module}.tuned_hyperparameters", return_value={}),
+        patch(f"{module}._TARGET_SELECTION_AVAILABLE", False),
+        patch(f"{module}.create_hpo_callback", return_value=MagicMock()),
+    ):
+        objective = manager._create_objective(
+            model_name="GCN",
+            dataset=[MagicMock()],
+            base_hyperparameters={},
+            trainer_kwargs={},
+            additional_callbacks=[],
+        )
+        assert [objective(MagicMock(number=n)) for n in range(3)] == [0.5, 0.5, 0.5]
+    assert make_folds.call_count == 1
+    assert [call.kwargs["folds"] for call in run_cv.call_args_list] == [folds] * 3

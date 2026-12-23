@@ -1,9 +1,11 @@
 """Deprecated model-selection features and their migration messages.
 
-Model selection has two modes, ``single`` and ``ensemble``. Layer-built custom
-architectures (``mode: custom``, ``models.custom_architecture``, CLI ``--mode custom``,
-``--custom-architecture``, ``--architecture-config``) still work and are removed in
-MILIA 2.0.0: a new architecture is written as a model plugin and used in either mode.
+A run selects its model by one name (``models.selection.model_name``, ``--model-name``): a
+registered model or an ensemble defined under ``models.ensembles``. ``mode`` (``--mode``) and
+the single ``models.ensemble`` section are deprecated. Layer-built custom architectures
+(``model_name: custom``, ``models.custom_architecture``, ``--custom-architecture``,
+``--architecture-config``) still work and are removed in MILIA 2.0.0: a new architecture is
+written as a model plugin and selected by name, alone or as an ensemble member.
 
 The warnings are ``FutureWarning``: they are meant for the people who run MILIA with a
 configuration, not only for developers calling its API (PEP 565), so they are shown by
@@ -24,11 +26,25 @@ logger = logging.getLogger(__name__)
 REMOVAL_VERSION = "2.0.0"
 
 CUSTOM_ARCHITECTURE_DEPRECATION = (
-    "Custom architectures (mode 'custom', models.custom_architecture, --mode custom, "
+    "Custom architectures (model_name 'custom', mode 'custom', models.custom_architecture, "
     "--custom-architecture, --architecture-config) are deprecated and will be removed in "
-    f"MILIA {REMOVAL_VERSION}. Model selection has two modes, 'single' and 'ensemble': write "
-    "the architecture as a model plugin (start from milia_pipeline/plugins/models/user_template) "
-    "and use it by name in either mode, alone or with PyG and other plugin models."
+    f"MILIA {REMOVAL_VERSION}: write the architecture as a model plugin (start from "
+    "milia_pipeline/plugins/models/user_template) and select it by name, alone or as an "
+    "ensemble member with PyG and other plugin models."
+)
+
+SELECTION_MODE_DEPRECATION = (
+    "models.selection.mode and --mode are deprecated and will be removed in MILIA "
+    f"{REMOVAL_VERSION}: models.selection.model_name (--model-name) names a registered model or "
+    "an ensemble defined under models.ensembles, so the name says what is selected. Remove mode; "
+    "a mode that contradicts the name is refused."
+)
+
+ENSEMBLE_SECTION_DEPRECATION = (
+    "models.ensemble (one ensemble) is deprecated and will be removed in MILIA "
+    f"{REMOVAL_VERSION}: define ensembles by name under models.ensembles "
+    "(models.ensembles.<name>: {strategy, fusion, models}) and select one with "
+    "models.selection.model_name. models.ensemble is read as the ensemble named by its 'name'."
 )
 
 BUILDER_TYPE_DEPRECATION = (
