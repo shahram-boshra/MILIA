@@ -1462,22 +1462,6 @@ class ModelFactory:
                 # Don't fail if signature validation itself fails
                 logger.debug(f"Could not perform signature validation for '{name}': {e}")
 
-        # MILIA trains on a model's primary output and evaluates and predicts without gradients
-        # (torch.no_grad); a model that differentiates its outputs with respect to its inputs
-        # inside forward (ViSNet derivative=True: forces = -dE/dpos) cannot run there.
-        if model_class is not None:
-            capabilities = get_model_capabilities(model_class, processed_params)
-            if capabilities.differentiates_inputs:
-                outputs = ", ".join(spec.name for spec in capabilities.outputs)
-                raise ModelValidationError(
-                    f"Model '{name}' is configured to differentiate its outputs ({outputs}) with "
-                    "respect to its inputs inside forward, which needs gradients during evaluation "
-                    "and prediction; MILIA evaluates and predicts without gradients and trains on "
-                    f"the primary output ({capabilities.primary.name}) only. Build it without that "
-                    "option (ViSNet: derivative=False).",
-                    model_name=name,
-                )
-
         # Validate data compatibility if sample data provided
         if sample_data is not None:
             try:

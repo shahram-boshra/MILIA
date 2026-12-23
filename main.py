@@ -5947,8 +5947,11 @@ def _task_refusal(
     model_selection = _model_selection(args, models_config)
     if model_selection.kind == "custom":
         return None
-    hyperparameters = model_selection.hyperparameters if model_selection.kind == "ensemble" else {}
-    reason = ModelFactory().task_refusal(model_selection.factory_name, task_type, hyperparameters)
+    # the hyperparameters the model is built with (a refusal can depend on them: ViSNet's
+    # derivative), so this check and the factory's at build give one answer
+    reason = ModelFactory().task_refusal(
+        model_selection.factory_name, task_type, model_selection.hyperparameters
+    )
     name = model_selection.selected
     return None if reason is None else f"model '{name}' cannot serve task '{task_type}': {reason}"
 

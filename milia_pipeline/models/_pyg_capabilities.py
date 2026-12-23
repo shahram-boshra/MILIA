@@ -24,6 +24,10 @@ activation between (basic_gnn.py:518-519, 682-683). The factory builds them with
 Training objectives (``objectives.register_objective``): VGAE adds its ``kl_loss`` to the training
 loss, Polynormer trains its local attention for ``local_epochs`` epochs before its global phase;
 ARGA and ARGVA are refused (their adversarial training alternates two optimizers).
+
+Energy + force models (out of scope, Blueprint §12): ViSNet built with ``derivative=True`` and GNNFF,
+a direct force field, are refused for every task with the reason; ViSNet with ``derivative=False``
+(the default), SchNet, DimeNet and DimeNetPlusPlus stay as 3D property models.
 """
 
 from __future__ import annotations
@@ -174,17 +178,41 @@ def _dimenet(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
     )
 
 
+# Energy + force training (machine-learned interatomic potentials) is out of MILIA's scope
+# (Blueprint §12, F78): MILIA predicts molecular properties. MLIP tools fit forces as the negative
+# gradient of the energy under a combined energy/force loss (Schütt et al., SchNet,
+# arXiv:1706.08566 / 1712.06113; SchNetPack `Forces`) and validate them in molecular dynamics;
+# property predictors such as Chemprop have no force training.
+_VISNET_DERIVATIVE = (
+    "derivative=True makes ViSNet also return forces, the negative gradient of its energy with "
+    "respect to the positions (torch.autograd.grad inside forward); such forces are meaningful "
+    "only when energy and forces are trained together (an energy + force loss, as machine-learned "
+    "interatomic potentials are fitted), which MILIA does not do: it trains and predicts one "
+    "molecular property, without gradients in evaluation and prediction. Build ViSNet with "
+    "derivative=False (the default) to predict the energy or another molecular property"
+)
+_DIRECT_FORCE_FIELD = (
+    "a direct force field: its only output is per-atom forces predicted from edge embeddings, "
+    "not as the gradient of an energy (Park et al., npj Comput. Mater. 7, 73 (2021)), so they are "
+    "not energy-conserving (Bigi, Langer and Ceriotti, arXiv:2412.11569) and force fields are "
+    "fitted and validated against energies and forces in molecular dynamics, which MILIA does not "
+    "do: it predicts molecular properties"
+)
+
+
 @register_capabilities(f"{_PYG}.visnet.ViSNet")
 def _visnet(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
     # forward(z, pos, batch) -> (y, -dy) with derivative=True, else (y, None): "y: The energies or
     # properties for each molecule", "dy: The negative derivative of energies" (per atom, 3D).
-    # derivative=True: forces = -dE/dpos via torch.autograd.grad inside forward. The last
+    # derivative=True: forces = -dE/dpos via torch.autograd.grad inside forward, refused. The last
     # equivariant block emits one scalar per atom (visnet.py:964-968), summed per molecule.
+    derivative = bool(hyperparameters.get("derivative", False))
     return ModelCapabilities(
         outputs=(OutputSpec("energy", "graph", "property", width=1), _FORCES),
         requires_positions=True,
         uses_graph_structure=False,
-        differentiates_inputs=bool(hyperparameters.get("derivative", False)),
+        differentiates_inputs=derivative,
+        refusals={EVERY_TASK: _VISNET_DERIVATIVE} if derivative else {},
     )
 
 
@@ -192,7 +220,10 @@ def _visnet(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
 def _gnnff(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
     # "directly predicts atomic forces"; forward returns scatter(force, i, dim=0) -> [num_atoms, 3]
     return ModelCapabilities(
-        outputs=(_FORCES,), requires_positions=True, uses_graph_structure=False
+        outputs=(_FORCES,),
+        requires_positions=True,
+        uses_graph_structure=False,
+        refusals={EVERY_TASK: _DIRECT_FORCE_FIELD},
     )
 
 

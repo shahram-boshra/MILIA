@@ -314,6 +314,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Energy + force training stays out of MILIA's scope (it predicts molecular properties): GNNFF, a direct force field
+  whose only output is per-atom forces (Park et al., npj Comput. Mater. 7, 73 (2021)), is refused for every task
+  (before, offered for `node_regression`), and ViSNet built with `derivative=True`, whose forces are the negative
+  gradient of its energy and meaningful only under energy + force training, is refused for every task, both with
+  the reason and before any dataset is processed (before, ViSNet failed at build, after processing, with a
+  gradient-mode message). ViSNet with `derivative=False` (the default), SchNet, DimeNet and DimeNetPlusPlus stay as
+  3D property models. A model that declares `differentiates_inputs` is refused for every task through its
+  capabilities' refusals (`capabilities.DIFFERENTIATES_INPUTS`, unless it gives its own reason); the factory's
+  separate check is removed.
+- The dataset configurations no longer offer `forces` "for force-field training" (ANI-1x, ANI-2x, ANI-1ccx, rMD17,
+  xxMD, QDπ): they are stored per atom in `node_y`, and MILIA trains no force fields. `configs/models.yaml`'s
+  per-atom regression example uses DFT's `Vesp` instead of forces.
 - An ensemble's HPO search space is filtered to the parameters its members accept, as a single model's is; a parameter
   both set by a member and searched is refused before any trial runs.
 - HPO computes the study's split, or its cross-validation folds, and its task once, before the first trial (as

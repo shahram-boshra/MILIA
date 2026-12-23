@@ -135,6 +135,23 @@ def test_a_declared_task_is_refused_before_any_dataset_is_processed(caplog):
     assert "model 'LINKX' cannot serve task 'graph_regression': transductive" in caplog.text
 
 
+def test_a_refusal_set_by_the_models_hyperparameters_is_refused_before_any_dataset(caplog):
+    # the check sees the hyperparameters the model is built with (models.hyperparameters)
+    import main
+
+    args = argparse.Namespace(task_type="graph_regression", mode="single", model_name="ViSNet")
+    models = {"hyperparameters": {"derivative": True}}
+    with pytest.raises(SystemExit) as stop:
+        main._validated_declared_task({"models": models}, args, main.logger)
+    assert stop.value.code == 1
+    assert "model 'ViSNet' cannot serve task 'graph_regression': derivative=True" in caplog.text
+    caplog.clear()
+    main._validated_declared_task(
+        {"models": {"hyperparameters": {"derivative": False}}}, args, main.logger
+    )
+    assert "cannot serve" not in caplog.text
+
+
 def test_no_declared_task_leaves_the_check_to_inference():
     import main
 

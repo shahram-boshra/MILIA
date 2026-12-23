@@ -40,16 +40,6 @@
       "raises": "milia_pipeline.exceptions.ExportError",
       "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: RuntimeError when making fake tensor call; strict=False: cdist only supports floating-point dtypes, X1 got: torch.int64)"
     },
-    "model/GNNFF/node_regression/plain::export_onnx": {
-      "owner": "F172",
-      "raises": "milia_pipeline.exceptions.ExportError",
-      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: GNNFF.forward() got an unexpected keyword argument 'edge_at"
-    },
-    "model/GNNFF/node_regression/plain::export_pt2": {
-      "owner": "F172",
-      "raises": "milia_pipeline.exceptions.ExportError",
-      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: failed to bind arguments when attempting to inline; strict=False: GNNFF.forward() got an unexpected keyword argument 'edge_at"
-    },
     "model/GraphUNet/edge_classification/plain::export_onnx": {
       "owner": "F174",
       "raises": "milia_pipeline.exceptions.ExportError",

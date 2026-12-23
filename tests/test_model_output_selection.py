@@ -154,18 +154,58 @@ def test_visnet_trains_and_predicts_through_milia(tmp_path):
     assert predictions.shape[0] == len(graphs)
 
 
-def test_visnet_with_derivative_is_rejected_at_build():
-    # derivative=True computes forces with torch.autograd.grad inside forward, which fails under
-    # the torch.no_grad of MILIA's evaluation and prediction; MILIA trains on the energy only.
+def test_visnet_with_derivative_is_refused_for_every_task_with_the_reason():
+    # derivative=True returns forces as -dE/dpos (torch.autograd.grad inside forward): meaningful
+    # only under energy + force training, which MILIA does not do (Blueprint §12 (b))
+    from milia_pipeline.models.capabilities import TASK_TYPES
     from milia_pipeline.models.factory.model_factory import ModelValidationError
 
-    with pytest.raises(ModelValidationError, match="ViSNet: derivative=False"):
-        ModelFactory().create_model(
+    factory = ModelFactory()
+    derivative = {"hidden_channels": 16, "num_layers": 2, "derivative": True}
+    for task in TASK_TYPES:
+        reason = factory.task_refusal("ViSNet", task, derivative)
+        assert reason is not None and reason.startswith("derivative=True makes ViSNet")
+        assert "energy and forces are trained together" in reason
+    with pytest.raises(ModelValidationError, match="derivative=False \\(the default\\)"):
+        factory.create_model(
             name="ViSNet",
-            hyperparameters={"hidden_channels": 16, "num_layers": 2, "derivative": True},
+            hyperparameters=derivative,
             task_type="graph_regression",
             sample_data=_molecules_3d()[0],
         )
+    # without derivative ViSNet stays a 3D property model
+    assert factory.task_refusal("ViSNet", "graph_regression", {"derivative": False}) is None
+
+
+def test_gnnff_is_refused_for_every_task_with_the_reason():
+    # a direct force field: its only output is per-atom forces (Blueprint §12 (c))
+    from milia_pipeline.models.capabilities import TASK_TYPES
+    from milia_pipeline.models.registry import get_model_info
+
+    factory = ModelFactory()
+    for task in TASK_TYPES:
+        reason = factory.task_refusal("GNNFF", task, {})
+        assert reason is not None and reason.startswith("a direct force field")
+    assert tuple(get_model_info("GNNFF")["supported_tasks"]) == ()
+
+
+def test_a_model_that_differentiates_its_inputs_is_refused_without_its_own_reason():
+    from milia_pipeline.models.capabilities import (
+        DIFFERENTIATES_INPUTS,
+        EVERY_TASK,
+        ModelCapabilities,
+        OutputSpec,
+        supported_tasks,
+    )
+
+    energy = OutputSpec("energy", "graph", "property", width=1)
+    declared = ModelCapabilities(outputs=(energy,), differentiates_inputs=True)
+    assert dict(declared.refusals) == {EVERY_TASK: DIFFERENTIATES_INPUTS}
+    assert supported_tasks(declared) == ()
+    own = ModelCapabilities(
+        outputs=(energy,), differentiates_inputs=True, refusals={EVERY_TASK: "its own reason"}
+    )
+    assert dict(own.refusals) == {EVERY_TASK: "its own reason"}
 
 
 def test_visnet_capabilities_follow_derivative():

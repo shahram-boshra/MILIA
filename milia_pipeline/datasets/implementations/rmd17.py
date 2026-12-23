@@ -170,7 +170,8 @@ class RMD17Dataset(BaseDataset):
         # energies is the primary energy target (in kcal/mol, converted to Hartree)
         required_properties=("energies", "atoms", "coordinates"),
         # Optional properties available in rMD17
-        # Forces are the key feature of rMD17 for force field training
+        # Forces are stored per atom; MILIA trains no force fields (energy + force training is
+        # out of scope), so they are data, not a force-field target
         optional_properties=(
             "forces",  # Atomic forces (kcal/mol/Angstrom -> Hartree/Angstrom)
             "molecule_name",  # Molecule type identifier (aspirin, benzene, etc.)

@@ -64,6 +64,7 @@ __all__ = [
     "refusal_reason",
     "TASK_TYPES",
     "EVERY_TASK",
+    "DIFFERENTIATES_INPUTS",
     "check_model_capabilities",
     "default_capabilities",
     "requires_positions",
@@ -98,6 +99,15 @@ LABEL_TASKS = (*CLASSIFICATION_TASKS, *BINARY_TASKS)
 TASK_TYPES = tuple(TASK_SPECS)
 # A refusal under this key covers every task type
 EVERY_TASK = "*"
+
+# Why a model that differentiates its outputs with respect to its inputs inside forward is refused
+# (``ModelCapabilities.differentiates_inputs``), unless its declaration gives a reason of its own
+DIFFERENTIATES_INPUTS = (
+    "it differentiates its outputs with respect to its inputs inside forward (forces as the "
+    "negative gradient of the energy), outputs meaningful only when energy and forces are trained "
+    "together, which MILIA does not do (it predicts molecular properties); it also needs "
+    "gradients where MILIA evaluates and predicts without them (torch.no_grad)"
+)
 
 # (level, kind) of the primary output -> the tasks it can serve.
 # - node features: a representation per node; MILIA heads turn it into node predictions, pool it
@@ -204,7 +214,10 @@ class ModelCapabilities:
         uses_graph_structure: The forward reads ``edge_index``.
         accepts_edge_attr: The forward can use edge features.
         differentiates_inputs: The forward differentiates an output with respect to its inputs
-            (forces = -dE/dpos), so it cannot run under ``torch.no_grad``.
+            (forces = -dE/dpos). Such a model is refused for every task (``refusals``, with
+            ``DIFFERENTIATES_INPUTS`` unless the declaration gives its own reason): its derivative
+            outputs are meaningful only under energy + force training, which MILIA does not do,
+            and it cannot run under the ``torch.no_grad`` of evaluation and prediction.
         representation: Where the learned representation is (``RepresentationSpec``), or
             ``None``: the model has no applicability domain.
         head: Why the model's own last layer cannot be trained on as the task's output (one of
@@ -255,6 +268,10 @@ class ModelCapabilities:
             raise ModelCapabilityError(
                 f"ModelCapabilities.refusals names unknown task types {unknown}; known: "
                 f"{', '.join((*TASK_TYPES, EVERY_TASK))}"
+            )
+        if self.differentiates_inputs and EVERY_TASK not in self.refusals:
+            object.__setattr__(
+                self, "refusals", {**self.refusals, EVERY_TASK: DIFFERENTIATES_INPUTS}
             )
         empty = sorted(task for task, reason in self.refusals.items() if not str(reason).strip())
         if empty:
