@@ -186,8 +186,8 @@ MILIA uses [Sphinx](https://www.sphinx-doc.org/) with the [MyST Markdown](https:
 ### Building Documentation Locally
 
 ```bash
-# Install documentation dependencies (docs extra)
-uv sync --locked --extra cpu --extra docs
+# Install documentation dependencies (docs extra; Python 3.13 or later: Sphinx 9.2 needs it)
+uv sync --locked --python 3.13 --extra cpu --extra docs
 
 # Build HTML documentation
 make docs

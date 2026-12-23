@@ -17,3 +17,8 @@ reason = "setuptools 81.0.0: MANIFEST.in exclusion bypass when building an sdist
 id = "GHSA-xmj3-9gf7-h52w"
 effectiveUntil = 2027-02-15
 reason = "setuptools 81.0.0: Windows path escape during legacy wheel installation; torch 2.12.1 requires setuptools < 82, MILIA targets Linux"
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+effectiveUntil = 2027-01-31
+reason = "pillow 13.0.0 (installed with matplotlib), moderate, availability only: ImageMath integer division or modulo of INT32_MIN by -1 raises SIGFPE; MILIA, matplotlib and RDKit do not use ImageMath; no Pillow release has the fix yet (13.1.0, Pillow's quarterly release planned for 2027-01-02)"

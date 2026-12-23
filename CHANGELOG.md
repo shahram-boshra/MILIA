@@ -1274,6 +1274,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- docutils 0.23.2 (before, 0.21.2; installed with the `docs` extra) fixes GHSA-c3cf-rq9c-2hg9 (TeX injection in the
+  LaTeX writer through percent-encoded image URIs) and GHSA-v94f-35v7-v735 (XSS in the HTML writers through the
+  image directive's `:alt:` option), both fixed in 0.23.1 and reported by the OSV scan since 2026-12-04. Sphinx 9.1,
+  the last line for Python 3.12, caps docutils below 0.23, so the documentation is built on Python 3.13 with Sphinx
+  9.2: the `docs` extra and `docs/requirements.txt` carry `python_version >= '3.13'`, and Read the Docs and the CI
+  docs job use 3.13. MILIA's runtime, tests and images are unchanged (none installs the `docs` extra).
+- Known advisory without a usable fix: pillow 13.0.0, GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940; moderate,
+  availability only): ImageMath integer division or modulo of INT32_MIN by -1 raises a hardware divide exception.
+  Pillow is installed with matplotlib; MILIA, matplotlib and RDKit do not use ImageMath. No Pillow release has the
+  fix yet (13.1.0 is planned for 2027-01-02); OSV-Scanner ignores it until 2027-01-31 (`osv-scanner.toml`), then
+  fails the scan again.
 - filelock 4.3.0 (before, 4.2.10; installed with torch, ray and cdk-pywrapper). 4.3.0 is the lowest release that
   fixes the 30 advisories against 4.2.10 that the OSV scan reports since 2026-12-07 (5 Moderate, 25 Low;
   GHSA-386w-3w6q-9c53 is fixed from 4.2.12, the other 29 from 4.3.0): lock races and denial-of-service by a local

@@ -118,14 +118,17 @@ dev = [
     # upgrade. Ref: astral-sh/ruff 0.16.0 release notes (Breaking changes).
     "ruff==0.17.6",
 ]
-# Documentation build dependencies (installed via: pip install -e ".[docs]")
-# Sphinx >=9.1.1: 9.1 is the newest line for Python 3.12 (9.2 needs 3.13); Read the Docs builds on 3.12.
-# Also available as: pip install -r docs/requirements.txt
+# Documentation build dependencies (installed via: pip install -e ".[docs]"), on Python 3.13 or later.
+# Sphinx >=9.2.0 (Requires-Python >=3.13) allows docutils 0.23.1+, which fixes GHSA-c3cf-rq9c-2hg9 and
+# GHSA-v94f-35v7-v735; Sphinx 9.1 (the last line for 3.12) caps docutils <0.23. Read the Docs and the CI docs
+# job build on 3.13; the marker keeps every docs package out of the 3.12 resolution, so uv.lock holds one
+# docutils. Also available as: pip install -r docs/requirements.txt
 docs = [
-    "sphinx>=9.1.1",
-    "pydata-sphinx-theme>=0.24.0",
-    "myst-parser>=5.2.0",
-    "sphinx-copybutton>=0.5.2",
+    "sphinx>=9.2.0; python_version >= '3.13'",
+    "pydata-sphinx-theme>=0.24.0; python_version >= '3.13'",
+    "myst-parser>=5.2.0; python_version >= '3.13'",
+    "sphinx-copybutton>=0.5.2; python_version >= '3.13'",
+    "docutils>=0.23.1; python_version >= '3.13'",
 ]
 # DEP-BOUND, opt-in: the `cdk_substructure` descriptor plugin (Pace 11 / v1.14.0). Provides the
 # 307 Laggner substructure counts via the CANONICAL CDK engine (jpype + CDK-pywrapper's bundled

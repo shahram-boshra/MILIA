@@ -218,7 +218,7 @@ jobs:
           done
 
   # Documentation build with warnings as errors (`sphinx-build -W`). It installs only
-  # docs/requirements.txt on Python 3.12 (the oldest supported version), exactly as Read the Docs does
+  # docs/requirements.txt on Python 3.13 (Sphinx 9.2, docutils 0.23.1+), exactly as Read the Docs does
   # (.readthedocs.yaml), so the job builds what Read the Docs publishes; Read the Docs fails on warnings too
   # (`sphinx.fail_on_warning: true`). `-E` rebuilds the environment from scratch.
   docs:
@@ -230,16 +230,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false  # the job only reads the repository
-      - name: Set up uv + Python 3.12
+      - name: Set up uv + Python 3.13
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.7"  # = Dockerfile UV_VERSION (PA-0i)
-          python-version: "3.12"
+          python-version: "3.13"  # = .readthedocs.yaml; Sphinx 9.2 (docutils 0.23.1+) needs 3.13
           enable-cache: true
           cache-dependency-glob: "docs/requirements.txt"
       - name: Install the documentation requirements (as Read the Docs does)
         run: |
-          uv venv "$RUNNER_TEMP/docs-venv" --python 3.12
+          uv venv "$RUNNER_TEMP/docs-venv" --python 3.13
           uv pip install --python "$RUNNER_TEMP/docs-venv" -r docs/requirements.txt
       - name: Build HTML (warnings are errors)
         run: '"$RUNNER_TEMP/docs-venv/bin/sphinx-build" -W -E -b html docs docs/_build/html'
