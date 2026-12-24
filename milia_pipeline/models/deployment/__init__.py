@@ -90,6 +90,7 @@ from milia_pipeline.exceptions import (
     ConfigurationError,
     DeploymentError,
     ExportError,
+    ExportRefusedError,
     ModelError,
     MonitoringError,
     OptimizationError,
@@ -169,6 +170,7 @@ __all__ = [
     "MonitoringError",
     "ConfigurationError",
     "ExportError",
+    "ExportRefusedError",
     "AlertError",
     # Deployment - Base and Config
     "DeploymentStrategy",

@@ -38,6 +38,7 @@ from milia_pipeline.models.deployment._graph_capture import (
     first_line,
     graph_example_inputs,
     prepare,
+    refuse_if_declared,
 )
 
 logger = logging.getLogger(__name__)
@@ -91,12 +92,15 @@ def export_onnx(
         ``filepath``.
 
     Raises:
+        ExportRefusedError: The model declares that it cannot be exported to ONNX while an
+            upstream limit holds (the reason names it).
         ExportError: Missing ``onnx`` extra, an unsuitable example, a model ``torch.export``
             cannot export, or a verification mismatch.
     """
     if dynamic_shapes is not None and dynamic_axes is not None:
         raise ExportError("Pass dynamic_shapes or dynamic_axes, not both")
     _require("onnx", "onnxscript", *(("onnxruntime",) if verify else ()))
+    refuse_if_declared(model, "onnx", "ONNX export")
     filepath = Path(filepath)
     filepath.parent.mkdir(parents=True, exist_ok=True)
     model.eval()

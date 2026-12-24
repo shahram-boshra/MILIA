@@ -55,6 +55,9 @@ __all__ = [
     "HEAD_SOFTMAX_READOUT",
     "OutputSpec",
     "RepresentationSpec",
+    "EXPORT_FORMATS",
+    "ExportRefusal",
+    "export_refusal",
     "ModelCapabilities",
     "ModelCapabilityError",
     "register_capabilities",
@@ -139,6 +142,30 @@ RECORDED_HEADS = (*HEAD_REASONS, HEAD_TASK_WIDTH)
 
 class ModelCapabilityError(ValueError):
     """A capability declaration is invalid, or a model does not behave as declared."""
+
+
+EXPORT_FORMATS = ("pt2", "onnx")
+
+
+@dataclass(frozen=True)
+class ExportRefusal:
+    """A format a model cannot be exported to while an upstream limit holds (declared, with why).
+
+    ``reason`` names the cause and where it is tracked upstream. ``applies`` decides, when an
+    export is requested, whether the limit still holds in the installed libraries (``None``:
+    always). Built from a probe that exports a small instance of the same class, it lifts the
+    refusal by itself once a PyG, pyg-lib or PyTorch release removes the limit, and the export then
+    runs as for any model.
+    """
+
+    reason: str
+    applies: Callable[[], bool] | None = field(default=None, compare=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.reason, str) or not self.reason.strip():
+            raise ModelCapabilityError("ExportRefusal.reason must be a non-empty string")
+        if self.applies is not None and not callable(self.applies):
+            raise ModelCapabilityError("ExportRefusal.applies must be callable or None")
 
 
 @dataclass(frozen=True)
@@ -235,6 +262,10 @@ class ModelCapabilities:
             The representation of a model built with its head follows a fixed precedence
             (``prediction_head.with_head_representation``): the declared ``representation``;
             failing that, the head's input at the primary output's level; otherwise none.
+        export_refusals: The export formats (``EXPORT_FORMATS``) the model cannot be exported to,
+            each an ``ExportRefusal``: the exporters refuse them with the reason before capturing,
+            for the model and for any composition or wrapper that contains it
+            (``export_refusal``).
     """
 
     outputs: tuple[OutputSpec, ...]
@@ -246,6 +277,7 @@ class ModelCapabilities:
     feature_entry: str | None = None
     head: str | None = None
     refusals: Mapping[str, str] = field(default_factory=dict, hash=False)
+    export_refusals: Mapping[str, ExportRefusal] = field(default_factory=dict, hash=False)
     _tasks: tuple[str, ...] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -268,6 +300,12 @@ class ModelCapabilities:
             raise ModelCapabilityError(
                 f"ModelCapabilities.feature_entry must be a dotted path, got {self.feature_entry!r}"
             )
+        for export_format, refusal in self.export_refusals.items():
+            if export_format not in EXPORT_FORMATS or not isinstance(refusal, ExportRefusal):
+                raise ModelCapabilityError(
+                    "ModelCapabilities.export_refusals maps a format of "
+                    f"{EXPORT_FORMATS} to an ExportRefusal, got {export_format!r}: {refusal!r}"
+                )
         primary = self.outputs[0]
         key = (primary.level, primary.kind)
         if key not in _TASKS:
@@ -290,6 +328,7 @@ class ModelCapabilities:
         if empty:
             raise ModelCapabilityError(f"ModelCapabilities.refusals needs a reason for {empty}")
         object.__setattr__(self, "refusals", MappingProxyType(dict(self.refusals)))
+        object.__setattr__(self, "export_refusals", MappingProxyType(dict(self.export_refusals)))
         object.__setattr__(
             self,
             "_tasks",
@@ -297,20 +336,24 @@ class ModelCapabilities:
         )
 
     def __getstate__(self) -> dict[str, object]:
-        """The state ``copy`` and ``pickle`` carry: ``refusals`` as a plain dict.
+        """The state ``copy`` and ``pickle`` carry: ``refusals`` and ``export_refusals`` as plain
+        dicts.
 
-        ``refusals`` is kept as a read-only ``MappingProxyType`` view, which cannot be copied or
+        ``refusals`` (like ``export_refusals``) is kept as a read-only ``MappingProxyType`` view, which cannot be copied or
         pickled. A model carrying these capabilities must stay deep-copyable (``AveragedModel`` for
         SWA and EMA, distillation's student), so its state travels as a dict and the read-only
         view is restored on arrival.
         """
         state = dict(self.__dict__)
         state["refusals"] = dict(self.refusals)
+        state["export_refusals"] = dict(self.export_refusals)
         return state
 
     def __setstate__(self, state: dict[str, object]) -> None:
         state = dict(state)
         state["refusals"] = MappingProxyType(dict(state["refusals"]))
+        # state written before export refusals were declared carries none
+        state["export_refusals"] = MappingProxyType(dict(state.get("export_refusals", {})))
         # A frozen dataclass: the restored state is written past the frozen ``__setattr__``
         self.__dict__.update(state)
 
@@ -534,6 +577,23 @@ def attached_capabilities(model: Any) -> ModelCapabilities | None:
     module = getattr(model, "_orig_mod", model)
     value = vars(module).get(_ATTRIBUTE) if hasattr(module, "__dict__") else None
     return value if isinstance(value, ModelCapabilities) else None
+
+
+def export_refusal(model: torch.nn.Module, export_format: str) -> str | None:
+    """Why ``model`` cannot be exported to ``export_format`` here, else ``None``.
+
+    Every module of ``model`` is looked at (a composition, a wrapper or a prediction head holds
+    the network that declares it): the first declared ``ExportRefusal`` for the format whose limit
+    still holds (``applies``) refuses, named by its class.
+    """
+    if export_format not in EXPORT_FORMATS:
+        raise ValueError(f"export_format must be one of {EXPORT_FORMATS}, got {export_format!r}")
+    for module in model.modules():
+        capabilities = attached_capabilities(module)
+        refusal = capabilities.export_refusals.get(export_format) if capabilities else None
+        if refusal is not None and (refusal.applies is None or refusal.applies()):
+            return f"{type(getattr(module, '_orig_mod', module)).__name__}: {refusal.reason}"
+    return None
 
 
 def select_primary_output(model: torch.nn.Module, result: Any) -> Any:

@@ -431,17 +431,19 @@ export_onnx(model, "model.onnx", example_batch)  # verified against PyTorch with
 
 MILIA captures the model with `torch.export` in strict mode, which keeps the number of graphs in a batch symbolic, and the exported file is run with ONNX Runtime on the example and compared with PyTorch before it is kept. A model `torch.export` cannot capture raises `ExportError` naming the cause.
 
+A model whose export is blocked inside PyG, pyg-lib or PyTorch declares it (`ModelCapabilities.export_refusals`): `export_onnx` and `export_pt2` raise `ExportRefusedError` (an `ExportError`) before any capture, naming the class, the cause and the upstream issue. A composition, a wrapper or a prediction head that holds such a network is refused the same way. Each declaration is checked when an export is requested, once per process, by exporting a small instance of the same PyG class: when a release removes the limit, the refusal lifts by itself and the model is exported and verified like any other. A refused model still trains, is checkpointed, packaged and served through MILIA's `Predictor`; deploy it with `models.deployment.onnx` disabled.
+
 Coverage for graph-level tasks (PyG 2.8.1, PyTorch 2.12; `tests/test_onnx_export_coverage.py`):
 
-| Exports | Blocked upstream (`ExportError`) |
+| Exports | Refused while the upstream limit holds (`ExportRefusedError`) |
 |---|---|
-| GCN, GAT, GIN, GraphSAGE, EdgeCNN, PNA, MLP, PMLP (`norm=False`), Polynormer, AttentiveFP, NeuralFingerprint | GraphUNet (`augment_adj` branches on tensor values in `coalesce()` and builds sparse CSR tensors; [pyg-team/pytorch_geometric#10914](https://github.com/pyg-team/pytorch_geometric/issues/10914)), SGFormer (ONNX translation fails on PyTorch 2.12, and `aten::sort.stable` has no ONNX function), SchNet, DimeNet, DimeNetPlusPlus, ViSNet (`radius_graph` infers the graph count with `int(batch.max())`, [pyg-team/pytorch_geometric#10915](https://github.com/pyg-team/pytorch_geometric/issues/10915); the `pyg.radius` operator has no fake kernel, [pyg-team/pyg-lib#740](https://github.com/pyg-team/pyg-lib/issues/740)) |
+| GCN, GAT, GIN, GraphSAGE, EdgeCNN, PNA, MLP, PMLP (`norm=False`), Polynormer, AttentiveFP, NeuralFingerprint | GraphUNet (`augment_adj` branches on tensor values in `coalesce()` and builds sparse CSR tensors; [pyg-team/pytorch_geometric#10914](https://github.com/pyg-team/pytorch_geometric/issues/10914)), SGFormer (ONNX only; its `.pt2` export works: the ONNX translation fails at `to_dense_batch`, a slice whose end is a data-dependent size), SchNet, DimeNet, DimeNetPlusPlus, ViSNet (`radius_graph` infers the graph count with `int(batch.max())`, [pyg-team/pytorch_geometric#10915](https://github.com/pyg-team/pytorch_geometric/issues/10915); the `pyg.radius` operator has no fake kernel, [pyg-team/pyg-lib#740](https://github.com/pyg-team/pyg-lib/issues/740)) |
 
 Only tensors are graph inputs; Python numbers such as PyG's `batch_size` would be frozen into the file and are not exported. PMLP's default `norm=True` normalizes with the statistics of the batch it is given, also at inference, so its exported predictions depend on batch composition.
 
 ### Exporting a model to `.pt2` (`torch.export`)
 
-`export_pt2` writes the same captured program (inputs, dynamic node and edge counts, coverage as above) as a PyTorch `.pt2` file, PyTorch's replacement for TorchScript. No extra is needed.
+`export_pt2` writes the same captured program (inputs, dynamic node and edge counts, coverage as above, except that SGFormer exports) as a PyTorch `.pt2` file, PyTorch's replacement for TorchScript. No extra is needed.
 
 ```python
 from milia_pipeline.models.deployment.pt2_export import export_pt2

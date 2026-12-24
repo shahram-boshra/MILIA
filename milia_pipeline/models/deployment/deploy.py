@@ -122,7 +122,9 @@ def deploy(
 
     Raises:
         DeploymentError: Packaging or verification failed.
-        ExportError: The ONNX export failed or did not reproduce the model.
+        ExportError: The ONNX export failed or did not reproduce the model
+            (``ExportRefusedError``: the model declares ONNX export refused while an upstream
+            limit holds).
     """
     output_dir = Path(settings.output_dir).expanduser()
     if not output_dir.is_absolute():

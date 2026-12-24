@@ -34,7 +34,12 @@ import torch
 import torch.nn as nn
 
 from milia_pipeline.exceptions import ExportError
-from milia_pipeline.models.deployment._graph_capture import capture, first_line, prepare
+from milia_pipeline.models.deployment._graph_capture import (
+    capture,
+    first_line,
+    prepare,
+    refuse_if_declared,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +78,8 @@ def export_pt2(
         ``filepath``.
 
     Raises:
+        ExportRefusedError: The model declares that it cannot be exported to ``.pt2`` while an
+            upstream limit holds (the reason names it).
         ExportError: A suffix other than ``.pt2``, an unsuitable example, a model
             ``torch.export`` cannot capture, a failed compilation, or a verification mismatch.
     """
@@ -81,6 +88,7 @@ def export_pt2(
         raise ExportError(f"A .pt2 export needs a path ending in .pt2, got {filepath.name}")
     if inductor_configs is not None and not aot_compile:
         raise ExportError("inductor_configs applies only with aot_compile=True")
+    refuse_if_declared(model, "pt2", ".pt2 export")
     filepath.parent.mkdir(parents=True, exist_ok=True)
     model.eval()
 

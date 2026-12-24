@@ -2922,6 +2922,16 @@ class ExportError(ModelError):
     """Exporting a model to another format (ONNX, TorchScript, ...) failed."""
 
 
+class ExportRefusedError(ExportError):
+    """A model declares it cannot be exported to this format while an upstream limit holds.
+
+    Raised before any capture, with the declared reason (``ModelCapabilities.export_refusals``):
+    the cause inside PyG, pyg-lib or PyTorch and where it is tracked upstream. The model still
+    trains, is checkpointed and serves through MILIA's ``Predictor``; the refusal lifts by itself
+    with the release that removes the limit.
+    """
+
+
 class ReferenceOutputsError(ModelError):
     """A model does not reproduce the outputs its training run recorded on its own inputs.
 

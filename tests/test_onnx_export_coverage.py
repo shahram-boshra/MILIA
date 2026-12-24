@@ -3,8 +3,10 @@
 Each architecture is built by ``ModelFactory`` for ``graph_regression`` and exported with
 ``export_onnx`` on a batch of two molecules; ``export_onnx`` runs the file with ONNX Runtime on the
 example and compares it with PyTorch before keeping it. Architectures whose export is blocked by an
-upstream data-dependent operation are pinned as strict xfails: when a PyG or PyTorch release lifts
-the limit, the test turns XPASS and fails, so the documented limits are revisited.
+upstream data-dependent operation declare an ONNX export refusal (``ModelCapabilities
+.export_refusals``): while the limit holds, ``export_onnx`` raises ``ExportRefusedError`` with the
+declared cause before any capture; when a PyG, pyg-lib or PyTorch release lifts it, the refusal
+lifts by itself and the same case must export and verify like any other.
 """
 
 from __future__ import annotations
@@ -16,8 +18,9 @@ import torch
 import torch_geometric.typing as pyg_typing
 from torch_geometric.data import Batch
 
-from milia_pipeline.exceptions import ExportError
+from milia_pipeline.exceptions import ExportRefusedError
 from milia_pipeline.models._graph_output import produces_graph_output
+from milia_pipeline.models.capabilities import export_refusal
 from milia_pipeline.models.factory.model_factory import ModelFactory
 from milia_pipeline.models.post_training import convert_to_pyg
 
@@ -27,27 +30,10 @@ pytestmark = pytest.mark.skipif(
 )
 
 H = {"hidden_channels": 16, "num_layers": 2, "out_channels": 2}
-NEEDS_RADIUS = pytest.mark.skipif(
-    not pyg_typing.WITH_RADIUS, reason="radius_graph needs pyg-lib with the radius op"
-)
-
-
-def _upstream_limit(reason: str, *marks):
-    return [pytest.mark.xfail(strict=True, raises=ExportError, reason=reason), *marks]
-
-
-GRAPH_UNET = (
-    "GraphUNet: augment_adj -> coalesce() branches on tensor values (`if mask.all():`), then builds "
-    "sparse CSR tensors, which torch.export does not support (pyg-team/pytorch_geometric#10914)"
-)
-SGFORMER = (
-    "SGFormer: capture succeeds; ONNX translation fails on PyTorch 2.12 (`should have been constant`, "
-    "passes on 2.15), and aten::sort.stable from `batch.sort(stable=True)` has no ONNX function"
-)
-RADIUS = (
-    "3D models: radius_graph sets batch_size = int(batch.max()) + 1 (pyg-team/pytorch_geometric#10915), "
-    "and torch.ops.pyg.radius has no fake kernel (pyg-team/pyg-lib#740)"
-)
+# radius_graph inside the model: exporting (once the refusal lifts) needs pyg-lib's radius op
+NEEDS_RADIUS = frozenset({"SchNet", "DimeNet", "DimeNetPlusPlus", "ViSNet"})
+# Architectures declaring an ONNX refusal while their upstream limit holds (_pyg_capabilities.py)
+DECLARES_ONNX_REFUSAL = NEEDS_RADIUS | {"GraphUNet", "SGFormer"}
 H3D = {"hidden_channels": 16}
 CASES = [
     ("GCN", H, ()),
@@ -64,14 +50,10 @@ CASES = [
     (
         "GraphUNet",
         {"hidden_channels": 16, "out_channels": 2, "depth": 2},
-        _upstream_limit(GRAPH_UNET),
+        (),
     ),
-    ("SGFormer", {"hidden_channels": 16, "out_channels": 2}, _upstream_limit(SGFORMER)),
-    (
-        "SchNet",
-        {**H3D, "num_filters": 16, "num_interactions": 2},
-        _upstream_limit(RADIUS, NEEDS_RADIUS),
-    ),
+    ("SGFormer", {"hidden_channels": 16, "out_channels": 2}, ()),
+    ("SchNet", {**H3D, "num_filters": 16, "num_interactions": 2}, ()),
     (
         "DimeNet",
         {
@@ -82,9 +64,9 @@ CASES = [
             "num_spherical": 4,
             "num_radial": 4,
         },
-        _upstream_limit(RADIUS, NEEDS_RADIUS),
+        (),
     ),
-    ("ViSNet", {**H3D, "num_layers": 2}, _upstream_limit(RADIUS, NEEDS_RADIUS)),
+    ("ViSNet", {**H3D, "num_layers": 2}, ()),
     (
         "DimeNetPlusPlus",
         {
@@ -97,7 +79,7 @@ CASES = [
             "num_spherical": 4,
             "num_radial": 4,
         },
-        _upstream_limit(RADIUS, NEEDS_RADIUS),
+        (),
     ),
 ]
 
@@ -130,7 +112,17 @@ def test_graph_regression_model_exports(name, hyperparameters, molecules, tmp_pa
         )
         .eval()
     )
-    path = export_onnx(model, tmp_path / f"{name}.onnx", Batch.from_data_list(molecules[:2]))
+    target, example = tmp_path / f"{name}.onnx", Batch.from_data_list(molecules[:2])
+    declared = export_refusal(model, "onnx")
+    if declared is not None:
+        assert name in DECLARES_ONNX_REFUSAL, f"unexpected ONNX refusal: {declared}"
+        with pytest.raises(ExportRefusedError, match=f"ONNX export refused: {name}: "):
+            export_onnx(model, target, example)
+        assert not target.exists()
+        return
+    if name in NEEDS_RADIUS and not pyg_typing.WITH_RADIUS:
+        pytest.skip("the refusal lifted; radius_graph needs pyg-lib with the radius op")
+    path = export_onnx(model, target, example)
     assert path.exists()
 
 

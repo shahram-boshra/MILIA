@@ -25,6 +25,12 @@ Training objectives (``objectives.register_objective``): VGAE adds its ``kl_loss
 loss, Polynormer trains its local attention for ``local_epochs`` epochs before its global phase;
 ARGA and ARGVA are refused (their adversarial training alternates two optimizers).
 
+Export refusals (``ModelCapabilities.export_refusals``, F174): models whose ``torch.export``
+capture or ONNX translation is blocked inside PyG or pyg-lib declare the format with the traced
+cause and its upstream issue. Each refusal holds only while a small instance of the class still
+fails to export (``_export_probes.limit_holds``), so it lifts by itself with the release that
+removes the limit.
+
 Energy + force models (out of scope, Blueprint §12): ViSNet built with ``derivative=True`` and GNNFF,
 a direct force field, are refused for every task with the reason; ViSNet with ``derivative=False``
 (the default), SchNet, DimeNet and DimeNetPlusPlus stay as 3D property models.
@@ -33,8 +39,10 @@ a direct force field, are refused for every task with the reason; ViSNet with ``
 from __future__ import annotations
 
 from collections.abc import Mapping
+from functools import partial
 from typing import Any
 
+from milia_pipeline.models._export_probes import limit_holds
 from milia_pipeline.models.call_plan import EntryPoint, register_entry_point
 from milia_pipeline.models.capabilities import (
     EVERY_TASK,
@@ -43,6 +51,7 @@ from milia_pipeline.models.capabilities import (
     HEAD_NARROW_LAST_LAYER,
     HEAD_SOFTMAX_READOUT,
     NODE_TASKS,
+    ExportRefusal,
     ModelCapabilities,
     OutputSpec,
     RepresentationSpec,
@@ -63,10 +72,52 @@ _NODE_EMBEDDING = OutputSpec("embedding", "node", "embedding")
 _NODE_FEATURES = OutputSpec("features", "node", "features")
 
 
-@register_capabilities(f"{_PYG}.polynormer.Polynormer", f"{_PYG}.sgformer.SGFormer")
+# Upstream export limits, traced with torch 2.12.1, PyG 2.8.1, pyg-lib 0.9.0 (Blueprint F174)
+_RADIUS_EXPORT = (
+    "torch.export cannot capture PyG's radius_graph: it reads the number of graphs from the batch "
+    "vector's values (int(batch.max()) + 1, torch_geometric/nn/pool/__init__.py:37; "
+    "pyg-team/pytorch_geometric#10915) and pyg-lib's radius operator has no fake kernel "
+    "(pyg-team/pyg-lib#740)"
+)
+_GRAPH_UNET_EXPORT = (
+    "torch.export cannot capture GraphUNet.augment_adj: coalesce() branches on tensor values "
+    "(`if mask.all():`, torch_geometric/utils/_coalesce.py:166) and the adjacency is squared as "
+    "sparse CSR tensors (pyg-team/pytorch_geometric#10914)"
+)
+_SGFORMER_ONNX = (
+    "the ONNX translation of its captured program fails at to_dense_batch "
+    "(`out[:batch_size * max_num_nodes]`, torch_geometric/utils/_to_dense_batch.py:129: a slice "
+    "whose end is a data-dependent size); its .pt2 export is not affected"
+)
+
+
+def _export_refusals(class_name: str, reason: str, *formats: str) -> dict[str, ExportRefusal]:
+    return {f: ExportRefusal(reason, applies=partial(limit_holds, class_name, f)) for f in formats}
+
+
+@register_capabilities(f"{_PYG}.polynormer.Polynormer")
 def _log_softmax_gnn(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
     # forward(x, edge_index, batch) -> F.log_softmax(x, dim=-1): one log-probability row per node
     return ModelCapabilities(outputs=(_NODE_FEATURES,), head=HEAD_LOG_PROBABILITIES)
+
+
+@register_capabilities(f"{_PYG}.sgformer.SGFormer")
+def _sgformer(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
+    # As Polynormer: log-probabilities per node (sgformer.py:219)
+    return ModelCapabilities(
+        outputs=(_NODE_FEATURES,),
+        head=HEAD_LOG_PROBABILITIES,
+        export_refusals=_export_refusals("SGFormer", _SGFORMER_ONNX, "onnx"),
+    )
+
+
+@register_capabilities(f"{_PYG}.graph_unet.GraphUNet")
+def _graph_unet(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
+    # forward(x, edge_index, batch) -> one feature row per node (as its forward signature gives)
+    return ModelCapabilities(
+        outputs=(_NODE_FEATURES,),
+        export_refusals=_export_refusals("GraphUNet", _GRAPH_UNET_EXPORT, "pt2", "onnx"),
+    )
 
 
 @register_capabilities(f"{_PYG}.basic_gnn.GIN", f"{_PYG}.basic_gnn.EdgeCNN")
@@ -160,11 +211,11 @@ def _schnet(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
         uses_graph_structure=False,
         # the atom embedding `h = self.embedding(z)` (schnet.py:285)
         feature_entry="embedding",
+        export_refusals=_export_refusals("SchNet", _RADIUS_EXPORT, "pt2", "onnx"),
     )
 
 
-@register_capabilities(f"{_PYG}.dimenet.DimeNet")
-def _dimenet(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
+def _dimenet_capabilities(hyperparameters: Mapping[str, Any], class_name: str) -> ModelCapabilities:
     # forward(z, pos, batch): each output block's `lin` maps to out_channels (dimenet.py:358, 406)
     # and the blocks are summed per molecule -> [num_graphs, out_channels]; DimeNetPlusPlus
     # subclasses DimeNet.
@@ -179,7 +230,18 @@ def _dimenet(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
         uses_graph_structure=False,
         # the atom embedding of the embedding block, `x = self.emb(x)` on z (dimenet.py:146)
         feature_entry="emb.emb",
+        export_refusals=_export_refusals(class_name, _RADIUS_EXPORT, "pt2", "onnx"),
     )
+
+
+@register_capabilities(f"{_PYG}.dimenet.DimeNet")
+def _dimenet(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
+    return _dimenet_capabilities(hyperparameters, "DimeNet")
+
+
+@register_capabilities(f"{_PYG}.dimenet.DimeNetPlusPlus")
+def _dimenet_plus_plus(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
+    return _dimenet_capabilities(hyperparameters, "DimeNetPlusPlus")
 
 
 # Energy + force training (machine-learned interatomic potentials) is out of MILIA's scope
@@ -219,6 +281,7 @@ def _visnet(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
         refusals={EVERY_TASK: _VISNET_DERIVATIVE} if derivative else {},
         # the atom embedding of its block, `x = self.embedding(z)` (visnet.py:844)
         feature_entry="representation_model.embedding",
+        export_refusals=_export_refusals("ViSNet", _RADIUS_EXPORT, "pt2", "onnx"),
     )
 
 

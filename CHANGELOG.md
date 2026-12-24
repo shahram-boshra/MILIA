@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Declared export refusals (`ModelCapabilities.export_refusals`, `ExportRefusal`, `capabilities.export_refusal`):
+  `export_onnx` and `export_pt2` raise `ExportRefusedError` (an `ExportError`) before any capture when the model, or a
+  network a composition, wrapper or head holds, declares the format blocked upstream, naming the class, the cause and
+  its upstream issue. Declared for SchNet, DimeNet, DimeNetPlusPlus and ViSNet (`.pt2` and ONNX: `radius_graph` reads
+  the graph count from tensor values, pyg-team/pytorch_geometric#10915, and pyg-lib's radius operator has no fake
+  kernel, pyg-team/pyg-lib#740), GraphUNet (`.pt2` and ONNX: `augment_adj`, pyg-team/pytorch_geometric#10914) and
+  SGFormer (ONNX only). Each refusal applies only while a small instance of the same PyG class still fails to export
+  in the installed libraries (checked once per process when an export is requested), so it lifts by itself with the
+  release that removes the limit. The contract tests report a declared refusal as skipped with its reason; their
+  known-failure baseline is empty.
 - Sequential and hierarchical compositions link their members at build time
   (`models/builders/composition_links.py`), so every composition of registered models builds, runs and trains every
   parameter: a stage whose built input width differs from what the stage before it outputs gets a learned linear

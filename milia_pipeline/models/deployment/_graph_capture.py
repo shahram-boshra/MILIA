@@ -23,7 +23,7 @@ import torch
 import torch.nn as nn
 from torch.export import Dim
 
-from milia_pipeline.exceptions import ExportError
+from milia_pipeline.exceptions import ExportError, ExportRefusedError
 from milia_pipeline.models._graph_trace import is_graph_model
 from milia_pipeline.models.call_plan import CallPlan, call_plan
 
@@ -139,6 +139,17 @@ def prepare(
             "graphs"
         )
     return model, example if isinstance(example, tuple) else (example,), None, dynamic_shapes
+
+
+def refuse_if_declared(model: nn.Module, export_format: str, what: str) -> None:
+    """Raise ``ExportRefusedError`` when ``model`` (or a network it holds) declares that it cannot
+    be exported to ``export_format`` while an upstream limit holds (``capabilities.export_refusal``).
+    """
+    from milia_pipeline.models.capabilities import export_refusal
+
+    reason = export_refusal(model, export_format)
+    if reason is not None:
+        raise ExportRefusedError(f"{what} refused: {reason}")
 
 
 def capture(

@@ -20,7 +20,10 @@ property, each its own test:
 - ``reload``: the checkpoint the Trainer's ``ModelCheckpoint`` writes reloads through
   ``Predictor.from_checkpoint`` to the same outputs;
 - ``deepcopy``: a deep copy gives the same outputs (``AveragedModel`` and distillation copy models);
-- ``export_pt2`` / ``export_onnx``: the reloaded model exports, verified by the exporters.
+- ``export_pt2`` / ``export_onnx``: the reloaded model exports, verified by the exporters; a
+  model that declares the format refused while an upstream limit holds
+  (``ModelCapabilities.export_refusals``) is skipped with the declared reason, and is exported
+  and verified as any other once the limit lifts.
 
 A failing case listed in ``contract_known_failures.json`` is a strict ``xfail`` of its exception
 type (see ``contract_baseline``). A case needing a kernel or extra this environment lacks is
@@ -45,7 +48,7 @@ import yaml
 from torch_geometric.data import Batch, Data
 
 from milia_pipeline.cli_manager import CLIManager
-from milia_pipeline.exceptions import ExportError
+from milia_pipeline.exceptions import ExportError, ExportRefusedError
 from milia_pipeline.models import model_plugin_system as mps
 from milia_pipeline.models.capabilities import TASK_TYPES, get_model_capabilities, output_level
 from milia_pipeline.models.factory.model_factory import ModelFactory
@@ -478,6 +481,8 @@ def _evaluate(case: Case) -> dict:
         try:
             steps[name]()
             results[name] = None
+        except ExportRefusedError as refused:  # declared, with the upstream cause (D7)
+            results[name] = _Skip(f"declared export refusal: {refused}")
         except Exception as error:  # every failure is the property's outcome
             missing = _missing_dependency(error)
             results[name] = (
