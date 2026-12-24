@@ -92,6 +92,7 @@ from ..task_spec import TASK_SPECS, task_spec
 
 # Import builders module (conditional for backward compatibility)
 try:
+    from ..builders.composition_links import node_output_width
     from ..builders.config_parser import parse_custom_architecture, parse_ensemble
 
     _BUILDERS_AVAILABLE = True
@@ -2382,9 +2383,6 @@ class ModelFactory:
                         models_by_level[level] = []
                     models_by_level[level].append(model_spec)
 
-                # Track output dimension of previous model/level (for dimension chaining)
-                prev_out_channels = None
-
                 # The members' prediction heads: as the ensemble's record lists them (a rebuild,
                 # in build order), else as each member declares; recorded on the built ensemble
                 recorded_heads_list = ensemble_record(hyperparameters)
@@ -2424,6 +2422,21 @@ class ModelFactory:
                 ensemble_in_channels = hyperparameters.get("in_channels")
                 ensemble_out_channels = hyperparameters.get("out_channels")
 
+                # The width each member receives as node features (builders/composition_links):
+                # the data's for the first position, then what the previous stage (or level)
+                # passes on: its output, or a per-graph output joined to the nodes
+                data_x = getattr(sample_data, "x", None) if sample_data is not None else None
+                input_width = (
+                    int(data_x.size(-1))
+                    if isinstance(data_x, torch.Tensor) and data_x.dim() == 2
+                    else ensemble_in_channels
+                )
+                composer.set_input_width(input_width)
+                incoming = input_width
+                last_level = max(models_by_level, default=0)
+                last_position = len(config["models"]) - 1
+                position = 0
+
                 if ensemble_in_channels is not None:
                     logger.debug(
                         f"Ensemble checkpoint: propagating in_channels={ensemble_in_channels} "
@@ -2437,7 +2450,18 @@ class ModelFactory:
 
                 # Process levels in order
                 for level in sorted(models_by_level.keys()):
+                    level_incoming = incoming
+                    level_widths: list[int | None] = []
                     for model_spec in models_by_level[level]:
+                        # The task's width goes to the members whose output is the composition's
+                        # output: every member of a parallel ensemble, the last stage of a stack,
+                        # the last level of a hierarchy. Earlier stages pass their own hidden
+                        # width on (as inside PyG BasicGNN), unless they set out_channels.
+                        final_member = (
+                            (is_sequential and position == last_position)
+                            or (is_hierarchical and level == last_level)
+                            or not needs_dimension_chaining
+                        )
                         model_name = model_spec.get("name")
                         model_hparams = model_spec.get("hyperparameters", {}).copy()
                         weight = model_spec.get("weight", 1.0)
@@ -2476,11 +2500,11 @@ class ModelFactory:
                                 f"in_channels set to {ensemble_in_channels}"
                             )
 
-                        # Propagate out_channels from checkpoint to ALL models
-                        # (unless classification override or model spec specifies it)
-                        # This ensures all parallel models produce the same output dimension
+                        # Propagate the task's out_channels to the members that produce the output
+                        # (unless the member spec or its record specifies it)
                         if (
-                            ensemble_out_channels is not None
+                            final_member
+                            and ensemble_out_channels is not None
                             and "out_channels" not in model_hparams
                         ):
                             model_hparams["out_channels"] = ensemble_out_channels
@@ -2511,7 +2535,8 @@ class ModelFactory:
                         # For node/graph classification: inject num_classes
                         # For edge_classification: DON'T inject - models output embeddings, not classes
                         if (
-                            num_classes_override is not None
+                            final_member
+                            and num_classes_override is not None
                             and is_classification
                             and not is_edge_classification
                         ) and "out_channels" not in model_hparams:
@@ -2521,21 +2546,35 @@ class ModelFactory:
                                 f"out_channels set to {num_classes_override} (num_classes)"
                             )
 
-                        # Determine if this model needs dimension chaining
-                        # - Hierarchical: level > 0 gets chained from previous level
-                        # - Sequential: all models after the first get chained
-                        needs_chain = False
-                        if is_hierarchical and level > 0 and prev_out_channels is not None:
-                            needs_chain = True
-                        elif is_sequential and prev_out_channels is not None:
-                            # In sequential, every model after the first needs chaining
-                            needs_chain = True
+                        # A member before the output passes on node embeddings: as for an edge
+                        # task's members, a network that takes out_channels outputs its hidden
+                        # width (PyG BasicGNN's out_channels=None), not the task's width
+                        # (the member's hidden_channels, else its registry default)
+                        member_schema = self.registry.get_metadata(model_name).hyperparameters
+                        hidden = model_hparams.get(
+                            "hidden_channels",
+                            (member_schema.get("hidden_channels") or {}).get("default"),
+                        )
+                        if (
+                            not final_member
+                            and "out_channels" not in model_hparams
+                            and isinstance(hidden, int)
+                            and "out_channels" in member_schema
+                        ):
+                            model_hparams["out_channels"] = hidden
 
+                        # Dimension chaining: a later stage (sequential) or a later level's member
+                        # (hierarchical) reads what the previous one passes on; a configured
+                        # in_channels that differs gets a learned projection (composition_links)
+                        receives = level_incoming if is_hierarchical else incoming
+                        needs_chain = (
+                            is_sequential and position > 0 or is_hierarchical and level > 0
+                        ) and receives is not None
                         if needs_chain and "in_channels" not in model_hparams:
-                            model_hparams["in_channels"] = prev_out_channels
+                            model_hparams["in_channels"] = receives
                             logger.debug(
                                 f"Dimension chaining ({strategy}): {model_name} "
-                                f"in_channels set to {prev_out_channels}"
+                                f"in_channels set to {receives}"
                             )
 
                         # Create individual model WITHOUT task-level wrapping
@@ -2561,52 +2600,31 @@ class ModelFactory:
                         member_heads.append(prediction_head_reason(individual_model))
                         member_inputs.append(recorded_build_inputs(individual_model))
 
-                        # Track output dimension for dimension chaining
-                        # Applies to both hierarchical (between levels) and sequential (between models)
-                        if needs_dimension_chaining:
-                            model_out = None
-                            actual_model = (
-                                individual_model.model
-                                if hasattr(individual_model, "model")
-                                else individual_model
-                            )
-
-                            # Try common attribute names for output dimension
-                            for attr in ["out_channels", "hidden_channels"]:
-                                if hasattr(actual_model, attr):
-                                    model_out = getattr(actual_model, attr)
-                                    if model_out is not None:
-                                        break
-
-                            # Also check hyperparameters
-                            if model_out is None:
-                                model_out = model_hparams.get("out_channels") or model_hparams.get(
-                                    "hidden_channels"
-                                )
-
-                            if model_out is not None:
-                                # For sequential: every model's output feeds next model
-                                # For hierarchical: each level's output feeds next level
-                                prev_out_channels = model_out
+                        # What this member passes on, by the rule its link applies
+                        passes_on = node_output_width(
+                            individual_model,
+                            receives if needs_chain else input_width,
+                            node_output=needs_dimension_chaining and not final_member,
+                        )
+                        if is_sequential:
+                            incoming = passes_on
+                        level_widths.append(passes_on)
+                        position += 1
+                    # A level passes on its fused output: the widest member's (ParallelEnsemble)
+                    if is_hierarchical:
+                        incoming = (
+                            max(level_widths)
+                            if level_widths and all(w is not None for w in level_widths)
+                            else None
+                        )
 
             except Exception as e:
                 raise ModelInstantiationError(
                     f"Failed to add models to ensemble: {e}", model_name="ensemble"
                 ) from e
 
-        # Validate composition
-        try:
-            validation = composer.validate_composition()
-            if not validation["valid"]:
-                logger.warning(f"Ensemble validation warnings: {validation.get('warnings', [])}")
-                if validation.get("errors"):
-                    raise ModelInstantiationError(
-                        f"Ensemble validation failed: {validation['errors']}", model_name="ensemble"
-                    )
-        except Exception as e:
-            logger.warning(f"Ensemble validation error: {e}")
-
-        # Build ensemble
+        # Build ensemble (ModelComposer.build validates the composition and refuses it, naming
+        # each error; its warnings are logged)
         try:
             model = composer.build()
         except Exception as e:

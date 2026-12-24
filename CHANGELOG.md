@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Sequential and hierarchical compositions link their members at build time
+  (`models/builders/composition_links.py`), so every composition of registered models builds, runs and trains every
+  parameter: a stage whose built input width differs from what the stage before it outputs gets a learned linear
+  projection (as ResNet's projection shortcut and Hugging Face's `enc_to_dec_proj`); a stage that does not read node
+  features (SchNet, DimeNet, DimeNetPlusPlus, ViSNet) receives the previous output, projected, in its atom embedding
+  (`ModelCapabilities.feature_entry`, early fusion as in SchNetFeatures and Transformer-M), else the previous output is
+  concatenated with its output and mapped back to its width (Jumping Knowledge); a stage whose output has one row per
+  graph and is followed by a per-node stage (or sits in an intermediate level) passes on its per-atom representation
+  joined with its output broadcast to the nodes (`u[batch]`, as in PyG `MetaLayer`), else the node features that
+  entered it. The links are rebuilt from the members as built, so a checkpoint reloads to the same model.
+  `check_model_capabilities` verifies a declared `feature_entry`.
 - One name selects a run's model (`models.selection.model_name`, `--model-name`): a registered model or an ensemble
   defined by name under `models.ensembles` (`models.ensembles.<name>: {strategy, fusion, models}`), so several
   ensembles can be kept and selected; `--ensemble-config FILE` adds its ensemble under its `name` and selects it when
@@ -665,6 +676,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Invalid sequential and hierarchical compositions failed only at the first forward pass or trained part of the model
+  silently: an explicit `in_channels` different from the previous stage's output ("mat1 and mat2 shapes cannot be
+  multiplied"), SchNet before a message-passing stage (index out of bounds), SchNet and GCN in an intermediate level
+  (stack size mismatch), and GCN before SchNet (GCN's output was discarded and its parameters never trained). All now
+  build and train as described under Added. A checkpoint of the last kind, written by an earlier version, does not
+  hold the new link's parameters and must be retrained.
+- Every member of a sequential or hierarchical composition was built with the task's output width, so the stages
+  before the last passed on that width (one feature for a single-target regression) and their `hidden_channels` was
+  ignored. Only the members that produce the output (the last stage, the last level, every member of a parallel
+  ensemble) take the task's width; earlier stages output their hidden width, as inside PyG `BasicGNN`, unless they set
+  `out_channels`. A hierarchical level's next level reads the level's fused (widest) width, not its last member's.
+  Checkpoints keep their recorded member widths. A composition validation error is no longer swallowed by the
+  factory (it was logged as a warning before the build refused it).
 - After HPO of an ensemble, the final model ignored the best model parameters: they went to `models.hyperparameters`,
   which an ensemble's training does not read. Trials and the final model now apply tuned parameters by one rule
   (`selection.tuned_hyperparameters`): a single model's own hyperparameters, each ensemble member's accepted ones.

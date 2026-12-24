@@ -26,9 +26,9 @@ from pydantic import BaseModel, ConfigDict, Field
 # Import exceptions
 from milia_pipeline.exceptions import ModelError
 from milia_pipeline.models._graph_output import produces_graph_output
+from milia_pipeline.models.builders.composition_links import MemberLink, build_member_link
 from milia_pipeline.models.call_plan import CallPlan, call_plan, combined_inputs
 from milia_pipeline.models.output_width import (
-    built_out_channels,
     output_width,
     record_output_width,
 )
@@ -246,12 +246,18 @@ class ModelComposer:
         self.strategy = "parallel"
         self.fusion = "mean"
         self.readout = DEFAULT_READOUT
+        self.input_width: int | None = None
 
         logger.debug(f"Initialized ModelComposer: task={task_type}, name={name}")
 
     def set_readout(self, readout: str) -> "ModelComposer":
         """The graph-level readout of the composed model (``models.readout``; validated)."""
         self.readout = validate_readout(readout)
+        return self
+
+    def set_input_width(self, width: int | None) -> "ModelComposer":
+        """The width of the composition's node features (``builders/composition_links.py``)."""
+        self.input_width = width
         return self
 
     # =========================================================================
@@ -588,6 +594,7 @@ class ModelComposer:
                 task_type=self.task_type,
                 name=self.name,
                 pooling_method=self.readout,
+                input_width=self.input_width,
             )
 
         elif self.strategy == "hierarchical":
@@ -604,6 +611,7 @@ class ModelComposer:
                 task_type=self.task_type,
                 name=self.name,
                 pooling_method=self.readout,
+                input_width=self.input_width,
             )
 
         else:
@@ -759,6 +767,8 @@ class ParallelEnsemble(nn.Module):
         readout: bool = True,
         pooling_method: str = DEFAULT_READOUT,
         member_out_channels: list[int | None] | None = None,
+        first: bool = True,
+        incoming: int | None = None,
     ):
         """
         Initialize parallel ensemble.
@@ -778,6 +788,12 @@ class ParallelEnsemble(nn.Module):
                 the factory recorded on each member (``output_width.output_width``), else its
                 ``out_channels`` attribute. Members narrower than the widest are projected up
                 to it by layers built here, before any optimizer exists.
+            first: Whether the members read the composition's own inputs. ``False`` for a later
+                level of a ``HierarchicalComposition``: its ``x`` is the previous level's output,
+                fed to each member by its link (``builders/composition_links.py``).
+            incoming: The width of what the members receive as ``x``: the previous level's
+                output, or for the first level the composition's node features (needed only to
+                join a per-graph member's output with them).
         """
         super().__init__()
         self.name = name
@@ -790,6 +806,20 @@ class ParallelEnsemble(nn.Module):
         self.models = nn.ModuleList(models)
         # How each member is called, resolved once from its declarations
         self.resolve_call_plans()
+        # How each member receives the previous level's output; at an intermediate level a
+        # per-graph member's output is joined to the nodes (composition_links)
+        self.first = first
+        self.links = nn.ModuleList(
+            build_member_link(
+                member,
+                plan,
+                incoming=incoming,
+                first=first,
+                node_output=not readout,
+                readout=self.pooling_method,
+            )
+            for member, plan in zip(self.models, self.member_plans, strict=True)
+        )
 
         # Store weights as buffer (not trainable by default)
         self.register_buffer("weights", torch.tensor(weights, dtype=torch.float32))
@@ -808,9 +838,7 @@ class ParallelEnsemble(nn.Module):
         # so the optimizer (built from the parameters that exist) trains them; the keys are the
         # ones checkpoints already carry (proj_{member}_{width}_to_{widest}).
         if member_out_channels is None:
-            member_out_channels = [
-                output_width(member) or built_out_channels(member, {}) for member in models
-            ]
+            member_out_channels = [link.output_width for link in self.links]
         elif len(member_out_channels) != len(models):
             raise ValueError(
                 f"member_out_channels has {len(member_out_channels)} widths for "
@@ -896,9 +924,15 @@ class ParallelEnsemble(nn.Module):
         self.member_plans = tuple(call_plan(member) for member in self.models)
 
     def milia_call_plan(self) -> CallPlan:
-        """Every member's inputs, plus ``batch`` and ``num_graphs``, which pool per graph."""
+        """Every member's inputs, plus ``batch`` and ``num_graphs``, which pool per graph; a later
+        level, and a member that joins its output with the node features, takes ``x`` too."""
+        reads_x = not self.first or any(link.reads_input_x for link in self.links)
         return CallPlan(
-            combined_inputs(*(plan.inputs for plan in self.member_plans), ("batch", "num_graphs")),
+            combined_inputs(
+                *(plan.inputs for plan in self.member_plans),
+                ("x",) if reads_x else (),
+                ("batch", "num_graphs"),
+            ),
             network=type(self).__name__,
             members=tuple(self.member_plans),
         )
@@ -964,10 +998,12 @@ class ParallelEnsemble(nn.Module):
         # Number of graphs for shape validation — without a device sync (PA-1d / F19)
         num_graphs = _resolve_num_graphs(num_graphs, batch)
 
-        # Each member gets the inputs its call plan names, by keyword
+        # Each member gets the inputs its call plan names, by keyword, through its link (a later
+        # level's x is the previous level's output)
+        previous = None if self.first else x
         predictions = []
-        for model, plan in zip(self.models, self.member_plans, strict=True):
-            pred = plan.call(model, inputs)
+        for model, plan, link in zip(self.models, self.member_plans, self.links, strict=True):
+            pred = link(model, plan, inputs, previous, num_graphs)
             # For graph-level tasks: apply pooling if output is node-level
             if is_graph_task and _needs_graph_pooling(pred.size(0), num_graphs, batch, model):
                 pred = self._apply_global_pooling(pred, batch, self.pooling_method, size=num_graphs)
@@ -1116,6 +1152,7 @@ class SequentialStack(nn.Module):
         task_type: str | None = None,
         name: str = "SequentialStack",
         pooling_method: str = DEFAULT_READOUT,
+        input_width: int | None = None,
     ):
         """
         Initialize sequential stack.
@@ -1127,6 +1164,8 @@ class SequentialStack(nn.Module):
                        the final output for graph-level tasks.
             name: Stack name
             pooling_method: The readout that pools the final output per graph (``models.readout``).
+            input_width: The width of the composition's node features (needed only to join a
+                first stage's per-graph output with them).
         """
         super().__init__()
         self.name = name
@@ -1135,11 +1174,25 @@ class SequentialStack(nn.Module):
         self.models = nn.ModuleList(models)
         # How each stage is called, resolved once from its declarations
         self.resolve_call_plans()
+        # How each stage receives the previous stage's output (composition_links): resolved and
+        # built now, before any optimizer exists
+        links: list[MemberLink] = []
+        incoming = input_width
+        last_index = len(models) - 1
+        for i, (member, plan) in enumerate(zip(self.models, self.member_plans, strict=True)):
+            link = build_member_link(
+                member,
+                plan,
+                incoming=incoming,
+                first=i == 0,
+                node_output=i < last_index,
+                readout=self.pooling_method,
+            )
+            links.append(link)
+            incoming = link.output_width
+        self.links = nn.ModuleList(links)
         # The stack outputs what its last stage outputs
-        last = models[-1] if models else None
-        record_output_width(
-            self, None if last is None else output_width(last) or built_out_channels(last, {})
-        )
+        record_output_width(self, links[-1].output_width if links else None)
 
         logger.debug(f"Initialized SequentialStack: {len(models)} models, task_type={task_type}")
 
@@ -1197,11 +1250,13 @@ class SequentialStack(nn.Module):
 
     def milia_call_plan(self) -> CallPlan:
         """The first stage's inputs and the data inputs of the later stages (their ``x`` is the
-        previous stage's output), plus ``batch`` and ``num_graphs``, which pool per graph."""
+        previous stage's output), plus ``batch`` and ``num_graphs``, which pool per graph; ``x``
+        when the first stage joins its per-graph output with the node features."""
         later = (tuple(n for n in plan.inputs if n != "x") for plan in self.member_plans[1:])
         first = self.member_plans[0].inputs if self.member_plans else ()
+        joins = ("x",) if self.links and self.links[0].reads_input_x else ()
         return CallPlan(
-            combined_inputs(first, *later, ("batch", "num_graphs")),
+            combined_inputs(first, joins, *later, ("batch", "num_graphs")),
             network=type(self).__name__,
             members=tuple(self.member_plans),
         )
@@ -1256,11 +1311,12 @@ class SequentialStack(nn.Module):
         # Each stage gets the inputs its call plan names, by keyword: node features are the
         # previous stage's output; atomic numbers and positions are always the molecule's own;
         # the pairs to decode reach the last stage only
-        current = x
+        current: torch.Tensor | None = None
         last = len(self.models) - 1
-        for i, (model, plan) in enumerate(zip(self.models, self.member_plans, strict=True)):
+        stages = zip(self.models, self.member_plans, self.links, strict=True)
+        for i, (model, plan, link) in enumerate(stages):
             inputs = {
-                "x": current,
+                "x": x,
                 "z": z,
                 "pos": pos,
                 "edge_index": edge_index,
@@ -1268,7 +1324,7 @@ class SequentialStack(nn.Module):
                 "batch": batch,
                 "edge_label_index": edge_label_index if i == last else None,
             }
-            current = plan.call(model, inputs)
+            current = link(model, plan, inputs, current, num_graphs)
 
         # For graph-level tasks: apply pooling if final output is node-level
         if self._is_graph_level_task() and _needs_graph_pooling(
@@ -1307,6 +1363,7 @@ class HierarchicalComposition(nn.Module):
         task_type: str,
         name: str = "HierarchicalComposition",
         pooling_method: str = DEFAULT_READOUT,
+        input_width: int | None = None,
     ):
         """
         Initialize hierarchical composition.
@@ -1317,6 +1374,8 @@ class HierarchicalComposition(nn.Module):
             task_type: Task type
             name: Composition name
             pooling_method: The readout of the last level (``models.readout``).
+            input_width: The width of the composition's node features (needed only to join a
+                first-level member's per-graph output with them).
         """
         super().__init__()
         self.name = name
@@ -1332,6 +1391,8 @@ class HierarchicalComposition(nn.Module):
         # the node input of the next level's message passing.
         self.level_ensembles = nn.ModuleList()
 
+        # Each level receives the previous level's fused output (its widest member's width)
+        incoming = input_width
         for level in self.levels:
             specs = levels_dict[level]
             models = [spec.model for spec in specs]
@@ -1350,9 +1411,12 @@ class HierarchicalComposition(nn.Module):
                 name=f"{name}_Level{level}",
                 readout=level == self.levels[-1],
                 pooling_method=pooling_method,
+                first=level == self.levels[0],
+                incoming=incoming,
             )
 
             self.level_ensembles.append(ensemble)
+            incoming = output_width(ensemble)
 
         # The composition outputs what its last level outputs
         record_output_width(

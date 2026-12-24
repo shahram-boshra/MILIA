@@ -2,8 +2,10 @@
 
 Cases: every registry model (PyG discovery, plugins, ``register_model``) with every task the
 registry offers it and each build variant (``edge_dim`` absent or present when the model takes
-it); ensembles of each strategy the CLI offers with the shipped members and with a member that
-requires edge features; the custom architecture with every task. Each case is checked property by
+it); ensembles of each strategy the CLI offers with the shipped members, with a member that
+requires edge features, and with a position model after and before a message-passing member
+(the composition links: a stage that does not read node features, a per-graph output feeding a
+per-node stage); the custom architecture with every task. Each case is checked property by
 property, each its own test:
 
 - ``build``: the factory builds it with a sample graph;
@@ -180,6 +182,16 @@ def _member_sets(registry) -> dict[str, tuple[str, ...]]:
     sets = {"shipped": members}
     if edge_required:
         sets["edge"] = (members[0], edge_required[0])
+    # A position model (reads z and pos, not x; one row per graph) after and before the first
+    # shipped member: the links of builders/composition_links.py
+    positional = sorted(
+        name
+        for name in registry.list_available_models()
+        if name.startswith("SchNet") and registry.get_metadata(name).supported_tasks
+    )
+    if positional:
+        sets["position_after"] = (members[0], positional[0])
+        sets["position_first"] = (positional[0], members[0])
     return sets
 
 
@@ -322,14 +334,13 @@ def _evaluate(case: Case) -> dict:
     state: dict = {}
     results: dict = {}
 
-    if case.kind == "model":
-        model_class = factory.registry.get_model(case.model)
-        if (
-            get_model_capabilities(model_class, {}).requires_positions
-            and not pyg_typing.WITH_RADIUS
-        ):
-            skip = _Skip("needs pyg-lib's radius operation, absent here")
-            return dict.fromkeys(PROPERTIES, skip)
+    networks = (case.model,) if case.kind == "model" else case.members
+    if not pyg_typing.WITH_RADIUS and any(
+        get_model_capabilities(factory.registry.get_model(name), {}).requires_positions
+        for name in networks
+    ):
+        skip = _Skip("needs pyg-lib's radius operation, absent here")
+        return dict.fromkeys(PROPERTIES, skip)
 
     def build():
         torch.manual_seed(0)

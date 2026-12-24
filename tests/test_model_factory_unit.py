@@ -2376,31 +2376,25 @@ class TestModelFactoryEnsembleModel:
         mock_registry = MagicMock()
         mock_registry_class.return_value = mock_registry
 
+        from milia_pipeline.models.builders.model_composer import CompositionError
+
         mock_composer = MagicMock()
-        # When valid is False and errors are present, it should raise
-        mock_composer.validate_composition.return_value = {
-            "valid": False,
-            "errors": ["Error 1", "Error 2"],
-        }
+        # ModelComposer.build validates the composition and refuses it, naming each error; the
+        # factory surfaces that refusal (it does not log it and carry on)
+        mock_composer.build.side_effect = CompositionError(
+            "Composition validation failed:\n  - Error 1\n  - Error 2\n"
+        )
         mock_parse.return_value = mock_composer
 
         factory = ModelFactory()
 
-        config = {"models": []}
-
-        # Based on the code, it checks if validation['errors'] exists and raises
-        try:
-            _model = factory.create_model(
+        with pytest.raises(ModelInstantiationError, match="validation failed") as refused:
+            factory.create_model(
                 name="ensemble",
-                hyperparameters={"ensemble_config": config},
+                hyperparameters={"ensemble_config": {"models": []}},
                 task_type="graph_regression",
             )
-            # If we got here, check if the error was logged instead of raised
-            # This is the actual behavior based on the log output
-            assert True  # The code logs but may not raise
-        except ModelInstantiationError as e:
-            # If it does raise, verify the message
-            assert "validation failed" in str(e).lower()
+        assert "Error 1" in str(refused.value)
 
 
 # =============================================================================

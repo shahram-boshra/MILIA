@@ -1,5 +1,125 @@
 {
   "known_failures": {
+    "ensemble/hierarchical/position_after/graph_classification/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: Failed to trace builtin operator; strict=False: Could not extract specialized integer from data-dependent expression u3 (unhi"
+    },
+    "ensemble/hierarchical/position_after/graph_classification/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: Failed to trace builtin operator; strict=False: Could not extract specialized integer from data-dependent expression u3 (unhi"
+    },
+    "ensemble/hierarchical/position_after/graph_regression/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: Failed to trace builtin operator; strict=False: Could not extract specialized integer from data-dependent expression u3 (unhi"
+    },
+    "ensemble/hierarchical/position_after/graph_regression/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: Failed to trace builtin operator; strict=False: Could not extract specialized integer from data-dependent expression u3 (unhi"
+    },
+    "ensemble/hierarchical/position_first/graph_classification/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: Failed to trace builtin operator; strict=False: Could not extract specialized integer from data-dependent expression u1 (unhi"
+    },
+    "ensemble/hierarchical/position_first/graph_classification/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: Failed to trace builtin operator; strict=False: Could not extract specialized integer from data-dependent expression u1 (unhi"
+    },
+    "ensemble/hierarchical/position_first/graph_regression/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: Failed to trace builtin operator; strict=False: Could not extract specialized integer from data-dependent expression u1 (unhi"
+    },
+    "ensemble/hierarchical/position_first/graph_regression/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: Failed to trace builtin operator; strict=False: Could not extract specialized integer from data-dependent expression u1 (unhi"
+    },
+    "ensemble/parallel/position_after/graph_classification/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: Constraints violated (num_nodes)! For more information, run with TORCH_LOGS=\"+dynamic\".; strict=False: Could not extract spec"
+    },
+    "ensemble/parallel/position_after/graph_classification/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: Constraints violated (num_nodes)! For more information, run with TORCH_LOGS=\"+dynamic\".; strict=False: Could not extract spec"
+    },
+    "ensemble/parallel/position_after/graph_regression/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: Constraints violated (num_nodes)! For more information, run with TORCH_LOGS=\"+dynamic\".; strict=False: Could not extract spec"
+    },
+    "ensemble/parallel/position_after/graph_regression/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: Constraints violated (num_nodes)! For more information, run with TORCH_LOGS=\"+dynamic\".; strict=False: Could not extract spec"
+    },
+    "ensemble/parallel/position_first/graph_classification/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: Constraints violated (num_nodes)! For more information, run with TORCH_LOGS=\"+dynamic\".; strict=False: Could not extract spec"
+    },
+    "ensemble/parallel/position_first/graph_classification/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: Constraints violated (num_nodes)! For more information, run with TORCH_LOGS=\"+dynamic\".; strict=False: Could not extract spec"
+    },
+    "ensemble/parallel/position_first/graph_regression/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: Constraints violated (num_nodes)! For more information, run with TORCH_LOGS=\"+dynamic\".; strict=False: Could not extract spec"
+    },
+    "ensemble/parallel/position_first/graph_regression/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: Constraints violated (num_nodes)! For more information, run with TORCH_LOGS=\"+dynamic\".; strict=False: Could not extract spec"
+    },
+    "ensemble/sequential/position_after/graph_classification/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: Failed to trace builtin operator; strict=False: Could not extract specialized integer from data-dependent expression u3 (unhi"
+    },
+    "ensemble/sequential/position_after/graph_classification/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: Failed to trace builtin operator; strict=False: Could not extract specialized integer from data-dependent expression u3 (unhi"
+    },
+    "ensemble/sequential/position_after/graph_regression/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: Failed to trace builtin operator; strict=False: Could not extract specialized integer from data-dependent expression u3 (unhi"
+    },
+    "ensemble/sequential/position_after/graph_regression/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: Failed to trace builtin operator; strict=False: Could not extract specialized integer from data-dependent expression u3 (unhi"
+    },
+    "ensemble/sequential/position_first/graph_classification/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: Failed to trace builtin operator; strict=False: Could not extract specialized integer from data-dependent expression u1 (unhi"
+    },
+    "ensemble/sequential/position_first/graph_classification/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: Failed to trace builtin operator; strict=False: Could not extract specialized integer from data-dependent expression u1 (unhi"
+    },
+    "ensemble/sequential/position_first/graph_regression/plain::export_onnx": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": "ONNX export failed: torch.export could not capture the model (strict=True: Failed to trace builtin operator; strict=False: Could not extract specialized integer from data-dependent expression u1 (unhi"
+    },
+    "ensemble/sequential/position_first/graph_regression/plain::export_pt2": {
+      "owner": "F174",
+      "raises": "milia_pipeline.exceptions.ExportError",
+      "reason": ".pt2 export failed: torch.export could not capture the model (strict=True: Failed to trace builtin operator; strict=False: Could not extract specialized integer from data-dependent expression u1 (unhi"
+    },
     "model/DimeNet/graph_classification/plain::export_onnx": {
       "owner": "F174",
       "raises": "milia_pipeline.exceptions.ExportError",

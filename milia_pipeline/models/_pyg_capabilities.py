@@ -158,6 +158,8 @@ def _schnet(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
         outputs=(OutputSpec("property", "graph", "property", width=1),),
         requires_positions=True,
         uses_graph_structure=False,
+        # the atom embedding `h = self.embedding(z)` (schnet.py:285)
+        feature_entry="embedding",
     )
 
 
@@ -175,6 +177,8 @@ def _dimenet(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
         ),
         requires_positions=True,
         uses_graph_structure=False,
+        # the atom embedding of the embedding block, `x = self.emb(x)` on z (dimenet.py:146)
+        feature_entry="emb.emb",
     )
 
 
@@ -213,6 +217,8 @@ def _visnet(hyperparameters: Mapping[str, Any]) -> ModelCapabilities:
         uses_graph_structure=False,
         differentiates_inputs=derivative,
         refusals={EVERY_TASK: _VISNET_DERIVATIVE} if derivative else {},
+        # the atom embedding of its block, `x = self.embedding(z)` (visnet.py:844)
+        feature_entry="representation_model.embedding",
     )
 
 

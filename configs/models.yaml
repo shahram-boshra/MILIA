@@ -249,6 +249,13 @@ models:
     MyEnsemble:
 
       strategy: "parallel"                # "parallel", "sequential", "hierarchical"
+      # sequential / hierarchical: each stage (level) passes its node output to the next. Stages
+      # before the last pass their hidden width (unless a member sets out_channels); only the last
+      # stage or level outputs the task's width. A configured in_channels that differs gets a
+      # learned projection; a member that does not read node features (SchNet, DimeNet, ViSNet)
+      # receives them in its atom embedding; a per-graph output feeding a per-node stage is joined
+      # to the nodes (its atom representation + the broadcast output). Parallel members each
+      # output the task's width.
 
       # Models in ensemble
       models:

@@ -220,6 +220,12 @@ class ModelCapabilities:
             and it cannot run under the ``torch.no_grad`` of evaluation and prediction.
         representation: Where the learned representation is (``RepresentationSpec``), or
             ``None``: the model has no applicability domain.
+        feature_entry: Dotted path of the submodule whose output is the model's per-atom embedding
+            (one row per node, built from the atomic numbers), for a model that does not read
+            node features ``x``; ``None`` when it declares none. Inside a sequential or
+            hierarchical composition the previous stage's node output, projected to that width,
+            is added there (``builders/composition_links.py``); without it, the previous output
+            is fused with the model's output instead.
         head: Why the model's own last layer cannot be trained on as the task's output (one of
             ``HEAD_REASONS``), so the factory adds a prediction head; ``None`` when it can.
         refusals: The task types the model cannot serve, each with the reason (``EVERY_TASK``
@@ -237,6 +243,7 @@ class ModelCapabilities:
     accepts_edge_attr: bool = False
     differentiates_inputs: bool = False
     representation: RepresentationSpec | None = None
+    feature_entry: str | None = None
     head: str | None = None
     refusals: Mapping[str, str] = field(default_factory=dict, hash=False)
     _tasks: tuple[str, ...] = field(init=False, repr=False, compare=False)
@@ -254,6 +261,12 @@ class ModelCapabilities:
             raise ModelCapabilityError(
                 "ModelCapabilities.representation must be a RepresentationSpec or None, got "
                 f"{type(self.representation).__name__}"
+            )
+        if self.feature_entry is not None and (
+            not isinstance(self.feature_entry, str) or not all(self.feature_entry.split("."))
+        ):
+            raise ModelCapabilityError(
+                f"ModelCapabilities.feature_entry must be a dotted path, got {self.feature_entry!r}"
             )
         primary = self.outputs[0]
         key = (primary.level, primary.kind)
@@ -573,6 +586,10 @@ def check_model_capabilities(
     floating-point tensor with one row per node or per graph as declared, the same width on both
     batches, and not the input features themselves (a first layer's input is not learned).
 
+    A declared ``feature_entry`` resolves to a submodule that runs exactly once per forward and
+    outputs one floating-point row per node, of the width its attributes give (the width a
+    composition projects the previous stage's output to).
+
     A declared ``head`` is proved on the model built without it (``_head_problems``), then the
     model is built the way the factory builds it (hidden width + prediction head) and checked: its
     output has ``out_channels`` columns and its representation (the network's own, else the
@@ -627,6 +644,8 @@ def check_model_capabilities(
         )
     if capabilities.representation is not None:
         problems.extend(_representation_problems(model, capabilities.representation, graphs))
+    if capabilities.feature_entry is not None:
+        problems.extend(_feature_entry_problems(model, capabilities.feature_entry, batch))
     if capabilities.head is not None and results and torch.is_tensor(results[0]):
         problems.extend(
             _head_problems(model_class, hyperparameters, capabilities, model, batch, results[0])
@@ -738,6 +757,49 @@ def _headed_problems(
         problems.extend(
             f"with its prediction head, {problem}"
             for problem in _representation_problems(model, headed.representation, graphs)
+        )
+    return problems
+
+
+def _feature_entry_problems(model: torch.nn.Module, path: str, batch: Any) -> list[str]:
+    """What is wrong with ``model``'s declared atom embedding on ``batch``."""
+    from milia_pipeline.models.representation import (
+        RepresentationUnavailableError,
+        resolve_submodule,
+    )
+
+    try:
+        module = resolve_submodule(model, path)
+    except RepresentationUnavailableError as error:
+        return [f"feature_entry: {error.reason}"]
+    outputs: list[Any] = []
+    handle = module.register_forward_hook(lambda _m, _a, out: outputs.append(out))
+    try:
+        _call_as_planned(model, batch)
+    finally:
+        handle.remove()
+    if len(outputs) != 1:
+        return [f"feature_entry {path!r} ran {len(outputs)} times in one forward, not once"]
+    value = outputs[0]
+    width = next(
+        (
+            getattr(module, name)
+            for name in ("out_features", "embedding_dim", "out_channels", "hidden_channels")
+            if isinstance(getattr(module, name, None), int)
+        ),
+        None,
+    )
+    problems = []
+    if not torch.is_tensor(value) or value.dim() != 2 or not value.is_floating_point():
+        problems.append(f"feature_entry {path!r} output is not a 2-D floating-point tensor")
+    elif value.size(0) != batch.num_nodes:
+        problems.append(
+            f"feature_entry {path!r} gives {value.size(0)} rows, not one per node "
+            f"({batch.num_nodes})"
+        )
+    elif width is None or value.size(-1) != width:
+        problems.append(
+            f"feature_entry {path!r} width {value.size(-1)}, its attributes give {width}"
         )
     return problems
 
