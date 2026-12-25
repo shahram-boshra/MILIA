@@ -53,7 +53,7 @@ class TestFeaturization:
 
     @pytest.mark.filterwarnings(
         "ignore:SDFConverter:DeprecationWarning"
-    )  # deprecated path, kept until 2.0.0
+    )  # deprecated path, kept until 3.0.0
     def test_sdf_molecules_get_hydrogens(self, tmp_path):
         from rdkit import Chem
 

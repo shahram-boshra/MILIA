@@ -852,7 +852,7 @@ class SDFConverter(BaseDataConverter):
         Reads the file without its hydrogens and their coordinates (RDKit's default
         ``removeHs=True``), so the graph is not the molecule the file records. Use
         ``milia_pipeline.molecules.structure_inputs.read_sdf`` (every atom and its coordinates)
-        and the model's structure path (``Predictor.prepare_structures``). Removed in 2.0.0.
+        and the model's structure path (``Predictor.prepare_structures``). Removed in 3.0.0.
 
     Dependency Injection Pattern:
     - Accepts optional working_root_dir for path resolution
@@ -1325,7 +1325,7 @@ def convert_sdf_to_pyg_list(
     .. deprecated::
         Reads the file without its hydrogens and their coordinates (``SDFConverter``). Use
         ``milia_pipeline.molecules.structure_inputs.read_sdf`` and the model's structure path
-        (``Predictor.prepare_structures``). Removed in 2.0.0.
+        (``Predictor.prepare_structures``). Removed in 3.0.0.
 
     ========================================================================
     FIX 24: MULTI-MOLECULE SDF FILE SUPPORT FOR PREDICTION

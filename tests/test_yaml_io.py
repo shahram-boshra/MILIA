@@ -24,13 +24,40 @@ REPO = Path(__file__).resolve().parents[1]
 REPEATED = "data:\n  root: /a\n  limit: 200\n  root: /b\n"
 
 
+# Directories that hold no shipped YAML: version control, environments, build output and caches
+# (the test image's /app holds its .venv and no .git).
+_NOT_SHIPPED = {
+    ".git",
+    ".venv",
+    "venv",
+    "build",
+    "dist",
+    "__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
+}
+
+
 def _tracked_yaml() -> list[Path]:
-    listed = subprocess.run(
-        ["git", "ls-files", "*.yaml", "*.yml"], cwd=REPO, capture_output=True, text=True
+    """The repository's YAML files: the tracked ones in a git work tree, else every one on disk.
+
+    The test image has no git executable and no .git (.dockerignore), so the files come from the tree
+    copied into it, with the directories that ship no YAML left out.
+    """
+    try:
+        listed = subprocess.run(
+            ["git", "ls-files", "*.yaml", "*.yml"], cwd=REPO, capture_output=True, text=True
+        )
+    except FileNotFoundError:  # no git executable
+        listed = None
+    if listed is not None and listed.returncode == 0:
+        return [REPO / name for name in listed.stdout.split()]
+    return sorted(
+        path
+        for pattern in ("*.yaml", "*.yml")
+        for path in REPO.rglob(pattern)
+        if not _NOT_SHIPPED.intersection(path.relative_to(REPO).parts[:-1])
     )
-    if listed.returncode != 0:
-        return sorted(REPO.glob("configs/*.yaml"))
-    return [REPO / name for name in listed.stdout.split()]
 
 
 class TestRepeatedKeys:

@@ -575,7 +575,7 @@ class DMCDatasetHandler(DatasetHandler):
 
         .. deprecated::
             ``uncertainty_weight``, ``relative_uncertainty`` and ``high_uncertainty`` are still
-            stored for code that reads them and will be removed in MILIA 2.0.0: nothing in MILIA
+            stored for code that reads them and will be removed in MILIA 3.0.0: nothing in MILIA
             reads them (training computes its weights from ``uncertainty``), and the
             relative-uncertainty flag compares the error bar with the total energy, not a measure
             of the label's precision.

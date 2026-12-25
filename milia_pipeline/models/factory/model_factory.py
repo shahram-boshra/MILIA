@@ -1344,7 +1344,7 @@ class ModelFactory:
         logger.info(f"Creating model: {name} for task: {task_type}")
 
         # =====================================================================
-        # PHASE 7: HANDLE CUSTOM ARCHITECTURES (deprecated; removed in 2.0.0)
+        # PHASE 7: HANDLE CUSTOM ARCHITECTURES (deprecated; removed in 3.0.0)
         # =====================================================================
         if name.lower() == "custom":
             warn_deprecated(CUSTOM_ARCHITECTURE_DEPRECATION)

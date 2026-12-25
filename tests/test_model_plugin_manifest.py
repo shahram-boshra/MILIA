@@ -270,7 +270,7 @@ def _model(**fields) -> dict:
     ],
 )
 def test_legacy_key_is_mapped_and_warns_against_the_manifest_file(legacy, check):
-    with pytest.warns(DeprecationWarning, match="removed in MILIA 2.0.0") as record:
+    with pytest.warns(DeprecationWarning, match="removed in MILIA 3.0.0") as record:
         manifest = parse_manifest(copy.deepcopy(legacy), SOURCE)
 
     assert check(manifest)

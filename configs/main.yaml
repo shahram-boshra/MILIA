@@ -26,7 +26,7 @@ global_constants:
 # ─────────────────────────────
 # Atomic Energies (in Hartrees)
 # ─────────────────────────────
-# DEPRECATED, removed in MILIA 2.0.0: these values record no level of theory or source, and MILIA
+# DEPRECATED, removed in MILIA 3.0.0: these values record no level of theory or source, and MILIA
 # no longer uses them. Atomization energies use each dataset's '<dataset>_config.atomic_references'
 # (configs/datasets/*.yaml; docs/atomic_reference_energies.md). Reading ATOMIC_ENERGIES_HARTREE warns.
 atomic_energies_hartree:
@@ -72,7 +72,7 @@ data_config:
       # Pass coordinates to structural feature extraction for 3D features
       pass_coordinates: true
       # Pass each dataset's atomic charges (its atomic_charges_property) to the atomic_charge feature.
-      # Replaces pass_mulliken_charges (deprecated; read when this key is absent, removed in 2.0.0).
+      # Replaces pass_mulliken_charges (deprecated; read when this key is absent, removed in 3.0.0).
       pass_atomic_charges: true
       # Enable stereochemistry assignment before structural feature extraction
       enable_stereochemistry_preprocessing: true

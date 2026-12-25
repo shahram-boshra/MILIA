@@ -28,15 +28,27 @@ property, each its own test:
 A failing case listed in ``contract_known_failures.json`` is a strict ``xfail`` of its exception
 type (see ``contract_baseline``). A case needing a kernel or extra this environment lacks is
 skipped with its name.
+
+Each case is evaluated in a worker process, a fresh interpreter (``spawn``) retired after
+``CASES_PER_WORKER`` cases: every ``torch.export`` keeps memory alive in the process that calls it
+(pytorch/pytorch#207845), so evaluating every case in the test process grows its memory by about
+1 GB over the matrix. The worker evaluates a case under the test's warning filters; its outcomes
+and warnings return to the test process, which records, raises and reports them as before.
 """
 
 from __future__ import annotations
 
 import contextlib
 import copy
-import functools
+import multiprocessing
+import os
+import pickle
 import sys
 import tempfile
+import traceback
+import warnings
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -102,6 +114,11 @@ _TASK_SETTINGS = {
 }
 _ATOL, _RTOL = 1e-5, 1e-4
 _SHIPPED_MODELS = Path(__file__).resolve().parents[1] / "configs" / "models.yaml"
+# Cases one worker process evaluates before a fresh one replaces it: the memory the exports of
+# one worker keep is bounded by this many cases. Set the environment variable to lower it on a
+# host with little memory, or to raise it for fewer worker starts
+CASES_PER_WORKER_ENV = "MILIA_CONTRACT_CASES_PER_WORKER"
+CASES_PER_WORKER = int(os.environ.get(CASES_PER_WORKER_ENV, "20"))
 
 
 @contextlib.contextmanager
@@ -238,15 +255,108 @@ _BASELINE = baseline.load()
 KNOWN = _BASELINE["known_failures"]
 
 
-@pytest.fixture(scope="module")
-def plugins():
-    with _plugins_discovered():
-        yield
-
-
 class _Skip:
     def __init__(self, reason: str):
         self.reason = reason
+
+
+_WORKER_PLUGINS = contextlib.ExitStack()
+
+
+def _start_worker() -> None:
+    """A worker process's set-up: the shipped plugins discovered for the cases it evaluates."""
+    _WORKER_PLUGINS.enter_context(_plugins_discovered())
+
+
+def _portable(error: BaseException) -> BaseException:
+    """``error`` as it crosses back to the test process: the exception itself, with the worker's
+    traceback as a note, when pickle restores it to its own type; otherwise a
+    ``baseline.WorkerFailure`` naming its type and message."""
+    trace = "".join(traceback.format_exception(error))
+    try:
+        restored = pickle.loads(pickle.dumps(error))
+    except Exception:
+        restored = None
+    if type(restored) is not type(error):
+        return baseline.WorkerFailure(
+            f"{baseline.type_name(error)}: {baseline.reason(error)}\n{trace}"
+        )
+    restored.add_note(f"Raised in the contract worker process:\n{trace}")
+    return restored
+
+
+def _evaluate_in_worker(case: Case, filters: list) -> tuple[dict, list]:
+    """``_evaluate`` in a worker process under the test's warning filters (pytest's
+    ``filterwarnings`` configuration and marks, so an ``error`` filter fails the property as in
+    the test process): its outcomes, exceptions made portable, and the warnings it emitted."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.filters[:] = filters
+        outcomes = _evaluate(case)
+    emitted = [(str(w.message), w.category, w.filename, w.lineno) for w in caught]
+    portable = {
+        name: _portable(outcome) if isinstance(outcome, BaseException) else outcome
+        for name, outcome in outcomes.items()
+    }
+    return portable, emitted
+
+
+class _Workers:
+    """Cases evaluated one at a time in a worker process, replaced after ``per_worker`` cases.
+
+    Each worker is a ``ProcessPoolExecutor`` of one ``spawn`` process, shut down after its
+    cases; ``max_tasks_per_child`` is not used, as CPython documents that it can hang
+    (python/cpython#115634). A worker that dies (killed, out of memory) fails its case with
+    ``BrokenProcessPool``, and the next case gets a fresh worker.
+    """
+
+    def __init__(self, per_worker: int):
+        if per_worker < 1:
+            raise ValueError(f"{CASES_PER_WORKER_ENV} must be at least 1, not {per_worker}")
+        self._per_worker = per_worker
+        self._pool: ProcessPoolExecutor | None = None
+        self._evaluated = 0
+        self._outcomes: dict[Case, dict] = {}
+
+    def outcomes(self, case: Case) -> dict:
+        if case not in self._outcomes:
+            self._outcomes[case] = self._run(case)
+        return self._outcomes[case]
+
+    def _run(self, case: Case) -> dict:
+        if self._pool is None:
+            self._pool = ProcessPoolExecutor(
+                max_workers=1,
+                mp_context=multiprocessing.get_context("spawn"),
+                initializer=_start_worker,
+            )
+        try:
+            outcomes, emitted = self._pool.submit(
+                _evaluate_in_worker, case, list(warnings.filters)
+            ).result()
+        except BrokenProcessPool as error:
+            self.close()
+            return dict.fromkeys(PROPERTIES, error)
+        finally:
+            self._evaluated += 1
+            if self._evaluated % self._per_worker == 0:
+                self.close()
+        for message, category, filename, lineno in emitted:  # reported by pytest as before
+            warnings.warn_explicit(message, category, filename, lineno)
+        return outcomes
+
+    def close(self) -> None:
+        if self._pool is not None:
+            self._pool.shutdown(wait=True, cancel_futures=True)
+            self._pool = None
+
+
+@pytest.fixture(scope="module")
+def workers():
+    pool = _Workers(CASES_PER_WORKER)
+    try:
+        yield pool
+    finally:
+        pool.close()
 
 
 def _settings(case: Case, edge_width: int, in_width: int) -> dict:
@@ -327,7 +437,6 @@ def _missing_dependency(error: BaseException) -> str | None:
     return None
 
 
-@functools.cache
 def _evaluate(case: Case) -> dict:
     """Every property of ``case``: ``None`` (passed), the exception, or a ``_Skip``."""
     graphs = _molecules(case.task)
@@ -505,8 +614,8 @@ def _evaluate(case: Case) -> dict:
         for prop in PROPERTIES
     ],
 )
-def test_contract(plugins, case, prop):
-    outcome = _evaluate(case)[prop]
+def test_contract(workers, case, prop):
+    outcome = workers.outcomes(case)[prop]
     case_id = f"{case.id}::{prop}"
     if isinstance(outcome, _Skip):
         baseline.record(case_id, None, skipped=outcome.reason)
@@ -540,3 +649,42 @@ def test_the_matrix_covers_every_kind_task_and_strategy():
     assert {("GCN", "graph_regression"), ("GAE", "link_prediction")} <= model_pairs
     assert PLUGIN_MODELS and {c.model for c in CASES} >= PLUGIN_MODELS
     assert any(c.variant == "edge_dim" for c in CASES)
+
+
+def test_a_worker_failure_returns_with_its_type_and_the_worker_traceback():
+    try:
+        raise ValueError("bad width")
+    except ValueError as error:
+        returned = _portable(error)
+    assert type(returned) is ValueError and str(returned) == "bad width"
+    assert "Raised in the contract worker process" in "".join(returned.__notes__)
+
+
+def test_a_worker_failure_pickle_cannot_carry_returns_as_its_type_name_and_message():
+    class Local(Exception):  # a local class: pickle cannot find it by name
+        pass
+
+    returned = _portable(Local("no pickle"))
+    assert isinstance(returned, baseline.WorkerFailure)
+    assert str(returned).startswith(f"{baseline.type_name(Local('x'))}: no pickle")
+
+
+def test_the_worker_applies_the_test_warning_filters_and_returns_its_warnings(monkeypatch):
+    case = Case("custom", "layers", "graph_regression", "plain")
+
+    def warn(_case):
+        warnings.warn("old option", DeprecationWarning, stacklevel=1)
+        return {}
+
+    monkeypatch.setattr(sys.modules[__name__], "_evaluate", warn)
+    with pytest.raises(DeprecationWarning, match="old option"):
+        _evaluate_in_worker(case, [("error", None, DeprecationWarning, None, 0)])
+    _, emitted = _evaluate_in_worker(case, [("always", None, Warning, None, 0)])
+    assert [(message, category) for message, category, *_ in emitted] == [
+        ("old option", DeprecationWarning)
+    ]
+
+
+def test_cases_per_worker_must_be_positive():
+    with pytest.raises(ValueError, match=CASES_PER_WORKER_ENV):
+        _Workers(0)

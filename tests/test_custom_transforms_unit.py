@@ -677,7 +677,7 @@ class TestNormalizeVibrationalModes:
 # =============================================================================
 
 
-# Deprecated (removal 2.0.0); the warning is tested in tests/test_uncertainty_deprecations.py
+# Deprecated (removal 3.0.0); the warning is tested in tests/test_uncertainty_deprecations.py
 @pytest.mark.filterwarnings("ignore:FilterByDMCUncertainty is deprecated:FutureWarning")
 class TestFilterByDMCUncertainty:
     """Test suite for FilterByDMCUncertainty transform"""

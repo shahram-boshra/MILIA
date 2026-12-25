@@ -4,7 +4,7 @@
 configuration where standard training reads each category (``best_params.apply_best_params``) and
 runs ``_run_standard_training``: the final checkpoint records what any training records. A failed
 final training fails the run. ``HPOManager.train_final_model`` (a second training path) is
-deprecated until 2.0.0.
+deprecated until 3.0.0.
 """
 
 from __future__ import annotations

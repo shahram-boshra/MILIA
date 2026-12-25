@@ -34,7 +34,7 @@ Your own directories, including ones outside the package tree, go in
 `models.plugins.plugin_paths`: absolute, `~/...`, or relative to the configuration root (the
 `configs/` directory, or the directory of a single configuration file). A relative path that
 exists only relative to the working directory still works, with a deprecation warning, until
-MILIA 2.0.0. A path that is not an existing directory is logged and skipped.
+MILIA 3.0.0. A path that is not an existing directory is logged and skipped.
 
 ## Using a plugin model
 
@@ -65,7 +65,7 @@ models:
 An ensemble may combine PyG and plugin models in any proportion. Sequential and hierarchical
 ensembles feed each member the previous member's output, so their members must be chainable
 (see the model conventions in `user_template/README.md`). The deprecated custom architecture
-(`model_name: custom`, removal in 2.0.0) is replaced by a model plugin: write the architecture as a plugin model and
+(`model_name: custom`, removal in 3.0.0) is replaced by a model plugin: write the architecture as a plugin model and
 use it by name.
 
 ## Distributing a model plugin as a package

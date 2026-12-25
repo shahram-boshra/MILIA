@@ -45,7 +45,7 @@ plugins:
     # - deprecated_transform_v1
     # - experimental_buggy_plugin
 
-  # Deprecated keys (no effect; each warns when set, removal in 2.0.0):
+  # Deprecated keys (no effect; each warns when set, removal in 3.0.0):
   #   validation_level, trusted_plugins, allow_experimental, allow_override_builtin,
   #   enforce_checksums, security_scanning, max_plugins, require_metadata,
   #   fail_on_plugin_error, initialization_timeout, log_level, log_discovery,

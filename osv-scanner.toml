@@ -6,7 +6,7 @@
 [[IgnoredVulns]]
 id = "CVE-2025-3000"
 effectiveUntil = 2027-02-15
-reason = "torch 2.12.1, low, local memory corruption in torch.jit.script, reached only through MILIA's deprecated TorchScript Python API (removed in 2.0.0; no configuration or CLI option calls it); fixed in 2.13.0, for which no PyG release declares support yet (F55)"
+reason = "torch 2.12.1, low, local memory corruption in torch.jit.script, reached only through MILIA's deprecated TorchScript Python API (removed in 3.0.0; no configuration or CLI option calls it); fixed in 2.13.0, for which no PyG release declares support yet (F55)"
 
 [[IgnoredVulns]]
 id = "CVE-2026-59890"

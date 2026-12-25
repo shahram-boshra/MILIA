@@ -4,7 +4,7 @@ Deprecated alias of :mod:`milia_pipeline.models.model_plugin_system`.
 
 The model plugin loader now lives at ``milia_pipeline.models.model_plugin_system``.
 This package re-exports the same objects under the old import paths and will be
-removed in MILIA 2.0.0. Importing it emits a ``DeprecationWarning``.
+removed in MILIA 3.0.0. Importing it emits a ``DeprecationWarning``.
 
 Migration:
     from milia_pipeline.models.plugins import discover_plugins
@@ -24,7 +24,7 @@ import warnings
 from milia_pipeline.models import model_plugin_system as _impl
 
 warnings.warn(
-    "milia_pipeline.models.plugins is deprecated and will be removed in MILIA 2.0.0; "
+    "milia_pipeline.models.plugins is deprecated and will be removed in MILIA 3.0.0; "
     "import from milia_pipeline.models.model_plugin_system instead.",
     DeprecationWarning,
     stacklevel=2,

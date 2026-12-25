@@ -4,7 +4,7 @@
 included, with its coordinates, built as the training dataset built its molecules); a model that
 does not accept structures refuses the file with what to do instead. ``SDFConverter`` and
 ``convert_sdf_to_pyg_list``, which read the file without its hydrogens and featurize the molecule
-from its SMILES, are deprecated until 2.0.0; a graph rebuilt from an identifier keeps no positions
+from its SMILES, are deprecated until 3.0.0; a graph rebuilt from an identifier keeps no positions
 of its source record, which describe other atoms in another order (PyG ``Data.pos``: one row per
 node).
 """
@@ -24,7 +24,7 @@ from milia_pipeline.models.post_training import convert_sdf_to_pyg_list, convert
 from milia_pipeline.models.post_training.checkpoint.checkpoint_manager import CheckpointManager
 
 CONFIG = {"atom": ["degree", "is_aromatic"], "bond": ["bond_type"]}
-DEPRECATED = r"SDFConverter .* is deprecated and will be removed in MILIA 2\.0\.0.*read_sdf"
+DEPRECATED = r"SDFConverter .* is deprecated and will be removed in MILIA 3\.0\.0.*read_sdf"
 
 
 def _sdf(path, smiles="OCC"):

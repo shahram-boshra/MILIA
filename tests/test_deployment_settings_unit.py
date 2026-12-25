@@ -83,14 +83,14 @@ def test_the_earlier_section_warns_once_per_key_and_is_ignored(caplog):
         "models.deployment.optimization.distillation",
         "models.deployment.monitoring",
     ]
-    assert all("will be removed in 2.0.0" in str(w.message) for w in recorded)
+    assert all("will be removed in 3.0.0" in str(w.message) for w in recorded)
     assert len([r for r in caplog.records if "is deprecated" in r.getMessage()]) == 8
     assert settings == DeploymentSettings()
 
 
 def test_an_optimization_block_without_known_keys_still_warns():
     assert deprecated_deployment_config_keys({"optimization": {}}) == [
-        "models.deployment.optimization is deprecated and will be removed in 2.0.0: "
+        "models.deployment.optimization is deprecated and will be removed in 3.0.0: "
         "it has no effect"
     ]
 
@@ -154,7 +154,7 @@ class TestEarlierPythonApi:
         from milia_pipeline.models.utils.config_bridge import ModelConfig
 
         config = ModelConfig()
-        with pytest.warns(DeprecationWarning, match="removed in MILIA 2.0.0"):
+        with pytest.warns(DeprecationWarning, match="removed in MILIA 3.0.0"):
             config.deployment  # noqa: B018
 
     def test_is_phase_enabled_does_not_warn(self):

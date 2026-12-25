@@ -495,20 +495,20 @@ class TestSmokeLoggerExists:
 
 
 class TestSmokePathUtilsRemoved:
-    """§1.2 — Path utilities have been removed (v2.0.0 DI refactoring)."""
+    """§1.2 — Path utilities have been removed (Dependency Injection refactoring)."""
 
     @pytest.mark.smoke
     def test_resolve_path_not_exported(self, post_training_pkg):
-        """``resolve_path`` should NOT be available (removed in v2.0.0)."""
+        """``resolve_path`` should NOT be available (removed by the Dependency Injection refactoring)."""
         assert not hasattr(post_training_pkg, "resolve_path"), (
-            "resolve_path should have been removed in v2.0.0 (Dependency Injection refactoring)"
+            "resolve_path should have been removed by the Dependency Injection refactoring"
         )
 
     @pytest.mark.smoke
     def test_path_utils_sublist_is_empty(self, post_training_pkg):
-        """``__all_path_utils__`` should be an empty list (v2.0.0)."""
+        """``__all_path_utils__`` should be an empty list."""
         sublist = post_training_pkg.__all_path_utils__
-        assert sublist == [], f"__all_path_utils__ should be [] (v2.0.0), got {sublist}"
+        assert sublist == [], f"__all_path_utils__ should be [], got {sublist}"
 
 
 # ===================================================================
@@ -1123,17 +1123,17 @@ class TestContractPublicAPISurface:
 
 
 class TestContractDependencyInjectionPattern:
-    """§2 — Dependency Injection pattern validation (v2.0.0)."""
+    """§2 — Dependency Injection pattern validation."""
 
     @pytest.mark.contract
     def test_no_path_utils_export(self, post_training_pkg, all_names):
         """
-        No path utility names (removed in v2.0.0) appear in ``__all__``.
+        No path utility names (removed by the Dependency Injection refactoring) appear in ``__all__``.
         """
         removed_names = {"resolve_path", "get_working_root", "PathResolver"}
         all_set = set(all_names)
         found = removed_names & all_set
-        assert not found, f"Path utility names still in __all__ after v2.0.0 removal: {found}"
+        assert not found, f"Path utility names still in __all__ after their removal: {found}"
 
     @pytest.mark.contract
     def test_version_matches_package(self, post_training_pkg):

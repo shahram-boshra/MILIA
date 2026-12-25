@@ -791,7 +791,7 @@ class TestEdgeDeploymentStrategy:
 
     @staticmethod
     def _strategy(config):
-        with pytest.warns(DeprecationWarning, match="removed in MILIA 2.0.0"):
+        with pytest.warns(DeprecationWarning, match="removed in MILIA 3.0.0"):
             return EdgeDeploymentStrategy(config, verbose=False)
 
     @pytest.mark.parametrize("target", ["mobile", "iot"])
@@ -829,7 +829,7 @@ class TestEdgeDeploymentStrategy:
         result = strategy.deploy(package)
 
         assert (result["target"], result["status"]) == ("mobile", "prepared")
-        assert "removed in MILIA 2.0.0" in result["message"]
+        assert "removed in MILIA 3.0.0" in result["message"]
         assert strategy.is_deployed is True
 
     def test_deploy_rejects_a_directory_without_a_package(self, edge_config, temp_dir):
@@ -1129,7 +1129,7 @@ class TestDeploymentManager:
     def test_initialization_edge_target_is_deprecated(self, target):
         """The mobile and IoT targets still resolve, with a DeprecationWarning."""
         config = DeploymentConfig(target=target)
-        with pytest.warns(DeprecationWarning, match="removed in MILIA 2.0.0"):
+        with pytest.warns(DeprecationWarning, match="removed in MILIA 3.0.0"):
             manager = DeploymentManager(config=config, verbose=False)
         assert isinstance(manager.strategy, EdgeDeploymentStrategy)
 

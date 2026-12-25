@@ -8,7 +8,7 @@ DYNAMIC: Works with ANY model via registry lookup
 PRODUCTION-READY: Returns complete model_info for downstream usage
 FUTURE-PROOF: New models automatically supported
 
-Dependency Injection Pattern (v2.0.0):
+Dependency Injection Pattern:
 - All components require explicit `working_root_dir: Path` parameter
 - No hidden config loading (Service Locator anti-pattern removed)
 - Follows CallbackFactory pattern from models/training/callbacks.py
@@ -19,7 +19,7 @@ Implementation Status:
     - Phase 2: Model Loading & Inference ✅
     - Phase 3: Data Preparation ✅
     - Phase 4: Transfer Learning ✅
-    - Phase 7: Dependency Injection Refactoring ✅ (v2.0.0)
+    - Phase 7: Dependency Injection Refactoring ✅
 
 Usage:
     # Caller computes working_root_dir from config (Dependency Injection)
@@ -96,7 +96,7 @@ __author__ = "MILIA Team"
 
 
 # =============================================================================
-# PATH UTILITIES REMOVED (v2.0.0)
+# PATH UTILITIES REMOVED
 # =============================================================================
 # Path resolution is now handled via Dependency Injection pattern.
 # All components require explicit `working_root_dir: Path` parameter.
@@ -195,7 +195,7 @@ except ImportError as e:
 # PUBLIC API
 # =============================================================================
 
-# Path utilities removed in v2.0.0 - see migration guide above
+# Path utilities removed (Dependency Injection refactoring) - see migration guide above
 __all_path_utils__ = []
 
 # Core exports (always available)

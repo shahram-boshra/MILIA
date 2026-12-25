@@ -103,7 +103,7 @@ class OptimizationConfig(BaseModel):
         distillation_alpha: Weight for distillation loss
         export_onnx: Enable ONNX export
         optimize_for_mobile: Optimize for mobile deployment (TorchScript lite interpreter;
-            deprecated, removed in 2.0.0; a ``ModelOptimizer`` built with it warns)
+            deprecated, removed in 3.0.0; a ``ModelOptimizer`` built with it warns)
     """
 
     quantization_enabled: bool = False
@@ -191,7 +191,7 @@ class ModelOptimizer:
             distillation_alpha: Weight for distillation loss
             export_onnx: Enable ONNX export
             optimize_for_mobile: Optimize for mobile deployment (deprecated: emits
-                ``DeprecationWarning``; removed in 2.0.0)
+                ``DeprecationWarning``; removed in 3.0.0)
             verbose: Whether to log information
         """
         if optimize_for_mobile:
@@ -616,7 +616,7 @@ class ModelOptimizer:
 
     def optimize_for_mobile(self, model: nn.Module, example_inputs: tuple, filepath: str | Path):
         """
-        Optimize model for mobile deployment (deprecated, removed in 2.0.0).
+        Optimize model for mobile deployment (deprecated, removed in 3.0.0).
 
         Traces ``model`` and saves it for PyTorch's TorchScript lite interpreter, which PyTorch
         has replaced with ExecuTorch.

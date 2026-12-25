@@ -1632,7 +1632,7 @@ class HPOManager:
             A second training path: its checkpoint records no run information, target scaling,
             input reference or featurization, so it cannot be served as trained. ``milia --train
             --hpo`` trains the final model through standard training
-            (``milia_pipeline.models.hpo.best_params.apply_best_params``). Removed in 2.0.0.
+            (``milia_pipeline.models.hpo.best_params.apply_best_params``). Removed in 3.0.0.
 
         This method implements the Optuna best practice of retraining with
         best parameters after hyperparameter optimization completes.

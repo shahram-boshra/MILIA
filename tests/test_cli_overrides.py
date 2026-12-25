@@ -5,7 +5,7 @@ Each case parses real arguments, merges them into the run's configuration
 pipeline builds from: the filter and processing containers, the dataset constants, the descriptor
 accessors, the models section. A flag precedes the configuration files (CLI Guidelines).
 
-Flags that were accepted but never read keep parsing until 2.0.0 and warn when used (SemVer: a
+Flags that were accepted but never read keep parsing until 3.0.0 and warn when used (SemVer: a
 removal waits for a major release; Kubernetes deprecation policy rule #6); a training setting
 written under ``models.hyperparameters``, which no training path reads, warns and names its
 place in ``models.training``. A parser flag that no code reads and that is not deprecated fails

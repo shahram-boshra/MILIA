@@ -1729,7 +1729,7 @@ def detect_dmc_statistical_outliers(
     and other statistical criteria.
 
     .. deprecated::
-        Removed in MILIA 2.0.0. Its relative-uncertainty flag (σ/|Etot| > 10 %) compares the
+        Removed in MILIA 3.0.0. Its relative-uncertainty flag (σ/|Etot| > 10 %) compares the
         error bar with the total energy, not a measure of the label's precision. Use
         ``filter_config.dmc_uncertainty_filter.max_uncertainty``.
 
@@ -1859,7 +1859,7 @@ def calculate_dmc_uncertainty_weights(
     Calculates uncertainty weights for a batch of DMC molecules.
 
     .. deprecated::
-        Removed in MILIA 2.0.0. Training never used these weights. Use
+        Removed in MILIA 3.0.0. Training never used these weights. Use
         ``models.training.loss.sample_weighting``.
 
     Note: This function is kept for backward compatibility but new code should use

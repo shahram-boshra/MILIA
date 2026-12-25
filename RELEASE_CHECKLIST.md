@@ -18,6 +18,13 @@ Determine the new version `X.Y.Z` per [Semantic Versioning](https://semver.org/s
 - **Minor** (1.1.0 → 1.2.0): backward-compatible new features.
 - **Major** (1.1.0 → 2.0.0): breaking changes.
 
+Decide from every entry under `## [Unreleased]`, not from a plan made earlier. Any entry that makes a use
+of the public interface fail or behave differently ([docs/api/index.md](docs/api/index.md), "Public API
+and compatibility"), a `Removed` entry included, makes the release major, even when it corrects behaviour
+that gave wrong results; the release's section then opens with `### Upgrade notes`. A major release that
+leaves deprecations in place moves their removal release
+(`milia_pipeline._deprecation_policy.REMOVAL_VERSION`) to the next major release.
+
 ### Step 2 — Update `__version__` (Single Source of Truth)
 
 File: `milia_pipeline/__init__.py`, line containing `__version__`.

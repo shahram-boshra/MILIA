@@ -169,7 +169,7 @@ models:
       #     indices: null                    # Use all columns
 
   # ───────────────────────────────────────────────────────────
-  # CUSTOM ARCHITECTURE (DEPRECATED - selected by model_name "custom"; removed in MILIA 2.0.0)
+  # CUSTOM ARCHITECTURE (DEPRECATED - selected by model_name "custom"; removed in MILIA 3.0.0)
   # Migration: write the architecture as a model plugin (milia_pipeline/plugins/models/
   # user_template) and select it by name, alone or as an ensemble member.
   # Define your own architecture with ANY NUMBER of layers in ANY ORDER
@@ -1062,7 +1062,7 @@ models:
   # ───────────────────────────────────────────────────────────
   # What MILIA does with the trained model (milia_pipeline/models/deployment/settings.py).
   # Unknown keys are errors. The keys of the earlier section (strategy, edge, cloud,
-  # federated, optimization, monitoring) still load, warn and are ignored; removal in 2.0.0.
+  # federated, optimization, monitoring) still load, warn and are ignored; removal in 3.0.0.
   deployment:
     enabled: false                       # true: gate, package, verify (export, predict) after training
     target: "container"                  # aws, gcp, azure, container, local

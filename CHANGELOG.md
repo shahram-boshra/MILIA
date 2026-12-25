@@ -7,6 +7,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-25
+
+### Upgrade notes
+
+2.0.0 changes what MILIA accepts and what it writes. Nothing that worked correctly is removed: each item below
+refuses or replaces behaviour that gave wrong results or never ran, and the entries under Added, Changed, Removed
+and Fixed give the details. Deprecated features keep working and warn; every deprecation now names 3.0.0 as its
+removal release.
+
+- **Re-process datasets** (`milia --process --force-reload`):
+  - every dataset: graphs now store their target names (`y_property_names`) and `molecular_charge`, and a
+    configured graph property that is missing or malformed for a molecule refuses that molecule;
+  - DFT (VQM24): `x` gains `Vesp` (18 → 19 columns); ANI-1x and ANI-1ccx: `x` gains the `atomic_charge` column
+    (Hirshfeld charges);
+  - QM9, DFT, DMC and any dataset with the `identifier_coordinate_based` strategy: each molecule is now the
+    record's molecule (atoms at their own coordinates); a processed file without its `.molecules.json` record is
+    rebuilt from the raw files;
+  - ANI-2x, rMD17, xxMD and QDπ: per-atom forces are stored in `node_y`; QDπ graphs no longer carry `forces`;
+  - a dataset processed with `StandardizeTargets` (enabled by default before): training stops on the mismatch;
+  - the atomization energy is stored in Hartree, not eV, and is a target only when listed in
+    `scalar_graph_targets_to_include`; with an atomization energy configured, charged molecules are refused;
+  - datasets that hold molecular descriptors: graph descriptors are computed on the hydrogen-suppressed molecule;
+    loading an older file warns until it is re-processed.
+- **Retrain models.** Checkpoints that are refused, or that load with a warning to retrain:
+  - graph regression with one target (the loss compared every prediction with every target of its batch);
+  - ensembles trained with a `target_selection` (they trained every target);
+  - models with an output projection (`GraphLevelModelWrapper` around SchNet or ViSNet, `ParallelEnsemble` with
+    members of different widths): the projections kept their initial weights;
+  - Polynormer, SGFormer, NeuralFingerprint, and GIN or EdgeCNN without `jk`, trained for regression or link
+    prediction: rebuilt without the prediction head they now get, with a warning;
+  - a sequential composition with a stage that does not read node features after another stage (GCN → SchNet);
+  - `ARLinkPredictor`, and any checkpoint written before call plans recorded their members;
+  - node-level models calibrated before calibration became per molecule (`--predict-uncertainty` refuses them);
+  - models trained on pre-transformed data (the default `NormalizeFeatures`) before checkpoints recorded the
+    input transforms: served with their inputs as featurized, with a warning;
+  - SMILES, InChI and structure inputs need what the checkpoint now records (`input_filters`,
+    `explicit_hydrogens`, `qm_input_features`, `input_transforms`, `molecule_creation`); an older checkpoint
+    predicts from a dataset of the same type only (`milia --predict --test-path <dataset directory>`).
+- **Configuration values now refused** (a `ConfigurationError` or another named error before any dataset is
+  processed):
+  - `target_selection.target_source: x` or `edge_attr`: a target read from a model input stayed in the input.
+    Declare per-atom targets with `data_config.property_selection.<dataset>.node_targets_to_include` (`node_y`);
+  - the `node_embedding` task type, also in a plugin manifest's `supported_tasks`: it had no data preparation or
+    training path. Embedding models train for `link_prediction`;
+  - a loss or metric the task cannot use (`null`, shipped, takes the task's defaults); a configured `out_channels`
+    that differs from the width the data gives; a readout other than `mean`, `add` or `max`;
+  - a key repeated in a YAML mapping, in every configuration and plugin manifest;
+  - a property selected both as an input and as a target; an `atomic_charges_property` the dataset does not
+    provide;
+  - classification with more than one target column, and `target_column` or `attrs` in the discretization
+    settings: name the target with `target_selection`;
+  - `data_split.train_ratio` or `val_ratio` of 0, and a requested split part that comes out empty;
+  - sample weighting outside graph regression with one target and `mse` or `rmse`;
+  - a model name that is both a registered model and an ensemble, an unknown name, and `--ensemble-strategy` or
+    `--fusion-method` for a single model;
+  - GNNFF, ViSNet with `derivative=True`, ARGA and ARGVA for every task, and PyG layers, decoders and embedding
+    models for the tasks they cannot serve, each with its reason;
+  - resuming an HPO study recorded with another training objective, or one with finished trials but no record:
+    start a new study name.
+- **Outputs:**
+  - `milia --predict` names its columns after the model's targets (`Etot`, `lower_Etot`, `upper_Etot`,
+    `std_Etot`) instead of `prediction_0`, `lower_0`, …; a checkpoint without usable target names keeps the old
+    names. JSON output records `output_names`, writes an unbounded interval as `null` named in
+    `intervals.unbounded`, and refuses non-finite predictions;
+  - node-level models write one row per atom;
+  - an SDF/MOL input is read only as structures (every atom with its coordinates);
+  - deployment packages are `milia-deployment/2` (`milia-deployment/1` packages still load); the `aws`, `gcp`,
+    `azure` and `container` targets write a serving image and their `predict()` raises `DeploymentError` naming
+    the endpoint route; passing an `nn.Module` to them raises `DeploymentError`;
+  - a registered MLflow model's `charge` input is a double.
+- **Python API:**
+  - `TargetSource.X` and `TargetSource.EDGE_ATTR` are removed;
+  - checkpoint loading reads with `torch.load(weights_only=True)` only; pass `weights_only=False` explicitly for a
+    file you trust;
+  - acceleration, deployment and transform errors are the classes of `milia_pipeline.exceptions` (subclasses of
+    `BaseProjectError`); keyword arguments a transform error does not define are kept in `extra_info`, not
+    `details`;
+  - `ExportRefusedError` (an `ExportError`) is raised before capture for a model whose export is blocked upstream;
+  - TorchScript tracing of a graph model raises `OptimizationError` or `ExportError` instead of returning a model
+    fixed to the example's sizes;
+  - `pydantic-settings` is no longer installed with MILIA.
+
 ### Added
 
 - Declared export refusals (`ModelCapabilities.export_refusals`, `ExportRefusal`, `capabilities.export_refusal`):
@@ -335,6 +417,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Every deprecation now names 3.0.0 as its removal release, those of 1.19.0 and 1.20.0 included (their notes
+  named 2.0.0): a deprecation is removed in the first major release after at least one minor release
+  that carries it, and the deprecations added in this release ship first in 2.0.0. Every deprecated feature keeps
+  its behaviour and its warning until then. One value, `milia_pipeline._deprecation_policy.REMOVAL_VERSION`, gives
+  the release to every warning, and a test checks that no warning, help text or document promises a removal in a
+  release MILIA has already reached.
+- `docs/api/index.md` declares the whole public interface that Semantic Versioning protects: besides the Python
+  API, the `milia` command line, every configuration key and accepted value, the files MILIA writes (checkpoints,
+  deployment packages, processed datasets, prediction outputs, exported models) and the plugin contracts.
 - Energy + force training stays out of MILIA's scope (it predicts molecular properties): GNNFF, a direct force field
   whose only output is per-atom forces (Park et al., npj Comput. Mater. 7, 73 (2021)), is refused for every task
   (before, offered for `node_regression`), and ViSNet built with `derivative=True`, whose forces are the negative
@@ -585,69 +676,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `models.selection.mode` and `--mode` (and `--ensemble`): the selected name says what is selected; a mode that
   contradicts it is refused. The single `models.ensemble` section is read as the ensemble named by its `name`
-  (`model_name: "ensemble"` selects the one configured ensemble). Removed in 2.0.0.
+  (`model_name: "ensemble"` selects the one configured ensemble). Removed in 3.0.0.
 
 - `SDFConverter` (`convert_to_pyg` on an SDF/MOL file) and `convert_sdf_to_pyg_list`: they read the file without its
   hydrogens and their coordinates (RDKit's default `removeHs=True`) and featurize the molecule from its SMILES. Their
   output is kept and they warn with a `DeprecationWarning` (a Python API no configuration or command reaches) naming
-  the replacement, `molecules.structure_inputs.read_sdf` and the model's structure path; removed in 2.0.0.
+  the replacement, `molecules.structure_inputs.read_sdf` and the model's structure path; removed in 3.0.0.
 
 - Uncertainty leftovers superseded by the filter stage (`filter_config.dmc_uncertainty_filter.max_uncertainty`) and
   `models.training.loss.sample_weighting`; each keeps its behaviour, warns with a `FutureWarning` naming its
-  replacement, and will be removed in 2.0.0: the transform `FilterByDMCUncertainty` (it reads `dmc_uncertainty`,
+  replacement, and will be removed in 3.0.0: the transform `FilterByDMCUncertainty` (it reads `dmc_uncertainty`,
   which no dataset sets, so it never acted; the shipped `milia_filtered` setup no longer lists it), and
   `detect_dmc_statistical_outliers()` and `calculate_dmc_uncertainty_weights()` (`milia_pipeline.config`, unused by
   MILIA). The DMC graph attributes `uncertainty_weight`, `relative_uncertainty` and `high_uncertainty` are still stored
-  until 2.0.0; nothing in MILIA reads them (training weights come from `uncertainty`), and the relative-uncertainty
+  until 3.0.0; nothing in MILIA reads them (training weights come from `uncertainty`), and the relative-uncertainty
   flag compares the error bar with the total energy.
 
 - `uncertainty_handling.use_for_loss_weighting` and `uncertainty_handling.uncertainty_weighting` (the dataset
   configuration): no training path ever read them. They emit a `FutureWarning` (once per run) and will be removed in
-  2.0.0; loss weighting is `models.training.loss.sample_weighting`. They are not mapped onto it, so a configuration
+  3.0.0; loss weighting is `models.training.loss.sample_weighting`. They are not mapped onto it, so a configuration
   that still says `use_for_loss_weighting: true` keeps training unweighted, as before.
 
 - `dmc_config.uncertainty_handling.max_uncertainty_threshold`: the uncertainty threshold has one home,
   `filter_config.dmc_uncertainty_filter.max_uncertainty` (`--max-uncertainty`). A value set here still applies through
-  that filter with a `FutureWarning` (once per run) until 2.0.0; both set to different values is refused.
+  that filter with a `FutureWarning` (once per run) until 3.0.0; both set to different values is refused.
 
 - `HPOManager.train_final_model()`: a second training path whose checkpoint records no run information, target
-  scaling, input reference or featurization. It emits a `FutureWarning` and will be removed in 2.0.0; train the final model with
+  scaling, input reference or featurization. It emits a `FutureWarning` and will be removed in 3.0.0; train the final model with
   `milia --train --hpo`, or apply the best parameters with `apply_best_params` and run `milia --train`.
 - A relative transform or descriptor `plugin_paths` entry that exists only under its former base (the working directory
   for transform plugins, the directory holding the package for descriptor plugins) is still used, with a
-  `DeprecationWarning` naming the configuration root; from 2.0.0 relative paths resolve against the configuration root
+  `DeprecationWarning` naming the configuration root; from 3.0.0 relative paths resolve against the configuration root
   only (as for model plugins).
 - Six command-line flags that were accepted but never read: `--handler-strict-validation`,
   `--handler-compatibility-check` (use `--validate-handlers`), `--debug-handlers`, `--debug-transforms` (use
   `--log-level DEBUG`), `--descriptor-mode` (use `--descriptor-categories` or `molecular_descriptors.categories`) and
   `--descriptor-stats` (use `--list-descriptors` or `--validate-descriptors`). Each still parses, emits a
-  `FutureWarning` that says what to use instead, and will be removed in 2.0.0.
+  `FutureWarning` that says what to use instead, and will be removed in 3.0.0.
 - Training settings under `models.hyperparameters` (`epochs`, `batch_size`, `learning_rate`, `weight_decay`): no
   training path reads them. A configuration that has them still loads and warns, naming the key training reads
   (`models.training.epochs`, `models.training.batch_size`, `models.training.optimizer.params.lr`,
-  `models.training.optimizer.params.weight_decay`); from 2.0.0 it is refused.
+  `models.training.optimizer.params.weight_decay`); from 3.0.0 it is refused.
 
 - The `mulliken_charge` atom feature name, `add_structural_features(mulliken_charges=...)`, the
   `structural_feature_integration.pass_mulliken_charges` key and `should_pass_mulliken_charges_to_structural_features`
-  emit a `FutureWarning` and will be removed in 2.0.0. Each still works and maps to its replacement:
+  emit a `FutureWarning` and will be removed in 3.0.0. Each still works and maps to its replacement:
   `atomic_charge`, `atomic_charges=`, `pass_atomic_charges` and `should_pass_atomic_charges_to_structural_features`.
 - The `StandardizeTargets` and `NormalizeTargets` transforms emit a `FutureWarning` and a log line and will be
-  removed in 2.0.0. As dataset transforms they run on each molecule alone, so they scaled every molecule's targets
+  removed in 3.0.0. As dataset transforms they run on each molecule alone, so they scaled every molecule's targets
   with that molecule's own mean and std (or min and max): a single-target `y` became 0, several targets became a
   within-molecule z-score, and no prediction could be converted back to units. `StandardizeTargets` is disabled in
   the shipped `configs/transformations.yaml`; use `models.training.target_scaling`.
 - The earlier `models.deployment` keys `strategy`, `edge`, `cloud`, `federated`, `optimization` (`quantization`,
   `pruning`, `distillation`) and `monitoring` emit a `FutureWarning` and a log line, one per key, are ignored, and
-  will be removed in 2.0.0: no code acted on them. `ModelOptimizer` and `ModelMonitor` stay available as Python API.
+  will be removed in 3.0.0: no code acted on them. `ModelOptimizer` and `ModelMonitor` stay available as Python API.
   `ModelConfig.deployment` and `get_deployment_config()` (the earlier schema) emit a `DeprecationWarning`, and so
   does setting a `DeploymentConfig` field that only `to_dict()` records (`instance_type`, `num_instances`,
   `auto_scaling`, `min_instances`, `max_instances`, `api_type`, `enable_monitoring`, `enable_logging`,
-  `enable_caching`, `timeout_seconds`, `max_batch_size`) to a value other than its default; all removed in 2.0.0.
+  `enable_caching`, `timeout_seconds`, `max_batch_size`) to a value other than its default; all removed in 3.0.0.
 - The `mobile` and `iot` deployment targets (`EdgeDeploymentStrategy`) emit a `DeprecationWarning` and will be
-  removed in 2.0.0. MILIA builds no on-device model: a prediction starts from a SMILES that MILIA featurizes with
+  removed in 3.0.0. MILIA builds no on-device model: a prediction starts from a SMILES that MILIA featurizes with
   RDKit in Python, so the model alone cannot predict on a device. Serve the package with the `container` target,
   or load it in-process with the `local` target.
-- TorchScript in the Python API emits a `DeprecationWarning` and will be removed in 2.0.0:
+- TorchScript in the Python API emits a `DeprecationWarning` and will be removed in 3.0.0:
   `ComputationOptimizer(jit_compile=True)`, its `jit_script_model`, `jit_freeze_model`, `optimize_graph`,
   `enable_fusion` and `disable_fusion` methods, `ModelOptimizer(optimize_for_mobile=True)` and
   `ModelOptimizer.optimize_for_mobile`, and `optimize_model_for_deployment(optimize_for_mobile=True)`. PyTorch
@@ -655,7 +746,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scripted, and a traced graph model keeps the example batch's sizes. Use `compile_model=True`
   (`torch.compile`) for speed, and a deployment package to serve a model. No configuration or CLI option used
   TorchScript.
-- `ModelOptimizer.export_to_onnx(dynamic_axes=...)` emits a `DeprecationWarning` and will be removed in 2.0.0:
+- `ModelOptimizer.export_to_onnx(dynamic_axes=...)` emits a `DeprecationWarning` and will be removed in 3.0.0:
   `dynamic_axes` belongs to PyTorch's legacy TorchScript-based ONNX exporter. Pass `dynamic_shapes`; graph models
   get dynamic node and edge counts automatically.
 
@@ -2380,7 +2471,8 @@ values (unknown pruner/sampler/direction/parameter types; sampler `motpe`; backe
 - Production `pyproject.toml` with PEP 517/518/621/639 compliance.
 - Comprehensive `README.md` with installation, quick start, and API reference.
 
-[unreleased]: https://github.com/shahram-boshra/MILIA/compare/v1.21.0...HEAD
+[unreleased]: https://github.com/shahram-boshra/MILIA/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/shahram-boshra/MILIA/compare/v1.21.0...v2.0.0
 [1.21.0]: https://github.com/shahram-boshra/MILIA/compare/v1.20.0...v1.21.0
 [1.20.0]: https://github.com/shahram-boshra/MILIA/compare/v1.19.0...v1.20.0
 [1.19.0]: https://github.com/shahram-boshra/MILIA/compare/v1.18.0...v1.19.0

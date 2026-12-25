@@ -12,7 +12,7 @@ relative to that file's location; a program's own files are found through its pa
 3. When that directory does not exist but the path exists under the system's former base (the
    working directory for transform and model plugins, the directory holding the package for
    descriptor plugins), it is used with a ``DeprecationWarning`` attributed to the
-   configuration root (removal in MILIA 2.0.0).
+   configuration root (removal in MILIA 3.0.0).
 4. An entry that names the built-in container while ``include_builtin`` is set is dropped with
    a message: the container is already added.
 5. A path that is not an existing directory is logged and skipped.
@@ -28,9 +28,11 @@ import warnings
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
+from milia_pipeline._deprecation_policy import REMOVAL_VERSION
+
 logger = logging.getLogger(__name__)
 
-LEGACY_RESOLUTION_REMOVAL_VERSION = "2.0.0"
+LEGACY_RESOLUTION_REMOVAL_VERSION = REMOVAL_VERSION
 
 
 def package_parent_directory() -> Path:

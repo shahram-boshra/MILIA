@@ -25,6 +25,8 @@ from typing import Any, Self
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from milia_pipeline._deprecation_policy import REMOVAL_VERSION
+
 try:
     import yaml
 
@@ -393,7 +395,7 @@ class TransformationSchema(BaseModel):
         return self
 
 
-PLUGIN_CONFIG_REMOVAL_VERSION = "2.0.0"
+PLUGIN_CONFIG_REMOVAL_VERSION = REMOVAL_VERSION
 
 # Keys of the top-level ``plugins:`` section (transformation plugins) that no code
 # acts on, plus ``paths``, an undocumented alias. Setting one warns; each will be

@@ -47,6 +47,7 @@ from rdkit import Chem
 from rdkit.Chem import BondType, HybridizationType, rdPartialCharges
 from torch_geometric.data import Data
 
+from milia_pipeline._deprecation_policy import REMOVAL_VERSION
 from milia_pipeline.exceptions import (
     MoleculeProcessingError,
     PyGDataCreationError,
@@ -484,7 +485,7 @@ DEPRECATED_FEATURE_NAMES: dict[str, dict[str, str]] = {
     "atom": {"mulliken_charge": "atomic_charge"},
     "bond": {},
 }
-FEATURE_REMOVAL_VERSION = "2.0.0"
+FEATURE_REMOVAL_VERSION = REMOVAL_VERSION
 
 _CATALOGS = {"atom": ATOM_FEATURES, "bond": BOND_FEATURES}
 
@@ -942,7 +943,7 @@ def add_structural_features(
                                               the ``atomic_charge`` feature. Shape: [n_atoms].
                                               Defaults to None.
         mulliken_charges: Deprecated name of ``atomic_charges`` (FutureWarning; removed in
-                          MILIA 2.0.0).
+                          MILIA 3.0.0).
 
     Returns:
         Data: The modified PyTorch Geometric Data object with 'x' (atom features)

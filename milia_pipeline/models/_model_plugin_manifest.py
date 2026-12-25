@@ -3,7 +3,7 @@
 A manifest with ``schema_version: 2`` is validated strictly: unknown keys are
 rejected. A manifest without ``schema_version`` is the legacy format. It is
 converted to version 2 first; every legacy key that is mapped or ignored emits a
-``DeprecationWarning`` attributed to the manifest file (removal in MILIA 2.0.0).
+``DeprecationWarning`` attributed to the manifest file (removal in MILIA 3.0.0).
 
 ``parse_manifest`` is the only entry point. Validation errors are raised as
 ``PluginValidationError`` with one ``<field location>: <message>`` line per error.
@@ -30,6 +30,7 @@ from pydantic import (
     model_validator,
 )
 
+from milia_pipeline._deprecation_policy import REMOVAL_VERSION
 from milia_pipeline.exceptions import PluginValidationError
 from milia_pipeline.models.registry.pyg_introspector import ModelCategory
 from milia_pipeline.models.task_spec import TASK_SPECS
@@ -39,7 +40,7 @@ from ._param_types import check_schema_type
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 2
-LEGACY_REMOVAL_VERSION = "2.0.0"
+LEGACY_REMOVAL_VERSION = REMOVAL_VERSION
 
 # Task names MILIA's model metadata uses: the specified task types (``models/task_spec.py``)
 KNOWN_TASKS = frozenset(TASK_SPECS)

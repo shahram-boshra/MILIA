@@ -29,7 +29,7 @@ transformations:
       params:
         attrs: ["x"]
 
-    # Deprecated (removed in 2.0.0): standardizes each molecule's y with that molecule's own mean
+    # Deprecated (removed in 3.0.0): standardizes each molecule's y with that molecule's own mean
     # and std, which cannot be undone at prediction. Target scaling is
     # models.training.target_scaling (training-split statistics, undone at prediction).
     - name: "StandardizeTargets"
@@ -75,7 +75,7 @@ transformations:
     milia_filtered:
       name: "milia_filtered"
       # Its former FilterByDMCUncertainty step read an attribute no dataset sets and never acted
-      # (deprecated, removed in 2.0.0); exclude DMC molecules by their uncertainty with
+      # (deprecated, removed in 3.0.0); exclude DMC molecules by their uncertainty with
       # filter_config.dmc_uncertainty_filter.max_uncertainty (Hartree)
       description: "Milia setup with vibrational-mode normalization (uncertainty filtering: filter_config)"
       enabled: true

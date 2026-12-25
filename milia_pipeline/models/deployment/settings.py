@@ -30,7 +30,7 @@
 is not installed (``uv sync --extra mlflow``). The keys of the earlier section, which no
 code acted on (``strategy``, ``edge``, ``cloud``, ``federated``, ``optimization``,
 ``monitoring``), are still accepted: each one set warns with ``FutureWarning`` and a log line, is
-ignored, and will be removed in MILIA 2.0.0 (PEP 565: ``FutureWarning`` for settings aimed at the
+ignored, and will be removed in MILIA 3.0.0 (PEP 565: ``FutureWarning`` for settings aimed at the
 person running the application; PEP 387: name the removal release).
 """
 
@@ -45,6 +45,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from milia_pipeline._deprecation_policy import REMOVAL_VERSION
 from milia_pipeline.exceptions import ConfigurationError
 
 logger = logging.getLogger(__name__)
@@ -63,7 +64,7 @@ __all__ = [
     "load_deployment_settings",
 ]
 
-DEPLOYMENT_CONFIG_REMOVAL_VERSION = "2.0.0"
+DEPLOYMENT_CONFIG_REMOVAL_VERSION = REMOVAL_VERSION
 
 # DeploymentManager targets that serve the package (mobile and iot are deprecated targets).
 DEPLOYMENT_TARGETS = ("aws", "gcp", "azure", "container", "local")

@@ -874,7 +874,7 @@ class CLIManager:
             action="append",
             default=None,
             metavar="NAME",
-            help="Deprecated, no effect (removal in 2.0.0): plugin code is not vetted",
+            help="Deprecated, no effect (removal in 3.0.0): plugin code is not vetted",
         )
 
         # Plugin filtering options
@@ -971,13 +971,13 @@ class CLIManager:
         handlers.add_argument(
             "--handler-strict-validation",
             action="store_true",
-            help="Deprecated: has no effect; removed in 2.0.0. Use --validate-handlers",
+            help="Deprecated: has no effect; removed in 3.0.0. Use --validate-handlers",
         )
 
         handlers.add_argument(
             "--handler-compatibility-check",
             action="store_true",
-            help="Deprecated: has no effect; removed in 2.0.0. Use --validate-handlers",
+            help="Deprecated: has no effect; removed in 3.0.0. Use --validate-handlers",
         )
 
         handlers.add_argument(
@@ -1099,13 +1099,13 @@ class CLIManager:
         advanced.add_argument(
             "--debug-handlers",
             action="store_true",
-            help="Deprecated: has no effect; removed in 2.0.0. Use --log-level DEBUG",
+            help="Deprecated: has no effect; removed in 3.0.0. Use --log-level DEBUG",
         )
 
         advanced.add_argument(
             "--debug-transforms",
             action="store_true",
-            help="Deprecated: has no effect; removed in 2.0.0. Use --log-level DEBUG",
+            help="Deprecated: has no effect; removed in 3.0.0. Use --log-level DEBUG",
         )
 
     def _add_preprocessing_arguments(self, parser: argparse.ArgumentParser) -> None:
@@ -1257,7 +1257,7 @@ class CLIManager:
         descriptor.add_argument(
             "--descriptor-mode",
             choices=["explicit", "category", "all"],
-            help="Deprecated: has no effect; removed in 2.0.0. Use --descriptor-categories",
+            help="Deprecated: has no effect; removed in 3.0.0. Use --descriptor-categories",
         )
 
         descriptor.add_argument(
@@ -1289,7 +1289,7 @@ class CLIManager:
         descriptor.add_argument(
             "--descriptor-stats",
             action="store_true",
-            help="Deprecated: has no effect; removed in 2.0.0. Use --validate-descriptors",
+            help="Deprecated: has no effect; removed in 3.0.0. Use --validate-descriptors",
         )
 
     def _add_training_arguments(self, parser: argparse.ArgumentParser) -> None:
@@ -1318,7 +1318,7 @@ class CLIManager:
             type=str,
             default=None,
             choices=["single", "custom", "ensemble"],
-            help="Deprecated (removed in 2.0.0): --model-name says what is selected. A mode "
+            help="Deprecated (removed in 3.0.0): --model-name says what is selected. A mode "
             "that contradicts the selected name is refused. Overrides models.selection.mode",
         )
 
@@ -1382,7 +1382,7 @@ class CLIManager:
             action="store_true",
             default=False,
             help="Enable custom architecture mode (alternative to --mode custom; deprecated, "
-            "removed in 2.0.0)",
+            "removed in 3.0.0)",
         )
 
         training.add_argument(
@@ -1390,7 +1390,7 @@ class CLIManager:
             type=str,
             default=None,
             help="Path to YAML/JSON file with custom architecture definition (deprecated, "
-            "removed in 2.0.0)",
+            "removed in 3.0.0)",
         )
 
         training.add_argument(
@@ -1398,7 +1398,7 @@ class CLIManager:
             type=str,
             default=None,
             choices=["sequential", "parallel", "hierarchical"],
-            help="Deprecated: has no effect; removed in 2.0.0. Use an ensemble strategy",
+            help="Deprecated: has no effect; removed in 3.0.0. Use an ensemble strategy",
         )
 
         # =================================================================
@@ -1408,7 +1408,7 @@ class CLIManager:
             "--ensemble",
             action="store_true",
             default=False,
-            help="Deprecated (removed in 2.0.0), as --mode ensemble: select the ensemble with "
+            help="Deprecated (removed in 3.0.0), as --mode ensemble: select the ensemble with "
             "--model-name",
         )
 
@@ -1825,7 +1825,7 @@ For more information, see: https://docs.example.com/milia-cli
         # Validate arguments
         self._validate_arguments(parsed_args)
 
-        # A flag that never had an effect still parses until 2.0.0 and says so when used
+        # A flag that never had an effect still parses until 3.0.0 and says so when used
         for dest in NO_EFFECT_FLAGS:
             if getattr(parsed_args, dest, None):
                 warn_deprecated(no_effect_flag_deprecation(dest))

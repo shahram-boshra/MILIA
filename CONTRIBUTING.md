@@ -212,6 +212,8 @@ MILIA follows the [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/)
 
 If your contribution adds, changes, deprecates, removes, or fixes functionality, add a brief entry under the `## [Unreleased]` section at the top of [CHANGELOG.md](https://github.com/shahram-boshra/MILIA/blob/main/CHANGELOG.md). Use the appropriate subsection (`Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`). Use past-tense, concise descriptions (e.g., "Added support for XYZ dataset handler").
 
+If the change makes a use of the public interface fail or behave differently ([Public API and compatibility](https://github.com/shahram-boshra/MILIA/blob/main/docs/api/index.md#public-api-and-compatibility): a refused value, a file to re-process or a model to retrain, renamed outputs), say so in its entry with the action a user takes: the next release is then a major release, and its section opens with an `Upgrade notes` list gathered from those entries. A deprecation names the removal release given by `milia_pipeline._deprecation_policy.REMOVAL_VERSION`.
+
 ## Pull Request Guidelines
 
 When submitting a pull request:

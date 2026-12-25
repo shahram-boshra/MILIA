@@ -622,7 +622,7 @@ class SearchSpaceBuilder:
         """
         Build search space for GCN model.
 
-        .. deprecated:: 2.0.0
+        .. note::
             This hardcoded method is deprecated. Use dynamic introspection via
             `for_model()` which now generates search spaces from PyG model signatures.
             Kept as fallback when the model registry is unavailable.
@@ -639,7 +639,7 @@ class SearchSpaceBuilder:
         """
         Build search space for GAT model.
 
-        .. deprecated:: 2.0.0
+        .. note::
             Kept as fallback. Use dynamic introspection via `for_model()`.
         """
         return (
@@ -656,7 +656,7 @@ class SearchSpaceBuilder:
         """
         Build search space for GraphSAGE model.
 
-        .. deprecated:: 2.0.0
+        .. note::
             Kept as fallback. Use dynamic introspection via `for_model()`.
         """
         return (
@@ -672,7 +672,7 @@ class SearchSpaceBuilder:
         """
         Build search space for GIN model.
 
-        .. deprecated:: 2.0.0
+        .. note::
             Kept as fallback. Use dynamic introspection via `for_model()`.
         """
         return (
@@ -688,7 +688,7 @@ class SearchSpaceBuilder:
         """
         Build search space for SchNet model (quantum chemistry).
 
-        .. deprecated:: 2.0.0
+        .. note::
             Kept as fallback. Use dynamic introspection via `for_model()`.
         """
         return (
@@ -704,7 +704,7 @@ class SearchSpaceBuilder:
         """
         Build search space for DimeNet model.
 
-        .. deprecated:: 2.0.0
+        .. note::
             Kept as fallback. Use dynamic introspection via `for_model()`.
         """
         return (
@@ -721,7 +721,7 @@ class SearchSpaceBuilder:
         """
         Build search space for MPNN model.
 
-        .. deprecated:: 2.0.0
+        .. note::
             Kept as fallback. Use dynamic introspection via `for_model()`.
         """
         return (
@@ -736,7 +736,7 @@ class SearchSpaceBuilder:
         """
         Build generic search space for GNN models.
 
-        .. deprecated:: 2.0.0
+        .. note::
             Kept as fallback. Use dynamic introspection via `for_model()`.
         """
         return (
@@ -1055,12 +1055,12 @@ __all__ = [
 # Log module load with dynamic vs legacy status
 if _REGISTRY_AVAILABLE:
     logger.info(
-        "search_space_builder module loaded (v2.0.0) - "
+        "search_space_builder module loaded - "
         "DYNAMIC search space generation enabled via the model registry"
     )
 else:
     logger.info(
-        f"search_space_builder module loaded (v2.0.0) - "
+        f"search_space_builder module loaded - "
         f"LEGACY mode: {len(SearchSpaceBuilder.list_available_models())} predefined model spaces "
         f"(model registry unavailable)"
     )

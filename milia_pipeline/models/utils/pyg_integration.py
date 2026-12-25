@@ -340,7 +340,7 @@ def infer_out_channels(
     """
     Infer out_channels for model output layer based on task type and data.
 
-    Deprecated (removed in MILIA 2.0.0): MILIA builds every model with the output width of
+    Deprecated (removed in MILIA 3.0.0): MILIA builds every model with the output width of
     ``milia_pipeline.models.output_width.task_output_width``, which this function does not
     follow (it assumes one output for a regression without targets and counts a sample's
     labels as classes).

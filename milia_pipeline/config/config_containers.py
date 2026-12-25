@@ -1884,7 +1884,7 @@ def resolve_uncertainty_filter(
     The uncertainty threshold has one home, ``filter_config.dmc_uncertainty_filter.max_uncertainty``
     (in the uncertainty's units, Hartree for DMC), applied by the filter stage. The former
     ``<dataset>_config.uncertainty_handling.max_uncertainty_threshold`` still applies through it with
-    a ``FutureWarning`` until 2.0.0.
+    a ``FutureWarning`` until 3.0.0.
 
     Args:
         uncertainty_filter: The configured ``filter_config.dmc_uncertainty_filter``.

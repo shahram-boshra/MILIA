@@ -46,7 +46,7 @@ the source, level of theory, program, citation and the energies used, or why the
 was not computed. In Python: `milia_pipeline.config.get_dataset_atomic_references(dataset_type)`.
 
 The global `atomic_energies_hartree` in `configs/main.yaml` is deprecated (no recorded level of
-theory or source), unused by MILIA, and removed in 2.0.0.
+theory or source), unused by MILIA, and removed in 3.0.0.
 
 ## Datasets
 

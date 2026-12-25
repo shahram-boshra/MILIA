@@ -6,7 +6,7 @@ Supports cloud, edge, federated, and serverless deployment.
 
 Features:
 - Cloud deployment (AWS SageMaker, GCP AI Platform, Azure ML)
-- Edge targets (mobile, IoT): deprecated, removed in 2.0.0; they write a deployment package
+- Edge targets (mobile, IoT): deprecated, removed in 3.0.0; they write a deployment package
 - Federated learning deployment
 - Serverless deployment (Lambda, Cloud Functions)
 - Container-based deployment (Docker, Kubernetes)
@@ -62,8 +62,8 @@ class DeploymentTarget(Enum):
     CLOUD_AWS = "aws"  # AWS SageMaker
     CLOUD_GCP = "gcp"  # Google Cloud AI Platform
     CLOUD_AZURE = "azure"  # Azure Machine Learning
-    EDGE_MOBILE = "mobile"  # Deprecated (removed in 2.0.0): writes a deployment package
-    EDGE_IOT = "iot"  # Deprecated (removed in 2.0.0): writes a deployment package
+    EDGE_MOBILE = "mobile"  # Deprecated (removed in 3.0.0): writes a deployment package
+    EDGE_IOT = "iot"  # Deprecated (removed in 3.0.0): writes a deployment package
     FEDERATED = "federated"  # Federated learning
     SERVERLESS = "serverless"  # Lambda/Cloud Functions
     CONTAINER = "container"  # Docker/Kubernetes
@@ -83,7 +83,7 @@ class ServingMode(Enum):
 # =============================================================================
 
 
-# DeploymentConfig fields that only to_dict() records; deprecated, removal in 2.0.0.
+# DeploymentConfig fields that only to_dict() records; deprecated, removal in 3.0.0.
 RECORDED_ONLY_DEPLOYMENT_FIELDS = (
     "instance_type",
     "num_instances",
@@ -146,13 +146,13 @@ class DeploymentConfig(BaseModel):
     @classmethod
     def _warn_recorded_only_fields(cls, data: Any) -> Any:
         """Setting a field no deployment step reads to a value other than its default warns
-        (``DeprecationWarning``, removal in 2.0.0)."""
+        (``DeprecationWarning``, removal in 3.0.0)."""
         if isinstance(data, dict):
             for name in RECORDED_ONLY_DEPLOYMENT_FIELDS:
                 if name in data and data[name] != cls.model_fields[name].default:
                     message = (
                         f"DeploymentConfig.{name} is deprecated and will be removed in MILIA "
-                        "2.0.0: no deployment step reads it (MILIA writes a serving image and "
+                        "3.0.0: no deployment step reads it (MILIA writes a serving image and "
                         "provisions no endpoint); it is only recorded by to_dict()"
                     )
                     warnings.warn(message, DeprecationWarning, stacklevel=3)
@@ -474,7 +474,7 @@ class AzureDeploymentStrategy(DeploymentStrategy):
 
 EDGE_TARGET_DEPRECATION = (
     "The 'mobile' and 'iot' deployment targets (EdgeDeploymentStrategy) are deprecated and "
-    "will be removed in MILIA 2.0.0. MILIA builds no on-device model: a prediction starts from "
+    "will be removed in MILIA 3.0.0. MILIA builds no on-device model: a prediction starts from "
     "a SMILES that MILIA featurizes with RDKit in Python, so the model alone cannot predict on a "
     "device. Use the 'container' target and serve the package over HTTP "
     "(python -m milia_pipeline.models.deployment.serving), or the 'local' target in-process."
@@ -482,7 +482,7 @@ EDGE_TARGET_DEPRECATION = (
 
 
 class EdgeDeploymentStrategy(DeploymentStrategy):
-    """Deprecated target for edge devices (``mobile``, ``iot``); removed in MILIA 2.0.0.
+    """Deprecated target for edge devices (``mobile``, ``iot``); removed in MILIA 3.0.0.
 
     MILIA does not build an on-device model: a prediction starts from a SMILES that MILIA
     featurizes with RDKit in Python, so the model alone cannot predict on a device.

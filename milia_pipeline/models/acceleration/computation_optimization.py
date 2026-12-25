@@ -7,8 +7,8 @@ Supports torch.compile, cuDNN optimization, graph optimization, and performance 
 Features:
 - torch.compile support (PyTorch 2.0+)
 - cuDNN benchmark mode and deterministic operations
-- Graph optimization and fusion (TorchScript; deprecated, removed in 2.0.0)
-- JIT (Just-In-Time) compilation (TorchScript; deprecated, removed in 2.0.0)
+- Graph optimization and fusion (TorchScript; deprecated, removed in 3.0.0)
+- JIT (Just-In-Time) compilation (TorchScript; deprecated, removed in 3.0.0)
 - Operator fusion strategies
 - Performance profiling and benchmarking
 - TensorCore optimization
@@ -73,7 +73,7 @@ class ComputationConfig(BaseModel):
         use_tf32: Enable TensorFloat-32 on Ampere+ GPUs
         channels_last: Use channels-last memory format
         fusion_strategy: Kernel fusion strategy (none, default, aggressive)
-        jit_compile: Enable TorchScript JIT compilation (deprecated, removed in 2.0.0; a
+        jit_compile: Enable TorchScript JIT compilation (deprecated, removed in 3.0.0; a
             ``ComputationOptimizer`` built with it warns)
         operator_fusion: Enable operator fusion
     """
@@ -158,7 +158,7 @@ class ComputationOptimizer:
             channels_last: Use channels-last format
             fusion_strategy: Kernel fusion strategy
             jit_compile: Enable TorchScript JIT compilation (deprecated: emits
-                ``DeprecationWarning``; removed in 2.0.0)
+                ``DeprecationWarning``; removed in 3.0.0)
             operator_fusion: Enable operator fusion
             device: Target device
             verbose: Whether to log information
@@ -307,7 +307,7 @@ class ComputationOptimizer:
         self, model: nn.Module, example_inputs: tuple | None = None
     ) -> torch.jit.ScriptModule:
         """
-        JIT script model for optimization (deprecated, removed in 2.0.0).
+        JIT script model for optimization (deprecated, removed in 3.0.0).
 
         Args:
             model: Model to script
@@ -363,7 +363,7 @@ class ComputationOptimizer:
 
     def jit_freeze_model(self, model: torch.jit.ScriptModule) -> torch.jit.ScriptModule:
         """
-        Freeze JIT model for inference optimization (deprecated, removed in 2.0.0).
+        Freeze JIT model for inference optimization (deprecated, removed in 3.0.0).
 
         Args:
             model: JIT scripted model
@@ -620,7 +620,7 @@ class ComputationOptimizer:
 
     def enable_fusion(self, aggressive: bool = False):
         """
-        Enable TorchScript kernel fusion (deprecated, removed in 2.0.0).
+        Enable TorchScript kernel fusion (deprecated, removed in 3.0.0).
 
         These switches act only on TorchScript execution; torch.compile fuses kernels itself.
 
@@ -641,7 +641,7 @@ class ComputationOptimizer:
                 logger.info("Enabled default kernel fusion")
 
     def disable_fusion(self):
-        """Disable TorchScript kernel fusion (deprecated, removed in 2.0.0)."""
+        """Disable TorchScript kernel fusion (deprecated, removed in 3.0.0)."""
         warn_api_deprecated(
             TORCHSCRIPT_DEPRECATION.format(api="ComputationOptimizer.disable_fusion")
         )
@@ -659,7 +659,7 @@ class ComputationOptimizer:
         self, model: torch.jit.ScriptModule, optimization_level: int = 1
     ) -> torch.jit.ScriptModule:
         """
-        Optimize JIT graph (deprecated, removed in 2.0.0).
+        Optimize JIT graph (deprecated, removed in 3.0.0).
 
         Args:
             model: JIT scripted model

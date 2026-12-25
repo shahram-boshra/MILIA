@@ -101,7 +101,7 @@ def test_cwd_relative_fallback_is_deprecated(config_root, elsewhere, caplog):
     assert paths == [(elsewhere / "legacy_plugins").resolve()]
     (warning,) = [w for w in record if issubclass(w.category, DeprecationWarning)]
     assert warning.filename == str(config_root.resolve())
-    assert "will be removed in MILIA 2.0.0" in str(warning.message)
+    assert "will be removed in MILIA 3.0.0" in str(warning.message)
     assert "relative to the working directory" in caplog.text
 
 

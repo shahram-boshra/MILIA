@@ -4,7 +4,7 @@ The built-in container of each system (transform, descriptor, model) is package-
 added by ``include_builtin``; a configured path is ``~``-expanded, absolute as given, else
 relative to the configuration root; a former resolution (the working directory for transform
 and model plugins, the directory holding the package for descriptor plugins) still works with a
-``DeprecationWarning`` until 2.0.0; an entry naming the built-in container is dropped
+``DeprecationWarning`` until 3.0.0; an entry naming the built-in container is dropped
 (``milia_pipeline.plugins._plugin_paths``). Each system is run from a working directory that is
 not the project root.
 """

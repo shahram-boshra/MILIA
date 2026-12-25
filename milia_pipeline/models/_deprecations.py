@@ -4,7 +4,7 @@ A run selects its model by one name (``models.selection.model_name``, ``--model-
 registered model or an ensemble defined under ``models.ensembles``. ``mode`` (``--mode``) and
 the single ``models.ensemble`` section are deprecated. Layer-built custom architectures
 (``model_name: custom``, ``models.custom_architecture``, ``--custom-architecture``,
-``--architecture-config``) still work and are removed in MILIA 2.0.0: a new architecture is
+``--architecture-config``) still work and are removed in MILIA 3.0.0: a new architecture is
 written as a model plugin and selected by name, alone or as an ensemble member.
 
 The warnings are ``FutureWarning``: they are meant for the people who run MILIA with a
@@ -12,7 +12,7 @@ configuration, not only for developers calling its API (PEP 565), so they are sh
 default. Each is also logged.
 
 TorchScript in the Python API (``ComputationOptimizer(jit_compile=True)`` and its JIT, graph-pass
-and fusion methods, ``ModelOptimizer.optimize_for_mobile``) is also removed in 2.0.0. No
+and fusion methods, ``ModelOptimizer.optimize_for_mobile``) is also removed in 3.0.0. No
 configuration or CLI option reaches it, so its warning is a ``DeprecationWarning`` (PEP 565).
 """
 
@@ -21,9 +21,10 @@ from __future__ import annotations
 import logging
 import warnings
 
+from milia_pipeline._deprecation_policy import REMOVAL_VERSION
+
 logger = logging.getLogger(__name__)
 
-REMOVAL_VERSION = "2.0.0"
 
 CUSTOM_ARCHITECTURE_DEPRECATION = (
     "Custom architectures (model_name 'custom', mode 'custom', models.custom_architecture, "
@@ -54,7 +55,7 @@ BUILDER_TYPE_DEPRECATION = (
 )
 
 
-# Command-line flags that were accepted but never read: each keeps being accepted until 2.0.0
+# Command-line flags that were accepted but never read: each keeps being accepted until 3.0.0
 # and warns when used (SemVer: a removal waits for the next major release; Kubernetes deprecation
 # policy rule #6: a deprecated CLI element warns when used). The text says what to do instead.
 NO_EFFECT_FLAGS: dict[str, tuple[str, str]] = {
@@ -88,7 +89,7 @@ def no_effect_flag_deprecation(dest: str) -> str:
 
 # Training settings written under models.hyperparameters, which no training path reads: training
 # reads models.training (the model's hyperparameters and the trainer's settings are separate
-# sections). Such a configuration still loads until 2.0.0 and warns.
+# sections). Such a configuration still loads until 3.0.0 and warns.
 TRAINING_KEYS_IN_HYPERPARAMETERS: dict[str, str] = {
     "epochs": "models.training.epochs",
     "batch_size": "models.training.batch_size",

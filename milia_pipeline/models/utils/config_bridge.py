@@ -883,13 +883,13 @@ class MonitoringConfig(BaseModel):
 
 _DEPLOYMENT_CONFIG_DEPRECATION = (
     "ModelConfig.deployment and get_deployment_config() are deprecated and will be removed in "
-    "MILIA 2.0.0: no code acts on this schema. Read the models.deployment section with "
+    "MILIA 3.0.0: no code acts on this schema. Read the models.deployment section with "
     "milia_pipeline.models.deployment.settings.load_deployment_settings."
 )
 
 
 class DeploymentConfig(BaseModel):
-    """Earlier deployment configuration; deprecated with ``ModelConfig.deployment`` (2.0.0)."""
+    """Earlier deployment configuration; deprecated with ``ModelConfig.deployment`` (3.0.0)."""
 
     enabled: bool = False
     optimization: OptimizationConfig = Field(default_factory=OptimizationConfig)
@@ -1358,7 +1358,7 @@ class ModelConfig(BaseModel):
         training: Training configuration
         evaluation: Evaluation configuration
         acceleration: Hardware acceleration configuration (Phase 2)
-        deployment: Deprecated (removal in 2.0.0): the earlier deployment schema, which no code
+        deployment: Deprecated (removal in 3.0.0): the earlier deployment schema, which no code
             acts on; reading it emits ``DeprecationWarning``. The ``models.deployment`` section
             is read by ``milia_pipeline.models.deployment.settings.load_deployment_settings``.
         plugins: Plugin system configuration
@@ -1921,7 +1921,7 @@ def get_acceleration_config(config_path: Path | None = None) -> AccelerationConf
 
 def get_deployment_config(config_path: Path | None = None) -> DeploymentConfig:
     """
-    Get the earlier deployment configuration (deprecated, removal in 2.0.0).
+    Get the earlier deployment configuration (deprecated, removal in 3.0.0).
 
     Emits ``DeprecationWarning``: no code acts on this schema. Read the ``models.deployment``
     section with ``milia_pipeline.models.deployment.settings.load_deployment_settings``.

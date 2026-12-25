@@ -54,4 +54,4 @@ filter_config:
   # The value is your data policy, in Hartree; --max-uncertainty sets it from the command line.
   # dmc_uncertainty_filter:
   #   max_uncertainty: <Hartree>
-  # (Replaces dmc_config.uncertainty_handling.max_uncertainty_threshold, deprecated until 2.0.0.)
+  # (Replaces dmc_config.uncertainty_handling.max_uncertainty_threshold, deprecated until 3.0.0.)

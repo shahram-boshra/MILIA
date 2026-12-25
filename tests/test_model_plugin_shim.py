@@ -1,7 +1,7 @@
 """Tests for the deprecated ``milia_pipeline.models.plugins`` import path.
 
 The model plugin loader lives at ``milia_pipeline.models.model_plugin_system``.
-The old package stays importable until MILIA 2.0.0 as a pure alias:
+The old package stays importable until MILIA 3.0.0 as a pure alias:
 
 - importing it emits a ``DeprecationWarning`` naming the removal release,
   attributed to the importing module;
@@ -57,7 +57,7 @@ def fresh_old_package():
 
 
 def _import_old_package():
-    with pytest.warns(DeprecationWarning, match=r"removed in MILIA 2\.0\.0"):
+    with pytest.warns(DeprecationWarning, match=r"removed in MILIA 3\.0\.0"):
         return importlib.import_module(OLD_PACKAGE)
 
 
@@ -68,7 +68,7 @@ def test_old_package_import_warns_and_names_the_replacement(fresh_old_package):
         import milia_pipeline.models.plugins  # noqa: F401
 
     messages = [str(w.message) for w in record if issubclass(w.category, DeprecationWarning)]
-    assert any("removed in MILIA 2.0.0" in msg and NEW_MODULE in msg for msg in messages), messages
+    assert any("removed in MILIA 3.0.0" in msg and NEW_MODULE in msg for msg in messages), messages
     assert any(Path(w.filename).resolve() == Path(__file__).resolve() for w in record)
 
 

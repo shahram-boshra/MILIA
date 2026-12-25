@@ -146,7 +146,7 @@ CODE_QUALITY_NOT_CHECKED = (
 TRUST_DEPRECATION = (
     "Plugin trust has no effect: plugin code is not vetted, so no check is relaxed. "
     "PluginRegistry.set_trusted and --trust-plugin are deprecated and will be removed "
-    "in 2.0.0."
+    "in 3.0.0."
 )
 
 
@@ -434,7 +434,7 @@ class PluginRegistry:
         directory on ``sys.path``. It is still appended there, after the installed
         packages, so that an installed module always wins over a plugin-path entry
         of the same name; importing modules through it is deprecated and the entry
-        will no longer be added in 2.0.0 (a plugin imports its own modules
+        will no longer be added in 3.0.0 (a plugin imports its own modules
         relatively).
 
         Args:
@@ -1853,7 +1853,7 @@ class PluginRegistry:
 
         The flag is recorded in the plugin's metadata, but no check depends on it:
         plugin code is not vetted (see ``_check_security``). Emits a
-        ``DeprecationWarning`` (``TRUST_DEPRECATION``); removal in 2.0.0.
+        ``DeprecationWarning`` (``TRUST_DEPRECATION``); removal in 3.0.0.
 
         Args:
             plugin_name: Name of a registered plugin.

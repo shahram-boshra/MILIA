@@ -8,7 +8,7 @@ estimators are estimators), so training, HPO and the task check resolve the sele
 here, and the factory receives the composite's registry name (``ensemble``) with its
 configuration.
 
-``models.selection.mode`` and ``--mode`` are deprecated (removed in MILIA 2.0.0): the name
+``models.selection.mode`` and ``--mode`` are deprecated (removed in MILIA 3.0.0): the name
 already says what is selected. While they remain, a mode that contradicts the name is refused,
 never ignored.
 """

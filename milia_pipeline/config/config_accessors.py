@@ -3434,7 +3434,7 @@ def should_pass_atomic_charges_to_structural_features() -> bool:
     True when ``structural_feature_integration.pass_atomic_charges`` is on (default) and the
     dataset configures an ``atomic_charges_property``. The earlier key
     ``pass_mulliken_charges`` is read when ``pass_atomic_charges`` is absent, with a
-    ``FutureWarning`` (removal in MILIA 2.0.0).
+    ``FutureWarning`` (removal in MILIA 3.0.0).
     """
     integration = get_data_config().get("structural_feature_integration", {}) or {}
     if "pass_atomic_charges" in integration:
@@ -3442,7 +3442,7 @@ def should_pass_atomic_charges_to_structural_features() -> bool:
     elif "pass_mulliken_charges" in integration:
         warnings.warn(
             "data_config structural_feature_integration.pass_mulliken_charges is deprecated and "
-            "will be removed in MILIA 2.0.0; use pass_atomic_charges",
+            "will be removed in MILIA 3.0.0; use pass_atomic_charges",
             FutureWarning,
             stacklevel=2,
         )
@@ -3455,11 +3455,11 @@ def should_pass_atomic_charges_to_structural_features() -> bool:
 def should_pass_mulliken_charges_to_structural_features(dataset_type: str | None = None) -> bool:
     """Deprecated: :func:`should_pass_atomic_charges_to_structural_features`.
 
-    Warns with ``FutureWarning``; removed in MILIA 2.0.0.
+    Warns with ``FutureWarning``; removed in MILIA 3.0.0.
     """
     warnings.warn(
         "should_pass_mulliken_charges_to_structural_features is deprecated and will be removed "
-        "in MILIA 2.0.0; use should_pass_atomic_charges_to_structural_features",
+        "in MILIA 3.0.0; use should_pass_atomic_charges_to_structural_features",
         FutureWarning,
         stacklevel=2,
     )

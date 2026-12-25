@@ -6,7 +6,7 @@ handler stores each molecule's ``uncertainty``; ``filter_config.dmc_uncertainty_
 (``--max-uncertainty``) excludes a molecule above it as a filtered molecule (``pre_filter``
 semantics), whatever ``use_for_loss_weighting`` says. The former
 ``uncertainty_handling.max_uncertainty_threshold`` applies through the same filter with a
-``FutureWarning`` until 2.0.0; both set and different is refused. A dataset without a per-molecule
+``FutureWarning`` until 3.0.0; both set and different is refused. A dataset without a per-molecule
 uncertainty ignores the setting with one warning.
 """
 

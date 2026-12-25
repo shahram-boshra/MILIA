@@ -1,4 +1,4 @@
-"""The uncertainty leftovers keep working with a deprecation until 2.0.0.
+"""The uncertainty leftovers keep working with a deprecation until 3.0.0.
 
 The filter stage (``filter_config.dmc_uncertainty_filter.max_uncertainty``) is the one way to exclude
 a molecule by its uncertainty, and ``models.training.loss.sample_weighting`` the one way to weight by
@@ -26,7 +26,7 @@ def test_filter_by_dmc_uncertainty_warns_and_keeps_its_behaviour():
     from milia_pipeline.transformations.custom_transforms import FilterByDMCUncertainty
 
     with pytest.warns(
-        FutureWarning, match="FilterByDMCUncertainty is deprecated.*2.0.0.*max_uncertainty"
+        FutureWarning, match="FilterByDMCUncertainty is deprecated.*3.0.0.*max_uncertainty"
     ):
         transform = FilterByDMCUncertainty(max_uncertainty=0.1, remove=False)
     graph = Data(x=torch.ones(3, 1), num_nodes=3, uncertainty=torch.tensor([0.5]))
@@ -41,7 +41,7 @@ def test_detect_dmc_statistical_outliers_warns():
 
     config = DatasetConfig(dataset_type="DMC", uncertainty_config={"uncertainty_field_name": "std"})
     with pytest.warns(
-        FutureWarning, match="detect_dmc_statistical_outliers\\(\\) is deprecated.*2.0.0"
+        FutureWarning, match="detect_dmc_statistical_outliers\\(\\) is deprecated.*3.0.0"
     ):
         result = detect_dmc_statistical_outliers(-40.0, 0.001, 0, dataset_config=config)
     assert "relative_uncertainty" in result

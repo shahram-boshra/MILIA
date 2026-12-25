@@ -10,7 +10,7 @@ is resolved as follows:
    working directory.
 4. If that directory does not exist but the path exists relative to the current
    working directory, the old resolution is used with a ``DeprecationWarning``
-   attributed to the configuration root (removal in MILIA 2.0.0).
+   attributed to the configuration root (removal in MILIA 3.0.0).
 5. A path that is not an existing directory is logged and skipped.
 
 The built-in container (``milia_pipeline/plugins/models``) is added first when

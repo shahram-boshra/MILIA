@@ -1,4 +1,4 @@
-"""TorchScript in MILIA's Python API is deprecated (removed in 2.0.0).
+"""TorchScript in MILIA's Python API is deprecated (removed in 3.0.0).
 
 PyTorch deprecated ``torch.jit`` (``torch.jit.script``/``trace``/``freeze`` warn since 2.10) in
 favour of ``torch.compile`` and ``torch.export``. No configuration or CLI option uses MILIA's

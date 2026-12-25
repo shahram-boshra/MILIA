@@ -40,6 +40,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from milia_pipeline._deprecation_policy import REMOVAL_VERSION
+
 # DO NOT import from config_accessors here - causes circular import
 # Local implementations below avoid the circular dependency
 from milia_pipeline.exceptions import (
@@ -1195,7 +1197,7 @@ def _loaded_config() -> dict[str, Any]:
 
 
 #: Removal version of the global ``atomic_energies_hartree`` and ``ATOMIC_ENERGIES_HARTREE``.
-GLOBAL_ATOMIC_ENERGIES_REMOVAL_VERSION = "2.0.0"
+GLOBAL_ATOMIC_ENERGIES_REMOVAL_VERSION = REMOVAL_VERSION
 
 GLOBAL_ATOMIC_ENERGIES_DEPRECATION = (
     "The global 'atomic_energies_hartree' (ATOMIC_ENERGIES_HARTREE) is deprecated and is removed in "
@@ -1316,7 +1318,7 @@ def _get_dft_handler_constants(dataset_config: dict[str, Any]) -> dict[str, Any]
         "supports_vibrations": True,
         "supports_atomization_energy": True,
         "energy_conversion_factor": config_constants.HAR2EV,
-        # Deprecated global table (removed in 2.0.0); MILIA's atomization uses atomic_references.
+        # Deprecated global table (removed in 3.0.0); MILIA's atomization uses atomic_references.
         "atomic_energies": config_constants._global_atomic_energies_hartree(),
         "heavy_atom_mapping": config_constants.HEAVY_ATOM_SYMBOLS_TO_Z,
         "default_frequency_threshold": 50.0,

@@ -32,6 +32,11 @@ class AfterFailure(AssertionError):
     """A property not checked because an earlier property of the same case failed."""
 
 
+class WorkerFailure(RuntimeError):
+    """A failure in the contract worker process whose exception pickle cannot carry back: its
+    type, message and traceback as text."""
+
+
 def load() -> dict[str, Any]:
     return json.loads(BASELINE.read_text(encoding="utf-8"))
 

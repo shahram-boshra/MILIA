@@ -1094,7 +1094,7 @@ def calculate_atomization_energy(
     ``atomic_energies_hartree`` are isolated-atom energies at the level of theory of
     ``molecular_total_energy_hartree`` (e.g. ``get_dataset_atomic_references(...).for_property(key)``).
     Omitting it uses the deprecated global ``atomic_energies_hartree`` (DeprecationWarning; required
-    from MILIA 2.0.0).
+    from MILIA 3.0.0).
 
     ORGANIC DYNAMIC FIX: Standardized interface with automatic parameter resolution.
 

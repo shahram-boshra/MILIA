@@ -1089,7 +1089,7 @@ class FilterByDMCUncertainty(QuantumTransformBase):
     Filter molecules based on DMC uncertainty.
 
     .. deprecated::
-        Removed in MILIA 2.0.0. It reads ``dmc_uncertainty``, which no dataset sets (the DMC
+        Removed in MILIA 3.0.0. It reads ``dmc_uncertainty``, which no dataset sets (the DMC
         handler stores ``uncertainty``), so it never acted; and a transform maps a graph to a
         graph — excluding a molecule is the filter stage's (PyG ``pre_filter``). Use
         ``filter_config.dmc_uncertainty_filter.max_uncertainty`` (``--max-uncertainty``).
@@ -1381,7 +1381,7 @@ class StandardizeTargets(QuantumTransformBase):
     Standardize target values (y) using z-score normalization.
 
     .. deprecated::
-        Removed in MILIA 2.0.0. As a dataset transform it uses each molecule's own
+        Removed in MILIA 3.0.0. As a dataset transform it uses each molecule's own
         statistics, which no prediction can undo; use ``models.training.target_scaling``.
 
     Transforms targets to have mean=0 and std=1, which is critical for:
@@ -1537,7 +1537,7 @@ class NormalizeTargets(QuantumTransformBase):
     Normalize target values (y) to a specified range using min-max scaling.
 
     .. deprecated::
-        Removed in MILIA 2.0.0. As a dataset transform it uses each molecule's own
+        Removed in MILIA 3.0.0. As a dataset transform it uses each molecule's own
         statistics, which no prediction can undo; use ``models.training.target_scaling``.
 
     Transforms targets to a bounded range (default [0, 1]), which is useful for:

@@ -356,7 +356,7 @@ def optimize_model_for_deployment(
         onnx_path: Path for ONNX export (required if export_onnx=True)
         dummy_input: Example input for ONNX export: a PyG ``Data``/``Batch`` for a graph model
             (exported with dynamic node and edge counts), else a tensor or tuple of tensors
-        optimize_for_mobile: Deprecated, removed in 2.0.0. It never exported a mobile model
+        optimize_for_mobile: Deprecated, removed in 3.0.0. It never exported a mobile model
             here; ``True`` only emits ``DeprecationWarning``
         verbose: Whether to log optimization information
 

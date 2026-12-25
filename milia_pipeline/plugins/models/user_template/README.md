@@ -19,7 +19,7 @@ Scaffold for adding your own **model** plugin, symmetric with
    omit `supported_tasks` to infer them from the class. A manifest without
    `schema_version` is the deprecated legacy format (`class_name` + `module_path`,
    `milia_version`, …): it still loads, with a deprecation warning per legacy key, until
-   MILIA 2.0.0.
+   MILIA 3.0.0.
 4. Implement your model class in `model.py` (a `torch.nn.Module`) following the conventions
    below. Import MILIA and third-party packages with absolute imports; import other
    modules of your plugin with relative imports (`from .helpers import build_mlp`). The

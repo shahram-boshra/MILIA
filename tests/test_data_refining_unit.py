@@ -1046,7 +1046,7 @@ class TestHandlerBasedRefinement(unittest.TestCase):
 # ==============================================================================
 
 
-# Deprecated in favour of the filter stage and sample_weighting (removal 2.0.0); the warning is
+# Deprecated in favour of the filter stage and sample_weighting (removal 3.0.0); the warning is
 # tested in tests/test_uncertainty_deprecations.py and caught here (scikit-learn practice)
 @pytest.mark.filterwarnings(
     "ignore:detect_dmc_statistical_outliers\\(\\) is deprecated:FutureWarning"
@@ -2380,7 +2380,7 @@ class TestPhase6RegistryStatus(unittest.TestCase):
         self.assertIn("Wavefunction", types)
 
 
-# Deprecated in favour of the filter stage and sample_weighting (removal 2.0.0); the warning is
+# Deprecated in favour of the filter stage and sample_weighting (removal 3.0.0); the warning is
 # tested in tests/test_uncertainty_deprecations.py and caught here (scikit-learn practice)
 @pytest.mark.filterwarnings(
     "ignore:detect_dmc_statistical_outliers\\(\\) is deprecated:FutureWarning"
@@ -3135,7 +3135,7 @@ class TestPhase6MigrationSummary(unittest.TestCase):
 # ==============================================================================
 
 
-# Deprecated in favour of the filter stage and sample_weighting (removal 2.0.0); the warning is
+# Deprecated in favour of the filter stage and sample_weighting (removal 3.0.0); the warning is
 # tested in tests/test_uncertainty_deprecations.py and caught here (scikit-learn practice)
 @pytest.mark.filterwarnings(
     "ignore:detect_dmc_statistical_outliers\\(\\) is deprecated:FutureWarning"
